@@ -363,9 +363,13 @@ push2delay 镜像；Kafka 瞬断致 source 退出时指数退避重启（1s→30
 
 ## 🛠️ 开发约定
 
+开发规范入口是仓库根的 [CLAUDE.md](CLAUDE.md)（`AGENTS.md` 为其符号链接），细则在各归属文档：
+
+- 首次检出执行 `make setup` 安装 pre-commit（gofmt / Biome / 拒绝凭据文件），再 `npm ci`；
 - 公共协议、Topic、告警 ID 语义为冻结项，变更必须新增 ADR（docs/07 §10）；
-- 提交格式 `<type>(scope): <中文动词开头摘要>`；
-- 合并前：`make vet && make test`；CI 四门禁（Go / Java / Python / Web 四语言流水线）全绿。
+- 分支 `<type>/<主题>`、提交 `<type>(scope): <中文摘要>`、快进合并保持线性历史（docs/08 §5.2）；
+- 合并前：`make check`（buf lint + gofmt + go.mod 整洁 + vet + test）与 `npm run check && npm run typecheck && npm test`；CI 各语言任务全绿；
+- 依赖与版本、漏洞扫描（`make audit`）口径见 docs/08 §9，凭据与生产 profile 见 docs/11 §7.3。
 
 ## 📄 许可证
 

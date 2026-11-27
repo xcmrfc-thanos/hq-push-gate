@@ -1,0 +1,22 @@
+# 编辑器统一口径（各语言格式化工具为准：Go=gofmt，前端=Biome；此处只兜底换行、缩进与编码）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.go]
+indent_style = tab
+
+[Makefile]
+indent_style = tab
+
+[*.{java,py}]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false

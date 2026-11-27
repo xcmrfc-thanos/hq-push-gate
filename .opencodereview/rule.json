@@ -1,0 +1,48 @@
+{
+  "include": [
+    "**/*_test.go",
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "ai-query/app/tests/**/*.py",
+    "services/biz-service/src/test/**/*.java",
+    "docs/*.md",
+    "CLAUDE.md"
+  ],
+  "rules": [
+    {
+      "path": "services/**/*.go",
+      "merge_system_rule": true,
+      "rule": "hq-push-gate Go 服务（docs/08 §4.1）。\n\n- 分层：domain 不依赖 Kafka/Redis/HTTP 框架；application 只经接口调用适配器；cmd 只做组装。跨服务不得 import 其它服务的 internal，共享代码进 packages/。\n- 异步消费必须有幂等键、重试、死信指标（docs/08 §1）；Kafka 消息字段、Topic 名为冻结项，改动需 ADR。\n- 鉴权与凭据：内部调用统一 X-Internal-Token 且恒时比较；新增凭据配置项必须接入 configx.GuardProd，并在 deploy/ 清单补 Secret 注入（docs/11 §7.3）。凭据、token、DSN 不得进日志。\n- 错误：HTTP 响应用 packages/httpx 信封 {code,msg,data}，错误码取自 docs/11 §3 注册表，HTTP status 与码段一致，429xx 必须带 Retry-After。\n- 每个外部调用（HTTP/Redis/Kafka/DB）都有超时或可取消的 context。"
+    },
+    {
+      "path": "**/*_test.go",
+      "merge_system_rule": true,
+      "rule": "Go 测试。表驱动；用 t.Setenv / t.Cleanup 还原全局状态；不用 time.Sleep 等待 goroutine；每个 t.Run 子测试自建夹具、可单独 -run 通过。断言这次改动要保护的性质；验证「不存在」（脱敏、隐藏内部错误）时断言整段序列化结果。测试辅助代码不得混进生产代码。"
+    },
+    {
+      "path": "services/biz-service/**",
+      "merge_system_rule": true,
+      "rule": "biz-service（Java 21 / Spring Boot，docs/08 §4.2）。分层 interfaces/application/domain/config；Controller 不拼 SQL、不直接发 Kafka；对外错误经 ApiResult + GlobalExceptionHandler，错误码取自 docs/11 §3；/api/v1/admin/* 与 /internal 同口径仅供运维（docs/11 §7.3）；新增凭据配置项必须有 prod 启动门禁（不得仅靠 ${ENV:dev-默认值}）。"
+    },
+    {
+      "path": "ai-query/**",
+      "merge_system_rule": true,
+      "rule": "ai-query（Python / FastAPI）。LLM 只做 NL→条件翻译，条件必须过白名单 schema v2（ADR-042）后才能进 ClickHouse；SQL 只用参数绑定，禁止字符串拼接用户输入；内部接口无 token 时 fail-closed。"
+    },
+    {
+      "path": "apps/**",
+      "merge_system_rule": true,
+      "rule": "前端（apps/README.md）。分层 app → features → shared，跨 feature 只经 index.ts；服务端数据走 TanStack Query，不放 zustand；token 只从会话 store 读取；错误经 errorMessage 本地化，不直接展示 error.message；组件取色走 MARKET_COLORS / theme token，不写死色值。WS 告警 ACK 为送达回执，由实时层发送，页面不得另行调用 ACK 接口。"
+    },
+    {
+      "path": "deploy/**",
+      "merge_system_rule": true,
+      "rule": "部署清单。镜像固定 major.minor，禁止 latest（ADR-031）；部署清单必须设 HQ_PROFILE=prod，并通过 Secret 注入服务读取的全部凭据，任何凭据不得落到代码默认值（docs/11 §7.3）；网关新增路由要说明 JWT 与限流口径，/internal/* 与运维接口不出公网。"
+    },
+    {
+      "path": "docs/*.md",
+      "merge_system_rule": true,
+      "rule": "设计文档。每条规则只在一个文档里定义，其它地方链接（CLAUDE.md「文档」）；冻结项（公共协议、Topic、告警 ID 语义）变更必须新增 ADR（docs/07 §10）；文档与代码改动同一提交。"
+    }
+  ]
+}

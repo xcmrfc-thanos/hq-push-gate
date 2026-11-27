@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# pre-commit：按暂存内容（index）做只读快检，不看工作区未暂存的改动。
+# 安装与自检：make setup ；改编自 openmodel .githooks/pre-commit。
+set -euo pipefail
+
+# Git 启动 hook 时会导出仓库变量：把 index 覆盖转成绝对路径，再重新定位工作树（兼容 linked worktree）。
+if [ -n "${GIT_INDEX_FILE:-}" ]; then
+  GIT_INDEX_FILE="$(cd "$(dirname "$GIT_INDEX_FILE")" && pwd)/$(basename "$GIT_INDEX_FILE")"
+  export GIT_INDEX_FILE
+fi
+unset GIT_DIR GIT_WORK_TREE
+cd "$(git rev-parse --show-toplevel)"
+
+if [ "${1:-}" = "--dry-run" ]; then
+  echo "[pre-commit] hook dry-run passed"
+  exit 0
+fi
+
+staged() {
+  git diff --cached --name-only -z --diff-filter=ACMR -- "$@"
+}
+
+has_staged() {
+  [ -n "$(git diff --cached --name-only --diff-filter=ACMR -- "$@")" ]
+}
+
+# ---- 1. 拒绝凭据类文件（docs/11 §7：源码零凭据字面量） ----
+check_no_secret_files() {
+  local failed=0 file
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      *.env.example|*.env.sample) ;;
+      .env|*/.env|.env.*|*/.env.*|*.pem|*.key|*.p12|*.pfx|*id_rsa*|*id_ed25519*)
+        echo "[pre-commit] 拒绝提交凭据类文件：$file" >&2
+        failed=1
+        ;;
+    esac
+  done < <(staged)
+  return "$failed"
+}
+
+# ---- 2. Go：暂存内容必须已 gofmt ----
+check_staged_go_format() {
+  local failed=0 file staged_hash formatted_hash
+  while IFS= read -r -d '' file; do
+    staged_hash="$(git show ":$file" | git hash-object --stdin)"
+    if ! formatted_hash="$(git show ":$file" | gofmt | git hash-object --stdin)"; then
+      echo "[pre-commit] gofmt 解析失败：$file" >&2
+      failed=1
+      continue
+    fi
+    if [ "$staged_hash" != "$formatted_hash" ]; then
+      echo "[pre-commit] 未 gofmt 格式化：$file" >&2
+      failed=1
+    fi
+  done < <(staged '*.go')
+  if [ "$failed" -ne 0 ]; then
+    echo "执行 gofmt -w <文件>（或 make fmt），检查结果后重新暂存。" >&2
+    return 1
+  fi
+}
+
+# ---- 3. 前端：暂存内容过 Biome（格式 + lint + 分层约束） ----
+check_staged_biome() (
+  local repo_root temp_root file failed=0 staged_hash checked_hash
+  local -a files=()
+  repo_root="$(pwd)"
+  temp_root="$(mktemp -d "${TMPDIR:-/tmp}/hq-biome.XXXXXX")"
+  trap 'rm -rf -- "$temp_root"' EXIT
+
+  while IFS= read -r -d '' file; do
+    case "$file" in
+      *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.json|*.jsonc|*.css) ;;
+      *) continue ;;
+    esac
+    [ "$file" = "package-lock.json" ] && continue
+    files+=("$file")
+    mkdir -p "$(dirname "$temp_root/$file")"
+    git show ":$file" >"$temp_root/$file"
+  done < <(staged 'apps/' 'packages/' 'biome.json' '*.ts' '*.json')
+
+  [ "${#files[@]}" -eq 0 ] && exit 0
+  echo "[pre-commit] biome check ${#files[@]} 个暂存前端文件"
+
+  # 配置同样取自 index，避免未暂存的 biome.json 改动影响结果
+  git show ":biome.json" >"$temp_root/biome.json"
+  [ -f "$temp_root/package.json" ] || git show ":package.json" >"$temp_root/package.json"
+
+  if ! "$repo_root/node_modules/.bin/biome" check --write --vcs-enabled=false \
+    --config-path "$temp_root/biome.json" "$temp_root" >&2; then
+    echo "[pre-commit] Biome 检查失败（见上方输出）" >&2
+    exit 1
+  fi
+
+  for file in "${files[@]}"; do
+    staged_hash="$(git show ":$file" | git hash-object --stdin)"
+    checked_hash="$(git hash-object --stdin <"$temp_root/$file")"
+    if [ "$staged_hash" != "$checked_hash" ]; then
+      echo "[pre-commit] 需要 Biome 修复：$file" >&2
+      failed=1
+    fi
+  done
+  if [ "$failed" -ne 0 ]; then
+    echo "执行 npm run format（或 npx biome check --write <文件>），检查结果后重新暂存。" >&2
+    exit 1
+  fi
+)
+
+check_no_secret_files
+if has_staged '*.go'; then
+  check_staged_go_format
+fi
+if has_staged 'apps/' 'packages/' 'biome.json'; then
+  if [ ! -x node_modules/.bin/biome ]; then
+    echo "[pre-commit] 未找到 node_modules/.bin/biome，先执行 npm ci" >&2
+    exit 1
+  fi
+  check_staged_biome
+fi

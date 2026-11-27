@@ -1,0 +1,7 @@
+# 统一 LF；hook 脚本在 Windows 检出也必须是 LF，否则 bash 无法执行
+* text=auto eol=lf
+/.githooks/* text eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.jar binary

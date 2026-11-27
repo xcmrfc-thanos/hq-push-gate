@@ -15,6 +15,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$out" ]; then echo "未 gofmt：" && echo "$out" && exit 1; fi
+      - name: go.mod 整洁
+        run: go mod tidy -diff
       - run: go vet ./...
       - run: go test ./...
 
@@ -58,6 +64,38 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # 依赖漏洞扫描（docs/08 §9；工具版本与 Makefile audit-* 一致）。
+  # 现有基线仍有可达漏洞，修复前不阻断合并：每步 always() 保证四类扫描都跑完，结果看本任务日志；
+  # 基线清零后删除 continue-on-error，改为阻断。
+  security:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Go（govulncheck，仅报可达漏洞）
+        if: always()
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - uses: actions/setup-node@v4
+        if: always()
+        with:
+          node-version: 24
+      - name: 前端生产依赖（npm audit，high 及以上）
+        if: always()
+        run: npm audit --omit=dev --audit-level=high
+      - uses: actions/setup-python@v5
+        if: always()
+        with:
+          python-version: "3.12"
+      - name: Python（pip-audit）
+        if: always()
+        run: pip install pip-audit && pip-audit -r ai-query/requirements.txt
+      - name: Java（osv-scanner，Maven 传递依赖经 deps.dev 解析）
+        if: always()
+        run: go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan source -r services/biz-service flink
 
   proto:
     runs-on: ubuntu-latest

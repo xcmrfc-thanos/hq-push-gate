@@ -3,8 +3,11 @@
 SHELL := /bin/bash
 GO := go
 BOOTSTRAP ?= localhost:9092
+# 安全扫描工具固定版本（docs/08 §9）；升级时同步 .github/workflows/ci.yml
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
+OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image vet test check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -47,14 +50,46 @@ web-check: web-install
 web-image:
 	docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
 
+## 开发环境：安装仓库内 git hooks（.githooks/pre-commit：gofmt / Biome / 拒绝凭据文件）
+setup:
+	git config --local core.hooksPath .githooks
+	.githooks/pre-commit --dry-run
+
+## 格式化 / 格式检查（Go=gofmt，前端=Biome；Java/Python 暂无格式化工具，见 CLAUDE.md「已知缺口」）
+fmt:
+	gofmt -w $$(git ls-files '*.go')
+	npm run format
+
+fmt-check:
+	@out="$$(gofmt -l $$(git ls-files '*.go'))"; if [ -n "$$out" ]; then echo "未 gofmt：$$out"; exit 1; fi
+	npm run check
+
+tidy-check:
+	$(GO) mod tidy -diff
+
+## 依赖漏洞扫描（docs/08 §9）：Go / 前端生产依赖 / Python / Java
+audit: audit-go audit-web audit-py audit-java
+
+audit-go:
+	$(GO) run $(GOVULNCHECK) ./...
+
+audit-web:
+	npm audit --omit=dev --audit-level=high
+
+audit-py:
+	uvx pip-audit -r ai-query/requirements.txt
+
+audit-java:
+	$(GO) run $(OSV_SCANNER) scan source -r services/biz-service flink
+
 vet:
 	$(GO) vet ./...
 
 test:
 	$(GO) test ./...
 
-## 本地提交前最低门槛：契约 lint + Go vet/test（Java/Python/Web 全量门禁在 CI）
-check: proto-lint vet test
+## 本地提交前最低门槛：契约 lint + 格式 + go.mod 整洁 + Go vet/test（Java/Python/Web 全量门禁在 CI）
+check: proto-lint fmt-check tidy-check vet test
 
 ## U0 开发环境（MySQL/Redis/Kafka/CK；flink、obs 用 profile 开启）
 up:
