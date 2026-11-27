@@ -1,6 +1,6 @@
 module github.com/hqpush/gate
 
-go 1.25.12
+go 1.26.11
 
 require (
 	github.com/prometheus/client_golang v1.21.1
