@@ -1,0 +1,67 @@
+# ns-web：Web 静态资源（pc 在 /、h5 在 /h5/，deploy/docker/web.Dockerfile 构建，Caddy 托管）
+# 只经 APISIX 暴露（50-edge/apisix-routes.yaml 的 web 兜底路由）；无状态，按副本数横向扩。
+# 命名空间与配额在 00-platform/ns-quota.yaml。
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: ns-web
+  labels: { app: web }
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: web }
+  template:
+    metadata:
+      labels: { app: web }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: web
+          image: ghcr.io/hqpush/web:0.1.0
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - { name: caddy-data, mountPath: /data }
+            - { name: caddy-config, mountPath: /config }
+      volumes:
+        - { name: caddy-data, emptyDir: {} }
+        - { name: caddy-config, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: ns-web
+spec:
+  selector: { app: web }
+  ports:
+    - { port: 8080, targetPort: 8080, name: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+  namespace: ns-web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: web }

@@ -1,22 +1,16 @@
-import { theme } from "antd";
-import type { ThemeConfig } from "antd";
-import type { ThemeMode } from "../stores/uiStore";
+import { type ThemeConfig, theme } from "antd";
+import type { ThemeMode } from "@/features/preferences";
 
-/** 品牌色：金融蓝；红涨绿跌沿用 A 股习惯。 */
-export const BRAND = {
-  primary: "#2563eb",
-  up: "#cf1322", // 涨
-  down: "#3f8600", // 跌
-  flat: "#8c8c8c",
-};
+/** 品牌主色（金融蓝）。涨跌色统一走 @hq/shared 的 MARKET_COLORS，不在这里重复定义。 */
+const BRAND_PRIMARY = "#2563eb";
 
-/** 全局主题令牌：品牌色 + 统一圆角 + 明暗两套算法（AntD theme token 定制）。 */
+/** 全局主题令牌：品牌色 + 统一圆角 + 明暗两套算法。业务组件取色一律经 theme.useToken()。 */
 export function themeConfig(mode: ThemeMode): ThemeConfig {
   const dark = mode === "dark";
   return {
     algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: {
-      colorPrimary: BRAND.primary,
+      colorPrimary: BRAND_PRIMARY,
       borderRadius: 8,
       fontSize: 14,
       colorBgLayout: dark ? "#0d1117" : "#f5f7fa",

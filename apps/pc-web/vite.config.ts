@@ -1,15 +1,35 @@
+import { fileURLToPath, URL } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
+
+const src = fileURLToPath(new URL("./src", import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
+  // 分层别名（openmodel 口径）：只允许 @/app/*、@/features/*、@/shared/*
+  resolve: { alias: [{ find: /^@\/(app|features|shared)\//, replacement: `${src}/$1/` }] },
   server: {
     port: 23031,
     proxy: {
-      // 开发期代理到 biz-service / ai-query / ws-gateway（生产由 APISIX 统一路由，端口规划见 deploy/docker-compose.yml 头注释）
-      "/api/v1/ai": { target: "http://localhost:23041", changeOrigin: true }, // B26：ai-query 独立端口，须排在 /api 之前
+      // 开发期直连各服务（生产由 APISIX 统一路由，见 deploy/apisix/apisix.yaml；端口规划见 deploy/docker-compose.yml 头注释）
+      "/api/v1/ai": { target: "http://localhost:23041", changeOrigin: true }, // ai-query 独立端口，须排在 /api 之前
       "/api": { target: "http://localhost:23026", changeOrigin: true },
       "/ws": { target: "ws://localhost:23024", ws: true },
     },
+  },
+  build: {
+    // react 运行时单独成块（长期缓存）；antd 由 Rollup 按路由自动拆分，klinecharts 随 K 线路由懒加载
+    chunkSizeWarningLimit: 1000,
+    rollupOptions: {
+      output: {
+        manualChunks: { react: ["react", "react-dom", "react-router-dom"] },
+      },
+    },
+  },
+  test: {
+    name: "pc-web",
+    environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"],
+    restoreMocks: true,
   },
 });

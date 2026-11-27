@@ -6,12 +6,17 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "antd": "^6.6.2",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "@hq/api-client": "*",
+    "@tanstack/react-query": "^5.90.16",
+    "@hq/web-core": "*",
+    "zustand": "^5.0.4"
   },
   "devDependencies": {
     "@types/react": "^19.1.0",

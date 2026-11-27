@@ -1,0 +1,108 @@
+/* 全局细节：等宽数字、行情闪烁、连接脉冲、登录背景、滚动条（颜色与 MARKET_COLORS 令牌一致） */
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.price-cell {
+  font-weight: 600;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: 6px;
+}
+
+@keyframes flash-up {
+  0% {
+    background-color: rgba(207, 19, 34, 0.18);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes flash-down {
+  0% {
+    background-color: rgba(63, 134, 0, 0.18);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+.flash-up {
+  animation: flash-up 0.6s ease-out;
+}
+.flash-down {
+  animation: flash-down 0.6s ease-out;
+}
+
+@keyframes pulse-dot {
+  0% {
+    box-shadow: 0 0 0 0 rgba(82, 196, 26, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(82, 196, 26, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(82, 196, 26, 0);
+  }
+}
+.ws-live .ant-badge-status-dot {
+  animation: pulse-dot 2s infinite;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-in {
+  animation: fade-in 0.25s ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash-up,
+  .flash-down,
+  .fade-in,
+  .ws-live .ant-badge-status-dot {
+    animation: none;
+  }
+}
+
+.login-backdrop {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #0b1f4d 0%, #1d4ed8 48%, #6d28d9 100%);
+}
+.login-card {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+}
+
+.cond-group-nested {
+  border-color: #b8d4ff;
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.35);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.55);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}

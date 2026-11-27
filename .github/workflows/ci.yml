@@ -53,6 +53,10 @@ jobs:
           node-version: 24 # README 前置要求口径
           cache: npm
       - run: npm ci
+      # 与 openmodel frontend-console 同口径：lint/format → 类型 → 单测 → 构建（pc + h5 + admin）
+      - run: npm run check
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   proto:

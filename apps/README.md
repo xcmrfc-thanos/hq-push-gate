@@ -1,32 +1,85 @@
-# apps/ 前端（pc-web、h5）
+# apps/ 前端（pc-web、h5、admin）
 
-React 19 + Node 24 + Vite 双端（npm workspaces，共享 `@hq/api-client` 与 `@hq/shared`）。
+React 19 + Vite + TypeScript，npm workspaces。工程规范对齐 openmodel `frontend-console`：
+`app → features → shared` 分层、TanStack Query 管服务端状态、ky 统一请求层、Biome + Vitest 门禁。
+界面库保留 AntD 6 / AntD Mobile 5（行情表格与表单场景成熟，不迁 shadcn）。
 
-| 应用 | 技术栈 | 页面 |
-|---|---|---|
-| `pc-web/` | React 19 + AntD 6 + klinecharts 10 + zustand | 登录/注册、实时行情、K线（客户端 1m 聚合演示）、告警中心（ACK/补拉去重）、规则管理 |
-| `h5/` | React 19 + AntD Mobile 5 + zustand | 登录、行情列表、告警中心 |
+| 应用 | 技术栈 | 页面 | 部署 |
+|---|---|---|---|
+| `pc-web/` | AntD 6 + klinecharts 10 | 登录/注册、实时行情、K线（历史 + 实时 1m 聚合）、AI 选股（条件编排器）、告警中心、规则管理 | 镜像 `web`，根路径 `/` |
+| `h5/` | AntD Mobile 5 | 登录、行情、AI 选股（轻编排）、告警中心 | 镜像 `web`，子路径 `/h5/` |
+| `admin/` | AntD 6 | 邮件/短信/LLM 渠道、few-shot 样本、质量报表、套餐发放 | 仅内网 dev，不进镜像 |
 
-## 契约实现（docs/04 §7，冻结项）
+## 包分层
 
-`@hq/api-client` 的 `QuoteSocket` 实现全部客户端约定：
+```
+packages/shared      契约类型、条件 schema v2 纯函数、格式化、涨跌色令牌（无 React）
+packages/api-client  ApiClient（ky：信封解析 + Bearer + 401 单飞换发）、QuoteSocket（WS 协议）
+packages/web-core    会话 store、TanStack Query 配置/查询键、实时数据层、错误文案（pc/h5 共用）
+apps/*/src
+  app/        路由清单（route-manifest，菜单/TabBar 由此派生）、守卫、布局、Provider、全局样式
+  features/   按业务切片：<name>/{api,lib,model,ui}/ + index.ts（对外只经 index.ts）
+  shared/     应用级单例（session/api/realtime/queryClient）与通用 UI
+```
 
-- 30s 心跳 ping；
-- 断线 1s 起指数退避（上限 60s）+ 随机抖动；
-- 重连成功先 REST 快照/补拉（`pullAlerts` cursor），再恢复订阅；
-- 告警按 `deliveryId` 幂等去重并自动 ACK；
-- 页面不可见自动 unsub 行情、仅保留 alert 通道，恢复可见后重新订阅；
-- `sys/drain` 通知触发立即重连。
+分层由 `biome.json` 的 `noRestrictedImports` 强制：shared 不得依赖 features/app，features 不得依赖 app，
+跨 feature 只能 `@/features/<name>`，packages 不得依赖 app 内别名。
+
+## 状态归属
+
+- **服务端数据**（规则、AI 元数据、K 线历史、管理台各列表）一律 TanStack Query；写操作用
+  `useInvalidatingMutation` 按查询键前缀失效。失败重试仅 5xx/网络 1 次，mutation 不重放。
+- **会话**：`createSessionStore` 是 token 的唯一来源；ApiClient 与 WS 都从这里读，换发结果写回这里。
+- **实时数据**（行情、告警、连接状态）：`createRealtime` 的 zustand store；组件按标的细粒度订阅。
+- **本地偏好**：主题（`hq-ui`）。
+
+## 实时契约（docs/04 §7，冻结项）
+
+`QuoteSocket` + `createRealtime` 实现全部客户端约定：
+
+- 30s 心跳；断线 1s 起指数退避（上限 60s）+ 抖动；`sys/drain` 立即重连到其它实例；
+- 订阅按标的**引用计数**（多页面共享同一标的互不干扰），重连后恢复全量订阅；
+- 连上即 REST 校准快照（按 ts 取新，乱序无害）并按游标分页补拉未 ACK 告警；
+- 告警按 `deliveryId` 去重（WS 推送与 REST 补拉共用一个去重集合）；
+- **ACK = 送达回执**：每次收到（含重发、含补拉项）都经 WS 回执，且按上行帧上限的一半限速，
+  避免告警突发触发服务端 20 帧/秒断连。告警中心的「已读」只是本地阅读状态，不再调用 ACK 接口；
+- 页面不可见 unsub 全部行情、仅保留告警通道；恢复可见后重新订阅并校准快照；
+- 登出断连并清空行情/告警/去重集合与查询缓存，避免跨账号串数据。
 
 ## 命令
 
 ```bash
-npm install        # 根目录 workspace 安装
-npm run build      # 双端 tsc --noEmit + vite build
-npm run dev --workspace apps/pc-web   # 23031
-npm run dev --workspace apps/h5       # 23032
+npm ci                    # 根目录 workspace 安装
+npm run dev:pc            # 23031（dev 代理：/api/v1/ai→ai-query:23041，/api→biz:23026，/ws→ws-gateway:23024）
+npm run dev:h5            # 23032（同上）
+npm run dev:admin         # 5175（/notify /ai /biz 直连内网服务，不经 APISIX）
+npm run check             # Biome lint + format
+npm run typecheck         # 三端 tsc --noEmit
+npm test                  # Vitest（packages + pc-web + h5）
+npm run build             # 三端生产构建
+make web-image            # docker build -f deploy/docker/web.Dockerfile（pc + h5，Caddy 托管）
 ```
 
-开发期 `/api` 代理到 biz-service(8086)，`/ws` 需单独代理（或在 vite.config.ts 增加 `/ws` proxy 指向 ws-gateway:8084）。生产由 APISIX 统一路由（docs/07 §2）。
+CI（`.github/workflows/ci.yml` web 任务）依次跑 check → typecheck → test → build。
 
-目录规范见 docs/08 §4.3。
+## 生产路由（deploy/apisix/apisix.yaml、deploy/k8s/50-edge/apisix-routes.yaml）
+
+| 路径 | 上游 | JWT |
+|---|---|---|
+| `/api/v1/auth/*`（登录/注册/换发） | biz-service | 否（20 次/分钟/IP） |
+| `/api/v1/auth/ws-token` | biz-service | 是 |
+| `/api/v1/ai/*` | ai-query | 是 |
+| `/api/*` | biz-service | 是 |
+| `/ws` | ws-gateway | 是（query `token`） |
+| `/internal/*` | — | 403 |
+| `/*` | web（Caddy：SPA 回退；hash 资源 1 年 immutable，入口 no-cache） | 否 |
+
+## 已知风险（未在本轮处理）
+
+- access/refresh token 存 localStorage、WS token 在 URL query：XSS 可直接读取。openmodel 的做法是
+  refresh token 走 httpOnly cookie、WS 先换一次性 ticket（ws-gateway 已支持 `tk_` 前缀 ticket），
+  需 biz-service 配合改造。
+- `/api/v1/ai/screen` 无 market 参数：选股页的市场选择只作用于订阅与跳 K 线。
+- 规则表单的标的仍是演示自选池（`DEMO_SYMBOLS`），待接 `/api/v1/quote/search`。
+- 快照接口不回填 `symbol` 时，前端仅在条数与请求一致时按下标对齐，否则丢弃该批（宁缺勿错）；
+  建议 biz-service 在快照响应中回填 `symbol`。

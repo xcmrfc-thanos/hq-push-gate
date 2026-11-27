@@ -84,6 +84,14 @@ services:
       - ./kafka-init.sh:/kafka-init.sh:ro
 
   # 公网入口网关（U1，docs/07 §2）：TLS 终止 + 边缘 JWT + 限流 + 路由；standalone 无 etcd
+  # Web 静态托管（pc 在 /、h5 在 /h5/），只经 APISIX 对外（不映射宿主机端口）
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+    image: hqpush/web:0.1.0
+    profiles: ["edge"]
+
   apisix:
     image: apache/apisix:3.13.0-debian
     profiles: ["edge"]

@@ -1,0 +1,17 @@
+{
+  "name": "@hq/web-core",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "dependencies": {
+    "@hq/api-client": "*",
+    "@hq/shared": "*",
+    "@tanstack/react-query": "^5.90.16",
+    "zustand": "^5.0.4"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0"
+  }
+}

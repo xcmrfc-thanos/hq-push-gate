@@ -6,6 +6,70 @@
 # 路由语义与 deploy/apisix/apisix.yaml 一致，经 ApisixRoute CR 下发（网关侧 jwt-auth/limit-count 插件
 # 白名单与 standalone 开发配置相同）。
 ---
+# 匿名认证接口：登录/注册/换发不带 JWT（否则走网关无法登录）；更严限流防撞库。
+# ws-token 需 Bearer，精确路由保留 jwtAuth（精确匹配优先于前缀）。
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: auth-public
+  namespace: ns-query
+spec:
+  http:
+    - name: auth-public
+      match: { paths: ["/api/v1/auth/*"] }
+      backends:
+        - serviceName: biz-service
+          servicePort: 23026
+      plugins:
+        - name: limit-count
+          enable: true
+          config: { count: 20, time_window: 60, rejected_code: 429, key: remote_addr }
+    - name: auth-ws-token
+      match: { paths: ["/api/v1/auth/ws-token"] }
+      backends:
+        - serviceName: biz-service
+          servicePort: 23026
+      authentication:
+        enable: true
+        type: jwtAuth
+        jwtAuth: { key: hqweb-key }
+---
+# AI 选股：浏览器请求 /api/v1/ai/*（比 /api/* 更深的前缀优先命中），转 ai-query
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: ai-query
+  namespace: ns-ai
+spec:
+  http:
+    - name: ai-query-api
+      match: { paths: ["/api/v1/ai/*"] }
+      backends:
+        - serviceName: ai-query
+          servicePort: 23041
+      authentication:
+        enable: true
+        type: jwtAuth
+        jwtAuth: { key: hqweb-key }
+      plugins:
+        - name: limit-count
+          enable: true
+          config: { count: 30, time_window: 60, rejected_code: 429, key: remote_addr }
+---
+# Web 静态资源兜底（pc /、h5 /h5/）：未命中 API/WS 的路径交给 web，匿名可达
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: web
+  namespace: ns-web
+spec:
+  http:
+    - name: web
+      match: { paths: ["/*"] }
+      backends:
+        - serviceName: web
+          servicePort: 8080
+---
 # 示例：ApisixRoute（REST + WS + internal 显式拒绝），与 deploy/apisix/apisix.yaml 对齐
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute

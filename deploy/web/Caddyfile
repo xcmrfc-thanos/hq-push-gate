@@ -1,0 +1,51 @@
+# Web 静态托管（openmodel frontend-console 同款）：pc 在 /，h5 在 /h5/。
+# 只在 APISIX 之后运行：TLS、JWT、限流都在网关，这里只负责 SPA 回退与缓存头。
+# 带 hash 的 /assets/* 长缓存 immutable；index.html 等入口 no-cache，发版即时生效。
+{
+	admin off
+	shutdown_delay {$CADDY_SHUTDOWN_DELAY:15s}
+	grace_period {$CADDY_GRACE_PERIOD:5s}
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+	}
+
+	# 只给真实存在的 hash 文件长缓存；缺失的 chunk 返回 404 + no-store，
+	# 避免发版窗口内 404 被浏览器/CDN 缓存一年（lazyPage 会刷新一次拿新清单）
+	@assets path /assets/* /h5/assets/*
+	@existing_asset {
+		path /assets/* /h5/assets/*
+		file
+	}
+	header @existing_asset Cache-Control "public, max-age=31536000, immutable"
+
+	handle @assets {
+		@missing not file
+		header @missing Cache-Control "no-store"
+		file_server
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle_path /h5* {
+		root * /srv/h5
+		try_files {path} /index.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+
+	handle {
+		try_files {path} /index.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+}

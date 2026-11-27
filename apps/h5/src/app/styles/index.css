@@ -1,0 +1,97 @@
+/* h5 全局：品牌色与基础视觉（antd-mobile 通过 CSS 变量定制主题；涨跌色走 MARKET_COLORS 令牌） */
+:root {
+  --adm-color-primary: #2563eb;
+  --adm-color-success: #52c41a;
+  --adm-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+body {
+  background: #f5f7fa;
+  margin: 0;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.tab-layout {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.tab-layout .adm-nav-bar {
+  background: #fff;
+  border-bottom: 1px solid #eee;
+}
+.tab-layout-body {
+  flex: 1;
+  overflow: auto;
+}
+.tab-layout .adm-tab-bar {
+  border-top: 1px solid #eee;
+  background: #fff;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.link-button {
+  border: 0;
+  background: none;
+  color: var(--adm-color-primary);
+  font-size: 14px;
+  padding: 4px;
+}
+
+.login-backdrop {
+  min-height: 100dvh;
+  padding: 72px 24px 24px;
+  box-sizing: border-box;
+  background: linear-gradient(160deg, #0b1f4d 0%, #1d4ed8 55%, #6d28d9 100%);
+}
+.login-title {
+  text-align: center;
+  color: #fff;
+  letter-spacing: 1px;
+}
+.login-subtitle {
+  text-align: center;
+  color: rgba(255, 255, 255, 0.75);
+  margin: 4px 0 24px;
+}
+
+.cond-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.cond-summary {
+  font-size: 12px;
+  color: var(--adm-color-primary);
+  margin: 8px 0;
+  word-break: break-all;
+}
+.empty-hint {
+  text-align: center;
+  color: #999;
+  padding: 24px;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-in {
+  animation: fade-in 0.25s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation: none;
+  }
+}

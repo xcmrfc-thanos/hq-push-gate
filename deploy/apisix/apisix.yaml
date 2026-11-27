@@ -16,6 +16,48 @@ consumers:
         algorithm: HS256
 
 routes:
+  # 匹配优先级（APISIX radixtree）：精确 uri > 更深的前缀 uri；同 uri 才比 priority。
+  # 因此下方 /api/v1/auth/*、/api/v1/ai/* 会先于 /api/* 命中，/* 仅兜底未匹配的路径。
+
+  # ---- 匿名认证接口：登录/注册/换发不能要求 JWT（原先被 /api/* 的 jwt-auth 拦截，走网关无法登录）----
+  # 更严的 IP 限流防撞库；ws-token 需要 Bearer，单独精确路由保留 jwt-auth
+  - uri: /api/v1/auth/*
+    name: auth-public
+    upstream:
+      nodes:
+        "biz-service:23026": 1
+      type: roundrobin
+    plugins:
+      limit-count:
+        count: 20
+        time_window: 60
+        rejected_code: 429
+        key: remote_addr
+
+  - uri: /api/v1/auth/ws-token
+    name: auth-ws-token
+    upstream:
+      nodes:
+        "biz-service:23026": 1
+      type: roundrobin
+    plugins:
+      jwt-auth: {}
+
+  # ---- AI 选股：浏览器直接请求 /api/v1/ai/*（与 vite dev 代理同口径），不再落到 biz-service 404 ----
+  - uri: /api/v1/ai/*
+    name: ai-query-api
+    upstream:
+      nodes:
+        "host.docker.internal:23041": 1
+      type: roundrobin
+    plugins:
+      jwt-auth: {}
+      limit-count:
+        count: 30
+        time_window: 60
+        rejected_code: 429
+        key: remote_addr
+
   # ---- REST API：边缘 JWT + IP 限流（60s 窗口 120 次，超限 429）----
   # 上游为容器网络内服务端口（业务服务统一监听 23021~23026，宿主机映射同号段）
   - uri: /api/*
@@ -67,7 +109,7 @@ routes:
           http_status: 403
           body: "forbidden"
 
-  # ---- AI 筛选：NL2Condition（ai-query FastAPI，宿主机进程经 host-gateway 访问）----
+  # ---- AI 筛选：公网短路径（开放平台/脚本兼容保留；Web 走上方 /api/v1/ai/*）----
   - uri: /ai/*
     name: ai-query
     upstream:
@@ -83,6 +125,15 @@ routes:
         time_window: 60
         rejected_code: 429
         key: remote_addr
+
+  # ---- Web 静态资源（pc 根路径、h5 在 /h5/；deploy/web/Caddyfile 负责 SPA 回退与缓存头）----
+  # 兜底路由：所有未被上方 API/WS 路由命中的路径都交给 web，不做 JWT（登录页需匿名可达）
+  - uri: /*
+    name: web
+    upstream:
+      nodes:
+        "web:8080": 1
+      type: roundrobin
 
 # ---- TLS：自签开发证书 ----
 # 注意：standalone 模式下 ssls.cert/key 只接受 PEM 内容字符串（schema 要求 >=128 字符），

@@ -1,11 +1,10 @@
 // WebSocket JSON 协议信封（docs/04 §7，与 packages/contract/wsproto 对齐）。
 
 export type ClientMsg =
-  | { type: "sub"; symbols: string[] }
+  | { type: "sub"; symbols?: string[]; channels?: string[] }
   | { type: "unsub"; symbols: string[] }
   | { type: "ping" }
-  | { type: "ack"; deliveryId: string }
-  | { type: "sub"; channels: string[] };
+  | { type: "ack"; deliveryId: string };
 
 export interface ServerMsg {
   type: "pong" | "quote" | "kline" | "alert" | "sys";
@@ -15,3 +14,5 @@ export interface ServerMsg {
 export interface SysData {
   code: string; // "drain" 等
 }
+
+export type SocketState = "connecting" | "open" | "closed";

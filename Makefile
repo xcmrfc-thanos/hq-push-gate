@@ -4,7 +4,7 @@ SHELL := /bin/bash
 GO := go
 BOOTSTRAP ?= localhost:9092
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 vet test check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image vet test check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -40,6 +40,12 @@ web-dev-pc:
 	npm run dev --workspace apps/pc-web
 web-dev-h5:
 	npm run dev --workspace apps/h5
+web-dev-admin:
+	npm run dev --workspace apps/admin
+web-check: web-install
+	npm run check && npm run typecheck && npm test
+web-image:
+	docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
 
 vet:
 	$(GO) vet ./...
