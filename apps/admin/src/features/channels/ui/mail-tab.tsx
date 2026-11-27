@@ -12,7 +12,7 @@ export function MailTab() {
   const putMail = usePutMail();
   const testMail = useTestMail();
   const [form] = Form.useForm<MailForm>();
-  // 原实现从表单读 test_to，但输入框不在表单内 → 永远提示「先填测试收件邮箱」；改为受控状态
+  // 测试收件邮箱不属于 SMTP 配置表单（单独提交），用受控状态读取
   const [testTo, setTestTo] = useState("");
 
   const submit = (v: MailForm) =>

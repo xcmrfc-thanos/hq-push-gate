@@ -20,7 +20,7 @@ const http = ky.create({
   },
 });
 
-/** 统一调用：非信封/非 JSON 响应归一为 ApiError（不再出现「api error code=undefined」）。 */
+/** 统一调用：非信封 / 非 JSON 响应也归一为 ApiError，调用方只需处理一种错误类型。 */
 export async function call<T>(upstream: Upstream, path: string, options: Options = {}): Promise<T> {
   const resp = await http(upstream + path, options);
   return unwrapEnvelope<T>(resp);

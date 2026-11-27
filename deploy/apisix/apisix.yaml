@@ -19,7 +19,7 @@ routes:
   # 匹配优先级（APISIX radixtree）：精确 uri > 更深的前缀 uri；同 uri 才比 priority。
   # 因此下方 /api/v1/auth/*、/api/v1/ai/* 会先于 /api/* 命中，/* 仅兜底未匹配的路径。
 
-  # ---- 匿名认证接口：登录/注册/换发不能要求 JWT（原先被 /api/* 的 jwt-auth 拦截，走网关无法登录）----
+  # ---- 匿名认证接口：登录/注册/换发必须免 JWT（否则会被 /api/* 的 jwt-auth 拦截，走网关无法登录）----
   # 更严的 IP 限流防撞库；ws-token 需要 Bearer，单独精确路由保留 jwt-auth
   - uri: /api/v1/auth/*
     name: auth-public
@@ -43,7 +43,7 @@ routes:
     plugins:
       jwt-auth: {}
 
-  # ---- AI 选股：浏览器直接请求 /api/v1/ai/*（与 vite dev 代理同口径），不再落到 biz-service 404 ----
+  # ---- AI 选股：浏览器请求 /api/v1/ai/*（与 vite dev 代理同口径），比 /api/* 更深的前缀优先命中，转 ai-query ----
   - uri: /api/v1/ai/*
     name: ai-query-api
     upstream:

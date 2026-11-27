@@ -4,8 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { realtime, useUnreadAlertCount } from "@/shared/api";
 
 /**
- * 告警中心。送达 ACK 由实时层在收到时自动回执（docs/04 §7-2），本页的「已读」只是本地阅读状态，
- * 不再调用 ACK 接口（原实现把同一投递 ACK 三次，且服务端已 ACKED 时界面仍显示「待确认」）。
+ * 告警中心。送达 ACK 由实时层在收到时自动回执（docs/04 §7-2）；本页的「已读」只是本地阅读状态，
+ * 与服务端投递状态无关，因此这里不调用 ACK 接口。
  */
 export function AlertsPage() {
   const nav = useNavigate();

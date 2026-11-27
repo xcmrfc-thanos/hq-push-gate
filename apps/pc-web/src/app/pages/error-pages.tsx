@@ -16,7 +16,7 @@ export function NotFoundPage() {
   );
 }
 
-/** 路由级错误边界：渲染异常不再白屏。 */
+/** 路由级错误边界：渲染异常时显示可刷新的错误页，而不是白屏。 */
 export function ErrorPage() {
   const error = useRouteError();
   if (import.meta.env.DEV) console.error(error);
