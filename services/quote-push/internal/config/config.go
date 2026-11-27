@@ -8,12 +8,12 @@ import (
 
 // Config quote-push 配置（前缀 QUOTE_PUSH_）。
 type Config struct {
-	HTTPAddr      string
-	KafkaBrokers  []string
-	RedisAddr     string
-	RedisPass     string
-	GroupID       string
-	MergeWindow   time.Duration // 行情合并窗口（丢旧保新）
+	HTTPAddr       string
+	KafkaBrokers   []string
+	RedisAddr      string
+	RedisPass      string
+	GroupID        string
+	MergeWindow    time.Duration // 行情合并窗口（丢旧保新）
 	CommitInterval time.Duration // tick offset 批量提交周期（docs/12 U2 性能项；崩溃回放≤1 周期）
 }
 

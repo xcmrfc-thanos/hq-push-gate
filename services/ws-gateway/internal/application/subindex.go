@@ -15,9 +15,9 @@ import (
 // gwsubs:{gatewayId}      <- market:symbol 集合（实例订阅摘要）
 // conn:{userId}           <- gatewayId（TTL 心跳×3）
 type SubIndex struct {
-	r        *redis.Client
+	r         *redis.Client
 	gatewayID string
-	ttl      time.Duration
+	ttl       time.Duration
 }
 
 func NewSubIndex(r *redis.Client, gatewayID string, ttl time.Duration) *SubIndex {

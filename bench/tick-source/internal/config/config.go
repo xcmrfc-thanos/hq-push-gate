@@ -6,12 +6,12 @@ import (
 
 // Config tick 模拟源配置（前缀 TICK_SOURCE_）。
 type Config struct {
-	GatewayURL  string  // hq-gateway 接入地址
-	Markets     []string
-	Symbols     int     // 每市场标的数
-	Rate        float64 // 每秒 tick 数
-	Duration    int64   // 运行秒数，0 为持续
-	BatchSize   int
+	GatewayURL string // hq-gateway 接入地址
+	Markets    []string
+	Symbols    int     // 每市场标的数
+	Rate       float64 // 每秒 tick 数
+	Duration   int64   // 运行秒数，0 为持续
+	BatchSize  int
 }
 
 func Load() Config {

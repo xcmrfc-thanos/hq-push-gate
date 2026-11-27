@@ -208,4 +208,3 @@ func ruleFromEventID(eventID string) int64 {
 	}
 	return n
 }
-

@@ -12,13 +12,13 @@ import (
 // AckForwarder 将客户端 ACK 异步转发给 notify（/internal/alerts/ack），
 // 失败退避重试，最终丢弃由补拉兜底（ACK 幂等，不阻塞推送路径）。
 type AckForwarder struct {
-	url     string
-	token   string
-	ch      chan string
-	client  *http.Client
-	log     *slog.Logger
-	acked   func()
-	failed  func()
+	url    string
+	token  string
+	ch     chan string
+	client *http.Client
+	log    *slog.Logger
+	acked  func()
+	failed func()
 }
 
 func NewAckForwarder(notifyURL, token string, log *slog.Logger) *AckForwarder {

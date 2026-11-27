@@ -21,7 +21,7 @@ type RouteIndex interface {
 
 // Target 一个投递目标：实例与其持有的某个槽位。
 type Target struct {
-	GatewayID  string
+	GatewayID   string
 	GatewaySlot uint32
 }
 
@@ -120,7 +120,7 @@ type routeCache struct {
 }
 
 type entry struct {
-	vals   []string
+	vals    []string
 	expires time.Time
 }
 
@@ -143,5 +143,3 @@ func (c *routeCache) set(key string, vals []string) {
 	defer c.mu.Unlock()
 	c.data[key] = entry{vals: vals, expires: time.Now().Add(c.ttl)}
 }
-
-

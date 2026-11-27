@@ -1,7 +1,8 @@
 // e2e 数据面验证工具（联调用）：读 topic 末尾 offset / tail 解码消息。
 // 用法：
-//   go run ./scripts/e2e offsets <topic>
-//   go run ./scripts/e2e tail <topic> <秒数>     # tail alert_event 用 proto 解码，其余按字符串
+//
+//	go run ./scripts/e2e offsets <topic>
+//	go run ./scripts/e2e tail <topic> <秒数>     # tail alert_event 用 proto 解码，其余按字符串
 package main
 
 import (

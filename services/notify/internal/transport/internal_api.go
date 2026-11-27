@@ -107,4 +107,3 @@ func NewInternalMux(p Puller, stats Stats, token string) *http.ServeMux {
 
 	return mux
 }
-

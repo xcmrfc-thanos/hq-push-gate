@@ -42,4 +42,3 @@ func NewMux(ingest *application.IngestService, maxBatch int, metrics *obs.Metric
 	})
 	return mux
 }
-

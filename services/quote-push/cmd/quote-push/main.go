@@ -297,7 +297,7 @@ func flush(
 		wsMsg := &hqv1.WsPushMsg{
 			GatewayId:   tgt.GatewayID,
 			GatewaySlot: tgt.GatewaySlot,
-			Payload: &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: bt}},
+			Payload:     &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: bt}},
 		}
 		if err := writer.PublishProto(batchCtx, contract.TopicWsPush, key, wsMsg); err != nil {
 			obs.LoggerWithTrace(batchCtx, log).Error("publish ws_push failed", "slot", tgt.GatewaySlot, "err", err)

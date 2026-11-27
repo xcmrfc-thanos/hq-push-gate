@@ -9,7 +9,7 @@ import (
 )
 
 type fakeIndex struct {
-	symGWs map[string][]string
+	symGWs  map[string][]string
 	gwSlots map[string][]uint32
 }
 

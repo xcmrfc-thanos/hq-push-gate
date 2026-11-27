@@ -47,9 +47,9 @@ type LeaseManager struct {
 	OnAcquire func(ctx context.Context, slot uint32)
 	OnLose    func(ctx context.Context, slot uint32)
 
-	log    *slog.Logger
-	held   map[uint32]bool
-	ver    int64
+	log     *slog.Logger
+	held    map[uint32]bool
+	ver     int64
 	fencing int64
 }
 

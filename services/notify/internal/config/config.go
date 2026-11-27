@@ -42,7 +42,7 @@ type Config struct {
 	HookSecret     string        // 服务商回调 HMAC 密钥（生产必须；空则 dev 允许内部 token）
 
 	Mail MailConfig // 邮件通道（docs/10 §4.2）
-	Sms  SmsConfig // 短信通道（B16-B 接线）
+	Sms  SmsConfig  // 短信通道（B16-B 接线）
 
 	MailDailyLimit     int64   // 全局邮件日额度（0 不限，docs/10 §4.3）
 	SmsDailyLimit      int64   // 全局短信日额度（0 不限；短信适配器 U2 接入）

@@ -33,7 +33,7 @@ type ServerMsg struct {
 
 // QuotePush 行情推送条目（docs/04 §7：{symbol,last,pct,vol,ts}）
 type QuotePush struct {
-	Symbol string  `json:"symbol"`           // "A_SHARE:600000"
+	Symbol string  `json:"symbol"` // "A_SHARE:600000"
 	Last   float64 `json:"last"`
 	Pct    float64 `json:"pct"` // 相对昨收涨跌幅百分比
 	Vol    float64 `json:"vol"`
@@ -53,9 +53,9 @@ type AlertPush struct {
 
 // KlinePush 周期 K 线闭合推送（docs/04 §7 kline 帧；B21 kline@1m，字段对齐 proto Kline）。
 type KlinePush struct {
-	Symbol  string  `json:"symbol"`    // "A_SHARE:600000"
-	Period  int32   `json:"period"`    // 分钟：1/5/15/30/60/1440（亚分钟留待契约扩展）
-	BeginTS int64   `json:"begin_ts"`  // 窗口起始毫秒
+	Symbol  string  `json:"symbol"`   // "A_SHARE:600000"
+	Period  int32   `json:"period"`   // 分钟：1/5/15/30/60/1440（亚分钟留待契约扩展）
+	BeginTS int64   `json:"begin_ts"` // 窗口起始毫秒
 	Open    float64 `json:"open"`
 	High    float64 `json:"high"`
 	Low     float64 `json:"low"`

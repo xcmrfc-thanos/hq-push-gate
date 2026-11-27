@@ -21,15 +21,15 @@ const (
 
 // Redis Key（契约见 docs/04 §5）
 const (
-	RedisSnapPrefix    = "snap:"          // snap:{market}:{symbol}
-	RedisConnPrefix    = "conn:"          // conn:{userId} -> gatewayId
-	RedisGwSubsPrefix  = "gwsubs:"        // gwsubs:{gatewayId} -> {market}:{symbol} 集合
-	RedisSymGwPrefix   = "symgw:"         // symgw:{market}:{symbol} -> gatewayId 集合（quote-push 路由索引）
-	RedisSlotLeasePfx  = "gwslease:"      // gwslease:{slot} -> {gatewayId,version,fencingToken} 带版本租约
-	RedisGwSlotsPfx    = "gwidslots:"     // gwidslots:{gatewayId} -> 该实例持有的槽位集合
-	RedisCoolPrefix    = "cool:"          // cool:{ruleId}
-	RedisKlineCurPfx   = "kline:cur:"     // kline:cur:{market}:{symbol}:{period}
-	RedisWsPushOffset  = "offset:ws_push" // offset:ws_push:{slot} -> 已消费分区 offset
+	RedisSnapPrefix   = "snap:"          // snap:{market}:{symbol}
+	RedisConnPrefix   = "conn:"          // conn:{userId} -> gatewayId
+	RedisGwSubsPrefix = "gwsubs:"        // gwsubs:{gatewayId} -> {market}:{symbol} 集合
+	RedisSymGwPrefix  = "symgw:"         // symgw:{market}:{symbol} -> gatewayId 集合（quote-push 路由索引）
+	RedisSlotLeasePfx = "gwslease:"      // gwslease:{slot} -> {gatewayId,version,fencingToken} 带版本租约
+	RedisGwSlotsPfx   = "gwidslots:"     // gwidslots:{gatewayId} -> 该实例持有的槽位集合
+	RedisCoolPrefix   = "cool:"          // cool:{ruleId}
+	RedisKlineCurPfx  = "kline:cur:"     // kline:cur:{market}:{symbol}:{period}
+	RedisWsPushOffset = "offset:ws_push" // offset:ws_push:{slot} -> 已消费分区 offset
 )
 
 // SymbolKey 返回 "market:symbol" 标准键（订阅集合与路由索引用）。
