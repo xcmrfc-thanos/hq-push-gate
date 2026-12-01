@@ -1,11 +1,11 @@
-// 内部压测调压端点：POST /internal/bench/tick-source（X-Internal-Token 鉴权，docs/04 §6）。
+// 内部压测调压端点：POST /internal/bench/tick-source（X-Internal-Token 鉴权）。
 package transport
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"net/http"
 
+	"github.com/gin-gonic/gin"
 	"github.com/hqpush/gate/packages/httpx"
 )
 
@@ -19,27 +19,26 @@ type benchReq struct {
 	Rate float64 `json:"rate"`
 }
 
-func RegisterBench(mux *http.ServeMux, ctrl SimController, token string) {
-	mux.HandleFunc("POST /internal/bench/tick-source", func(w http.ResponseWriter, r *http.Request) {
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Token")), []byte(token)) != 1 {
-			httpx.Err(w, http.StatusUnauthorized, 40103, "unauthorized") // 40103 内部令牌（docs/11 §3 注册表）
+func RegisterBench(r *gin.Engine, ctrl SimController, token string) {
+	r.POST("/internal/bench/tick-source", func(c *gin.Context) {
+		if subtle.ConstantTimeCompare([]byte(c.GetHeader("X-Internal-Token")), []byte(token)) != 1 {
+			httpx.GinErr(c, http.StatusUnauthorized, 40103, "unauthorized")
 			return
 		}
 		if ctrl == nil {
-			httpx.Err(w, http.StatusConflict, 40901, "sim source not running")
+			httpx.GinErr(c, http.StatusConflict, 40901, "sim source not running")
 			return
 		}
 		var req benchReq
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-			httpx.Err(w, http.StatusBadRequest, 40020, "invalid json") // 40020 bench 专用（docs/11 §3，消除与 notify 的 40004 同码复用）
+		if err := c.ShouldBindJSON(&req); err != nil {
+			httpx.GinErr(c, http.StatusBadRequest, 40020, "invalid json")
 			return
 		}
 		if req.Rate < 0 || req.Rate > 1_000_000 {
-			httpx.Err(w, http.StatusBadRequest, 40021, "rate out of range") // 40021 bench 专用
+			httpx.GinErr(c, http.StatusBadRequest, 40021, "rate out of range")
 			return
 		}
 		ctrl.UpdateRate(req.Rate)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": 0, "msg": "ok",
-			"data": map[string]float64{"rate": ctrl.Rate()}})
+		httpx.GinOK(c, http.StatusOK, map[string]float64{"rate": ctrl.Rate()})
 	})
 }

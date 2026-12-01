@@ -5,6 +5,8 @@ package httpx
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/gin-gonic/gin"
 )
 
 // OK 成功信封：code=0，data 必须存在（无内容传空 struct{} / []）。
@@ -22,4 +24,14 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// GinOK Gin 版成功信封。
+func GinOK(c *gin.Context, status int, data any) {
+	c.JSON(status, gin.H{"code": 0, "msg": "ok", "data": data})
+}
+
+// GinErr Gin 版失败信封。
+func GinErr(c *gin.Context, status, code int, msg string) {
+	c.JSON(status, gin.H{"code": code, "msg": msg})
 }

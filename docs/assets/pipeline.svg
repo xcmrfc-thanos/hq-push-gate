@@ -181,23 +181,17 @@
 
   <!-- stat pills -->
   <g>
-    <rect x="36" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#67E8F9" stroke-opacity="0.2">
-      <animate attributeName="stroke-opacity" values="0.1;0.6;0.1" dur="3s" repeatCount="indefinite"/>
-    </rect>
+    <rect x="36" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#67E8F9" stroke-opacity="0.3"/>
     <text x="60" y="456" font-size="20" font-weight="700" fill="url(#gNum) #67E8F9" filter="url(#glowSm)">≥ 100K tick/s</text>
     <text x="60" y="476" font-size="10.5" fill="#8FA3C0">持续 tick 吞吐 · 压测验收线</text>
   </g>
   <g>
-    <rect x="552" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#C4B5FD" stroke-opacity="0.2">
-      <animate attributeName="stroke-opacity" values="0.1;0.6;0.1" dur="3s" begin="1s" repeatCount="indefinite"/>
-    </rect>
+    <rect x="552" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#C4B5FD" stroke-opacity="0.3"/>
     <text x="576" y="456" font-size="20" font-weight="700" fill="#C4B5FD" filter="url(#glowSm)">1,000,000</text>
     <text x="576" y="476" font-size="10.5" fill="#8FA3C0">WebSocket 长连接 · 架构目标</text>
   </g>
   <g>
-    <rect x="1068" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#F9A8D4" stroke-opacity="0.2">
-      <animate attributeName="stroke-opacity" values="0.1;0.6;0.1" dur="3s" begin="2s" repeatCount="indefinite"/>
-    </rect>
+    <rect x="1068" y="424" width="496" height="64" rx="12" fill="#0E1930" stroke="#F9A8D4" stroke-opacity="0.3"/>
     <text x="1092" y="456" font-size="20" font-weight="700" fill="#F9A8D4" filter="url(#glowSm)">P50 &lt; 500ms · P99 &lt; 2s</text>
     <text x="1092" y="476" font-size="10.5" fill="#8FA3C0">预警端到端（源 → 客户端收到）</text>
   </g>

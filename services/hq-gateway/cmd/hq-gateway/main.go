@@ -36,7 +36,7 @@ func main() {
 	defer writer.Close()
 
 	ingest := application.NewIngestService(repository.NewKafkaTickPublisher(writer), log, metrics)
-	apiMux := transport.NewMux(ingest, cfg.MaxBatchTicks, metrics, func() bool { return true })
+	router := transport.NewRouter(ingest, cfg.MaxBatchTicks, metrics, func() bool { return true })
 
 	// 内置主动拉取源（docs/09 §5.1：源与模拟源可配置切换）；HTTP 被动接入始终可用
 	var simCtrl transport.SimController
@@ -66,11 +66,11 @@ func main() {
 			}
 		}()
 	}
-	transport.RegisterBench(apiMux, simCtrl, cfg.InternalToken)
+	transport.RegisterBench(router, simCtrl, cfg.InternalToken)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           obs.TraceMiddleware(apiMux), // trace_id 入口：X-Trace-Id 头 + context 贯穿
+		Handler:           router, // trace/recovery 中间件已在 NewRouter 内挂载
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

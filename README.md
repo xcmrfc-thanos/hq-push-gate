@@ -1,9 +1,8 @@
 <div align="center">
 
-<picture>
-  <source type="image/png" srcset="docs/assets/banner.png">
-  <img src="docs/assets/banner-main.svg" width="100%" alt="hq-push-gate 智析平台"/>
-</picture>
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%" alt="hq-push-gate 智析平台"/>
+</p>
 
 # 智析平台 · hq-push-gate
 
@@ -54,10 +53,9 @@
 
 <div align="center">
 
-<picture>
-  <source type="image/png" srcset="docs/assets/architecture.png">
-  <img src="docs/assets/architecture.svg" width="100%" alt="系统总体架构"/>
-</picture>
+<p align="center">
+  <img src="docs/assets/architecture.png" width="100%" alt="系统总体架构"/>
+</p>
 
 </div>
 
@@ -67,10 +65,9 @@
 
 <div align="center">
 
-<picture>
-  <source type="image/png" srcset="docs/assets/pipeline.png">
-  <img src="docs/assets/pipeline.svg" width="100%" alt="实时主链路与延迟预算"/>
-</picture>
+<p align="center">
+  <img src="docs/assets/pipeline.png" width="100%" alt="实时主链路与延迟预算"/>
+</p>
 
 </div>
 

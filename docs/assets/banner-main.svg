@@ -1,7 +1,5 @@
-<!-- v2 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="420" viewBox="0 0 1600 420" font-family="Segoe UI, PingFang SC, Microsoft YaHei, Noto Sans SC, sans-serif">
   <defs>
-<!-- home banner -->
     <radialGradient id="bg" cx="50%" cy="30%" r="90%">
       <stop offset="0%" stop-color="#0C1530"/>
       <stop offset="55%" stop-color="#080E1E"/>
@@ -37,42 +35,17 @@
       <feGaussianBlur stdDeviation="6" result="b"/>
       <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <linearGradient id="scanGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0"/>
-      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
-    </linearGradient>
   </defs>
 
   <!-- background -->
   <rect width="1600" height="420" fill="url(#bg) #05080F"/>
   <rect width="1600" height="420" fill="url(#grid) #05080F"/>
   <rect x="0" y="0" width="1600" height="3" fill="url(#lineGrad) #22D3EE" opacity="0.85"/>
-  <rect x="0" y="0" width="1600" height="3" fill="url(#lineGrad) #22D3EE">
-    <animate attributeName="opacity" values="0.3;1;0.3" dur="2.5s" repeatCount="indefinite"/>
-  </rect>
-  <!-- scan line -->
-  <rect x="0" y="-10" width="1600" height="20" fill="url(#scanGrad)">
-    <animate attributeName="y" values="-10;428" dur="6s" repeatCount="indefinite"/>
-  </rect>
-  <!-- data rain streaks -->
-  <g stroke-width="1" fill="none">
-    <line x1="200" y1="0" x2="200" y2="420" stroke="#22D3EE" opacity="0"><animate attributeName="opacity" values="0;0.13;0" dur="3.1s" begin="0s" repeatCount="indefinite"/></line>
-    <line x1="560" y1="0" x2="560" y2="420" stroke="#818CF8" opacity="0"><animate attributeName="opacity" values="0;0.11;0" dur="2.7s" begin="1s" repeatCount="indefinite"/></line>
-    <line x1="1040" y1="0" x2="1040" y2="420" stroke="#818CF8" opacity="0"><animate attributeName="opacity" values="0;0.11;0" dur="3.4s" begin="0.5s" repeatCount="indefinite"/></line>
-    <line x1="1400" y1="0" x2="1400" y2="420" stroke="#F472B6" opacity="0"><animate attributeName="opacity" values="0;0.1;0" dur="2.9s" begin="1.5s" repeatCount="indefinite"/></line>
-  </g>
 
-  <!-- halo rings behind title -->
-  <circle cx="800" cy="205" r="120" fill="none" stroke="#818CF8" stroke-width="1.5" opacity="0.25" stroke-dasharray="3 7">
-    <animateTransform attributeName="transform" type="rotate" from="0 800 205" to="360 800 205" dur="11s" repeatCount="indefinite"/>
-  </circle>
-  <circle cx="800" cy="205" r="150" fill="none" stroke="#1E3A5F" stroke-width="1" opacity="0.4" stroke-dasharray="6 10">
-    <animateTransform attributeName="transform" type="rotate" from="0 800 205" to="360 800 205" dur="18s" repeatCount="indefinite"/>
-  </circle>
-  <circle cx="800" cy="205" r="196" fill="none" stroke="#173253" stroke-width="1" opacity="0.28" stroke-dasharray="2 14">
-    <animateTransform attributeName="transform" type="rotate" from="0 800 205" to="-360 800 205" dur="26s" repeatCount="indefinite"/>
-  </circle>
+  <!-- halo rings behind title (static — no animateTransform) -->
+  <circle cx="800" cy="205" r="120" fill="none" stroke="#818CF8" stroke-width="1.5" opacity="0.25" stroke-dasharray="3 7"/>
+  <circle cx="800" cy="205" r="150" fill="none" stroke="#1E3A5F" stroke-width="1" opacity="0.4" stroke-dasharray="6 10"/>
+  <circle cx="800" cy="205" r="196" fill="none" stroke="#173253" stroke-width="1" opacity="0.28" stroke-dasharray="2 14"/>
 
   <!-- corner brackets -->
   <g stroke="#22D3EE" stroke-width="2" fill="none" opacity="0.45">
@@ -90,10 +63,10 @@
     <path d="M 1540 118 H 1424 V 150 H 1350"/>
   </g>
   <g fill="#22D3EE">
-    <circle cx="236" cy="64" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.9;0.2;0.9" dur="2.2s" repeatCount="indefinite"/></circle>
-    <circle cx="250" cy="150" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.3;1;0.3" dur="2.8s" begin="0.5s" repeatCount="indefinite"/></circle>
-    <circle cx="1364" cy="64" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.9;0.2;0.9" dur="1.9s" begin="1s" repeatCount="indefinite"/></circle>
-    <circle cx="1350" cy="150" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.3;1;0.3" dur="2.5s" begin="0.3s" repeatCount="indefinite"/></circle>
+    <circle cx="236" cy="64" r="3.5" opacity="0.9" filter="url(#glowSm)"/>
+    <circle cx="250" cy="150" r="3.5" opacity="0.9" filter="url(#glowSm)"/>
+    <circle cx="1364" cy="64" r="3.5" opacity="0.9" filter="url(#glowSm)"/>
+    <circle cx="1350" cy="150" r="3.5" opacity="0.9" filter="url(#glowSm)"/>
     <circle cx="60" cy="96" r="3" opacity="0.7"/>
     <circle cx="60" cy="118" r="3" opacity="0.7"/>
     <circle cx="1540" cy="96" r="3" opacity="0.7"/>
@@ -125,30 +98,24 @@
   <text x="800" y="252" text-anchor="middle" font-size="24" letter-spacing="22" fill="#EAF2FF">智 析 平 台</text>
   <text x="800" y="280" text-anchor="middle" font-size="15" letter-spacing="5" fill="#8FA3C0">多源行情接入 · 流式计算 · 条件预警 · 秒级实时推送</text>
 
-  <!-- sparkline -->
+  <!-- sparkline area + line -->
   <path d="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314 L 1600 420 L 0 420 Z" fill="url(#areaGrad) #0B2B3A"/>
   <path d="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314" fill="none" stroke="#22D3EE" stroke-width="2" opacity="0.75" filter="url(#glowSm)"/>
-  <!-- sparkline particles: 3 dots racing along the line -->
-  <circle r="4.5" fill="#67E8F9" filter="url(#glowMd)" opacity="0">
-    <animateMotion dur="4s" begin="0s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
-    <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="0s" repeatCount="indefinite"/>
-  </circle>
-  <circle r="3" fill="#818CF8" filter="url(#glowSm)" opacity="0">
-    <animateMotion dur="4s" begin="1.3s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
-    <animate attributeName="opacity" values="0;0.75;0.75;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="1.3s" repeatCount="indefinite"/>
-  </circle>
-  <circle r="2" fill="#F472B6" filter="url(#glowSm)" opacity="0">
-    <animateMotion dur="4s" begin="2.7s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
-    <animate attributeName="opacity" values="0;0.65;0.65;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="2.7s" repeatCount="indefinite"/>
-  </circle>
-  <!-- endpoint pulse ring -->
-  <circle cx="1520" cy="308" r="4" fill="#67E8F9" filter="url(#glowSm)"/>
-  <circle cx="1520" cy="308" r="4" fill="none" stroke="#67E8F9" stroke-width="1.5">
-    <animate attributeName="r" values="4;18" dur="1.8s" repeatCount="indefinite"/>
-    <animate attributeName="stroke-opacity" values="0.9;0" dur="1.8s" repeatCount="indefinite"/>
-  </circle>
 
-  <!-- candles: left group (uptrend) -->
+  <!-- sparkline particles: animateMotion is allowed -->
+  <circle r="4.5" fill="#67E8F9" filter="url(#glowMd)">
+    <animateMotion dur="4s" begin="0s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+  </circle>
+  <circle r="3" fill="#818CF8" filter="url(#glowSm)">
+    <animateMotion dur="4s" begin="1.3s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+  </circle>
+  <circle r="2" fill="#F472B6" filter="url(#glowSm)">
+    <animateMotion dur="4s" begin="2.7s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+  </circle>
+  <!-- endpoint dot -->
+  <circle cx="1520" cy="308" r="4" fill="#67E8F9" filter="url(#glowSm)"/>
+
+  <!-- candles: left group -->
   <g stroke-width="1.6" filter="url(#glowSm)">
     <line x1="130" y1="340" x2="130" y2="372" stroke="#34D399" opacity="0.75"/><rect x="123" y="350" width="14" height="16" fill="#34D399" opacity="0.75"/>
     <line x1="162" y1="332" x2="162" y2="366" stroke="#F87171" opacity="0.75"/><rect x="155" y="338" width="14" height="20" fill="#0B1226" stroke="#F87171" opacity="0.85"/>

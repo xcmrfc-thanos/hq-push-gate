@@ -1,14 +1,16 @@
-// Package transport 内部 API：告警补拉（biz-service 代理 /api/v1/alerts）与 ACK（ws-gateway 回调）。
+// Package transport 内部 API：告警补拉、ACK、渠道配置管理（Gin 版）。
 package transport
 
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 
+	"github.com/gin-gonic/gin"
 	"github.com/hqpush/gate/packages/httpx"
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/domain"
 )
 
@@ -25,32 +27,55 @@ type Stats interface {
 	DeliveryStats(ctx context.Context) ([]domain.RuleStat, error)
 }
 
-// NewInternalMux 内部 API 路由。统一响应 {code,msg,data}（docs/04 §6）；
-// 内部令牌恒时比较 + 40103（docs/11 §3/§4，B17 统一口径）。
-func NewInternalMux(p Puller, stats Stats, token string) *http.ServeMux {
-	mux := http.NewServeMux()
-	auth := func(next http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Internal-Token")), []byte(token)) != 1 {
-				httpx.Err(w, http.StatusUnauthorized, 40103, "unauthorized")
-				return
-			}
-			next(w, r)
-		}
-	}
+// NewInternalMux 构建 Gin 路由器（内部 API：alerts / ack / stats）。
+func NewInternalMux(p Puller, stats Stats, token string) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(ginTraceMiddleware())
+	registerInternalAPI(r, p, stats, token)
+	return r
+}
 
-	mux.HandleFunc("GET /internal/alerts", auth(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		userID, err := strconv.ParseInt(q.Get("user_id"), 10, 64)
-		if err != nil || userID <= 0 {
-			httpx.Err(w, http.StatusBadRequest, 40004, "invalid user_id")
+// ginAuth 返回恒时比较 X-Internal-Token 的中间件。
+func ginAuth(token string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if token == "" || subtle.ConstantTimeCompare([]byte(c.GetHeader("X-Internal-Token")), []byte(token)) != 1 {
+			httpx.GinErr(c, http.StatusUnauthorized, 40103, "unauthorized")
+			c.Abort()
 			return
 		}
-		cursor, _ := strconv.ParseInt(q.Get("cursor"), 10, 64)
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		records, err := p.Pull(r.Context(), userID, cursor, limit)
+		c.Next()
+	}
+}
+
+// ginTraceMiddleware gin 版 trace_id 传播（读取/生成 X-Trace-Id，写入 context 和响应头）。
+func ginTraceMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.GetHeader(obs.TraceHeader)
+		if id == "" {
+			id = obs.NewTraceID()
+		}
+		c.Header(obs.TraceHeader, id)
+		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
+		c.Next()
+	}
+}
+
+func registerInternalAPI(r *gin.Engine, p Puller, stats Stats, token string) {
+	auth := ginAuth(token)
+	internal := r.Group("/internal", auth)
+
+	internal.GET("/alerts", func(c *gin.Context) {
+		userID, err := strconv.ParseInt(c.Query("user_id"), 10, 64)
+		if err != nil || userID <= 0 {
+			httpx.GinErr(c, http.StatusBadRequest, 40004, "invalid user_id")
+			return
+		}
+		cursor, _ := strconv.ParseInt(c.Query("cursor"), 10, 64)
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		records, err := p.Pull(c.Request.Context(), userID, cursor, limit)
 		if err != nil {
-			httpx.Err(w, http.StatusServiceUnavailable, 50302, "pull failed")
+			httpx.GinErr(c, http.StatusServiceUnavailable, 50302, "pull failed")
 			return
 		}
 		var next int64
@@ -70,40 +95,40 @@ func NewInternalMux(p Puller, stats Stats, token string) *http.ServeMux {
 				"cursor_id":   rec.CursorID,
 			})
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": 0, "msg": "ok",
-			"data": map[string]any{"items": data, "next_cursor": next}})
-	}))
+		httpx.GinOK(c, http.StatusOK, map[string]any{"items": data, "next_cursor": next})
+	})
 
-	mux.HandleFunc("POST /internal/alerts/ack", auth(func(w http.ResponseWriter, r *http.Request) {
+	internal.POST("/alerts/ack", func(c *gin.Context) {
 		var req struct {
 			DeliveryID string `json:"delivery_id"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeliveryID == "" {
-			httpx.Err(w, http.StatusBadRequest, 40005, "delivery_id required")
+		if err := c.ShouldBindJSON(&req); err != nil || req.DeliveryID == "" {
+			httpx.GinErr(c, http.StatusBadRequest, 40005, "delivery_id required")
 			return
 		}
-		ok, err := p.Ack(r.Context(), req.DeliveryID)
+		ok, err := p.Ack(c.Request.Context(), req.DeliveryID)
 		if err != nil {
-			httpx.Err(w, http.StatusServiceUnavailable, 50303, "ack failed")
+			httpx.GinErr(c, http.StatusServiceUnavailable, 50303, "ack failed")
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": 0, "msg": "ok", "data": map[string]bool{"updated": ok}})
-	}))
+		httpx.GinOK(c, http.StatusOK, map[string]bool{"updated": ok})
+	})
 
-	// B28 条件质量报表：按规则聚合投递/ACK/过期（数据源 = alert_record；Doris alert_event_detail 按需启用后可切换）
-	mux.HandleFunc("GET /internal/v1/stats/delivery", auth(func(w http.ResponseWriter, r *http.Request) {
+	internal.GET("/v1/stats/delivery", func(c *gin.Context) {
 		if stats == nil {
-			httpx.Err(w, http.StatusServiceUnavailable, 50310, "stats unavailable")
+			httpx.GinErr(c, http.StatusServiceUnavailable, 50310, "stats unavailable")
 			return
 		}
-		rows, err := stats.DeliveryStats(r.Context())
+		rows, err := stats.DeliveryStats(c.Request.Context())
 		if err != nil {
-			httpx.Err(w, http.StatusServiceUnavailable, 50302, "stats failed")
+			httpx.GinErr(c, http.StatusServiceUnavailable, 50302, "stats failed")
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": 0, "msg": "ok",
-			"data": map[string]any{"rules": rows}})
-	}))
+		httpx.GinOK(c, http.StatusOK, map[string]any{"rules": rows})
+	})
+}
 
-	return mux
+// readBody 安全读取 request body（限 1 MiB）。
+func readBody(c *gin.Context) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 }

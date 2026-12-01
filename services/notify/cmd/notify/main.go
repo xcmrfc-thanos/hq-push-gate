@@ -228,8 +228,8 @@ func main() {
 		DB: mysql.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
 	})
 	mysqlStore := mysql
-	metrics.Register(mux, func(ctx context.Context) bool { return mysqlStore.Ping(ctx) == nil })
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: obs.TraceMiddleware(mux), ReadHeaderTimeout: 5 * time.Second} // 内部 API 也接受调用方 X-Trace-Id
+	metrics.RegisterGin(mux, func(ctx context.Context) bool { return mysqlStore.Ping(ctx) == nil })
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second} // trace/recovery 中间件已在 Gin 链内
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("internal api failed", "err", err)

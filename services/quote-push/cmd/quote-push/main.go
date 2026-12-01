@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
@@ -179,11 +180,12 @@ func main() {
 	}()
 
 	// 管理端口：健康检查与指标
-	adminMux := http.NewServeMux()
-	metrics.Register(adminMux, func(context.Context) bool {
+	adminR := gin.New()
+	adminR.Use(gin.Recovery())
+	metrics.RegisterGin(adminR, func(context.Context) bool {
 		return rdb.Ping(context.Background()).Err() == nil
 	})
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: adminMux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: adminR, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("admin server failed", "err", err)

@@ -12,19 +12,19 @@
   "dependencies": {
     "@hq/api-client": "*",
     "@hq/shared": "*",
-    "antd-mobile": "^5.39.0",
+    "@hq/web-core": "*",
+    "@tanstack/react-query": "^5.90.16",
+    "antd-mobile": "^5.43.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.5.0",
-    "zustand": "^5.0.4",
-    "@hq/web-core": "*",
-    "@tanstack/react-query": "^5.90.16"
+    "zustand": "^5.0.4"
   },
   "devDependencies": {
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.4.0",
-    "typescript": "^5.8.3",
-    "vite": "^6.3.0"
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
   }
 }

@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/hqpush/gate/packages/contract"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
@@ -44,9 +46,10 @@ func main() {
 	writer := kafkax.NewWriter(cfg.KafkaBrokers, log)
 	defer writer.Close()
 
-	mux := http.NewServeMux()
-	metrics.Register(mux, func(ctx context.Context) bool { return store.Ping(ctx) == nil })
-	srv := &http.Server{Addr: ":23025", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	r := gin.New()
+	r.Use(gin.Recovery())
+	metrics.RegisterGin(r, func(ctx context.Context) bool { return store.Ping(ctx) == nil })
+	srv := &http.Server{Addr: ":23025", Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("admin server failed", "err", err)

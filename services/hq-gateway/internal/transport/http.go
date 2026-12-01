@@ -1,44 +1,65 @@
-// Package transport HTTP 接入层。
+// Package transport HTTP 接入层（Gin）。
 package transport
 
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 
+	"github.com/gin-gonic/gin"
 	"github.com/hqpush/gate/packages/httpx"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/application"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 )
 
-// NewMux 构建路由：POST /ingest/ticks 批量接入（模拟源/行情源适配器调用）。
-func NewMux(ingest *application.IngestService, maxBatch int, metrics *obs.Metrics, ready func() bool) *http.ServeMux {
-	mux := http.NewServeMux()
-	metrics.Register(mux, func(context.Context) bool { return ready() })
-	mux.HandleFunc("POST /ingest/ticks", func(w http.ResponseWriter, r *http.Request) {
+// NewRouter 构建 Gin 路由：POST /ingest/ticks 批量接入。
+func NewRouter(ingest *application.IngestService, maxBatch int, metrics *obs.Metrics, ready func() bool) *gin.Engine {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	r.Use(traceMiddleware())
+	metrics.RegisterGin(r, func(context.Context) bool { return ready() })
+	r.POST("/ingest/ticks", func(c *gin.Context) {
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, int64(maxBatch)*512))
+		if err != nil {
+			httpx.GinErr(c, http.StatusBadRequest, 40001, "read body failed")
+			return
+		}
 		var ticks []*domain.Tick
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, int64(maxBatch)*512))
-		if err := dec.Decode(&ticks); err != nil {
-			httpx.Err(w, http.StatusBadRequest, 40001, "invalid json: "+err.Error())
+		if err := json.Unmarshal(body, &ticks); err != nil {
+			httpx.GinErr(c, http.StatusBadRequest, 40001, "invalid json: "+err.Error())
 			return
 		}
 		if len(ticks) == 0 {
-			httpx.Err(w, http.StatusBadRequest, 40002, "empty batch")
+			httpx.GinErr(c, http.StatusBadRequest, 40002, "empty batch")
 			return
 		}
 		if len(ticks) > maxBatch {
-			httpx.Err(w, http.StatusBadRequest, 40003, "batch too large")
+			httpx.GinErr(c, http.StatusBadRequest, 40003, "batch too large")
 			return
 		}
-		rejected, err := ingest.Ingest(r.Context(), ticks)
+		rejected, err := ingest.Ingest(c.Request.Context(), ticks)
 		if err != nil {
-			httpx.Err(w, http.StatusServiceUnavailable, 50301, "publish failed")
+			httpx.GinErr(c, http.StatusServiceUnavailable, 50301, "publish failed")
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"code": 0, "msg": "ok", "data": map[string]int64{
+		httpx.GinOK(c, http.StatusOK, map[string]int64{
 			"accepted": int64(len(ticks) - rejected), "rejected": int64(rejected),
-		}})
+		})
 	})
-	return mux
+	return r
+}
+
+// traceMiddleware gin 版 trace_id 传播（读取/生成 X-Trace-Id，写入 context 和响应头）。
+func traceMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.GetHeader(obs.TraceHeader)
+		if id == "" {
+			id = obs.NewTraceID()
+		}
+		c.Header(obs.TraceHeader, id)
+		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
+		c.Next()
+	}
 }

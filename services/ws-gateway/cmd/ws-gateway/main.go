@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hqpush/gate/packages/configx"
@@ -101,13 +102,22 @@ func main() {
 	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip)
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
 	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(ctx)
-	mux := http.NewServeMux()
-	// trace_id 入口：Upgrade 请求读取/生成 X-Trace-Id（docs/08 §7.1.3）
-	mux.Handle("GET /ws", obs.TraceMiddleware(wsSrv))
-	metrics.Register(mux, func(context.Context) bool {
+	r := gin.New()
+	r.Use(gin.Recovery())
+	// WS Upgrade：trace_id 传播 + 保持 gorilla/websocket ServeHTTP 不变
+	r.GET("/ws", func(c *gin.Context) {
+		id := c.GetHeader(obs.TraceHeader)
+		if id == "" {
+			id = obs.NewTraceID()
+		}
+		c.Header(obs.TraceHeader, id)
+		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
+		wsSrv.ServeHTTP(c.Writer, c.Request)
+	})
+	metrics.RegisterGin(r, func(context.Context) bool {
 		return rdb.Ping(context.Background()).Err() == nil
 	})
-	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("http server failed", "err", err)
