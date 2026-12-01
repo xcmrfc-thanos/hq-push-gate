@@ -16,6 +16,8 @@ type OutboxRow struct {
 	EventType   string // RULE_UPSERT / RULE_DELETE
 	EventKey    string
 	Payload     string
+	RetryCount  int    // 已重试次数（死信判定依据，修复原 id%maxRetry 误判）
+	LastError   string // 最近失败原因（观测用）
 }
 
 // Store outbox 持久化。
@@ -36,10 +38,11 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
-// Pending 读取待发布事件（按 id 升序，保证规则版本顺序）。
+// Pending 读取待发布事件（按 id 升序，保证规则版本顺序）；带出 retry_count 供死信判定。
 func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, aggregate_id, event_type, event_key, payload FROM outbox_event
+		`SELECT id, aggregate_id, event_type, event_key, payload, retry_count, last_error
+		 FROM outbox_event
 		 WHERE status = 'PENDING' AND next_retry_at <= NOW(3)
 		 ORDER BY id LIMIT ?`, limit)
 	if err != nil {
@@ -49,9 +52,12 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 	var out []*OutboxRow
 	for rows.Next() {
 		r := &OutboxRow{}
-		if err := rows.Scan(&r.ID, &r.AggregateID, &r.EventType, &r.EventKey, &r.Payload); err != nil {
+		var lastErr sql.NullString
+		if err := rows.Scan(&r.ID, &r.AggregateID, &r.EventType, &r.EventKey, &r.Payload,
+			&r.RetryCount, &lastErr); err != nil {
 			return nil, err
 		}
+		r.LastError = lastErr.String
 		out = append(out, r)
 	}
 	return out, rows.Err()

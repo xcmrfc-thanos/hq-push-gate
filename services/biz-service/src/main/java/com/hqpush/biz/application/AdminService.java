@@ -57,40 +57,41 @@ public class AdminService {
                 .body(Map.class);
     }
 
-    /** 批量造压测用户：同一随机口令（盐化 SHA-256 一次），用户名 bench_<批id>_<i>；id 沿用 maxId 顺延。 */
+    /** 批量造压测用户：用 AUTO_INCREMENT，不再用 MAX+1 顺延（修复并发撞键）。 */
     public List<Long> createUsers(int count) {
         String password = "Bx-" + UUID.randomUUID();
         String hash = BCryptHash.of(password);
         String batchId = Long.toHexString(System.currentTimeMillis());
-        long id = jdbc.queryForObject("SELECT IFNULL(MAX(id),0) FROM `user`", Long.class);
         List<Object[]> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            rows.add(new Object[]{++id, "bench_" + batchId + "_" + i, hash, "USER", 1});
+            rows.add(new Object[]{"bench_" + batchId + "_" + i, hash, "USER", 1});
         }
-        jdbc.batchUpdate(
-                "INSERT INTO user (id, username, password_hash, role, status) VALUES (?, ?, ?, ?, ?)",
+        int[] results = jdbc.batchUpdate(
+                "INSERT INTO `user` (username, password_hash, role, status) VALUES (?, ?, ?, ?)",
                 rows);
+        // 回查 AUTO_INCREMENT 插入的 id（批量时取插后 MAX）
+        long maxId = jdbc.queryForObject("SELECT IFNULL(MAX(id),0) FROM `user` WHERE username LIKE ?",
+                Long.class, "bench_" + batchId + "_%");
         List<Long> ids = new ArrayList<>(count);
-        for (long v = id - count + 1; v <= id; v++) {
+        for (long v = maxId - results.length + 1; v <= maxId; v++) {
             ids.add(v);
         }
         return ids;
     }
 
-    /** 批量造预警规则（price_above，阈值随机分布）；id 沿用 maxId 顺延。 */
+    /** 批量造预警规则；使用 AUTO_INCREMENT，不再用 MAX+1（修复并发撞键）。 */
     public int createRules(long userId, int count) {
-        long id = jdbc.queryForObject("SELECT IFNULL(MAX(id),0) FROM alert_rule", Long.class);
-        String cond = "{\"field\":\"last\",\"op\":\">\",\"value\":%f}";
+        String cond = "{\"type\":\"PRICE_ABOVE\",\"threshold\":%f}";
         List<Object[]> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             double threshold = 10 + (i % 90) + (i % 100) / 100.0;
             rows.add(new Object[]{
-                    ++id, userId, "A_SHARE", "600000", "price_above",
+                    userId, "A_SHARE", "600000", "PRICE_ABOVE",
                     String.format(cond, threshold), 60, 1, 1L});
         }
         jdbc.batchUpdate(
-                "INSERT INTO alert_rule (id, user_id, market, symbol, rule_type, `condition`,"
-                        + " cooldown_sec, status, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO alert_rule (user_id, market, symbol, rule_type, `condition`,"
+                        + " cooldown_sec, status, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 rows);
         return count;
     }

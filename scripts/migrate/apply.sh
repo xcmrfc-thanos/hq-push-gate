@@ -40,7 +40,9 @@ m -N -e "CREATE TABLE IF NOT EXISTS schema_migrations (
 vnum() { n="$(echo "$1" | sed -E 's/^V([0-9]+)__.*/\1/')"; case "$n" in ''|*[!0-9]*) echo -1 ;; *) echo "$n" ;; esac; }
 
 applied=0 skipped=0
-for f in "$DIR"/V*.sql; do
+# 修复：按版本号数值升序执行（原 shell 字典序会把 V10__ 排在 V2__ 之前）；
+# 非标准命名（V8b__ 等）vnum=-1，排在所有数字版本之后执行。
+for f in $(ls "$DIR"/V*.sql 2>/dev/null | sort -t'V' -k2 -n); do
   [ -e "$f" ] || { echo "no migration files under $DIR"; exit 0; }
   name="$(basename "$f")"
   if [ "$(m -N -e "SELECT COUNT(*) FROM schema_migrations WHERE version='$name'")" != "0" ]; then

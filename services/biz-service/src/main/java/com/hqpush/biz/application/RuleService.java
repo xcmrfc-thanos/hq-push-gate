@@ -53,15 +53,16 @@ public class RuleService {
     @Transactional
     public AlertRule create(long userId, AlertRule in) {
         validate(in);
+        mapper.lockUser(userId); // 对 user 行加 FOR UPDATE，同用户并发建规则串行化（修复配额竞争）
         checkH5Quota(userId);
-        in.setId(mapper.maxId() + 1);
+        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
         in.setUserId(userId);
         if (in.getCooldownSec() <= 0) {
             in.setCooldownSec(60);
         }
         in.setStatus(1);
-        mapper.insert(in);
-        outbox(mapper.maxOutboxId() + 1, in.getId(), "RULE_UPSERT", in);
+        mapper.insert(in); // useGeneratedKeys=true，insert 后 in.getId() 有值
+        outbox(in.getId(), "RULE_UPSERT", in);
         return in;
     }
 
@@ -69,13 +70,13 @@ public class RuleService {
     public AlertRule update(long userId, long id, AlertRule in) {
         AlertRule cur = get(userId, id);
         if (in.getRuleType() == null || in.getRuleType().isBlank()) {
-            in.setRuleType(cur.getRuleType()); // 更新允许不带 ruleType，沿用当前值供校验
+            in.setRuleType(cur.getRuleType());
         }
         validate(in);
         cur.setCondition(in.getCondition());
         cur.setCooldownSec(in.getCooldownSec() > 0 ? in.getCooldownSec() : cur.getCooldownSec());
         mapper.update(cur);
-        outbox(mapper.maxOutboxId() + 1, id, "RULE_UPSERT", cur);
+        outbox(id, "RULE_UPSERT", cur);
         return cur;
     }
 
@@ -84,7 +85,7 @@ public class RuleService {
         AlertRule cur = get(userId, id);
         mapper.updateStatus(id, status == 1 ? 1 : 0);
         cur.setStatus(status == 1 ? 1 : 0);
-        outbox(mapper.maxOutboxId() + 1, id, "RULE_UPSERT", cur);
+        outbox(id, "RULE_UPSERT", cur);
         return cur;
     }
 
@@ -93,7 +94,6 @@ public class RuleService {
         get(userId, id);
         mapper.delete(id);
         OutboxEvent e = new OutboxEvent();
-        e.setId(mapper.maxOutboxId() + 1);
         e.setAggregateId(id);
         e.setEventType("RULE_DELETE");
         e.setEventKey("rule:" + id + ":v" + System.currentTimeMillis());
@@ -116,8 +116,8 @@ public class RuleService {
         }
     }
 
-    /** outbox payload 与 RuleMsg 公共契约对齐（rule_id、version、op、market、symbol、rule_type、condition、cooldown_sec）。 */
-    private void outbox(long outboxId, long ruleId, String eventType, AlertRule rule) {
+    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 AUTO_INCREMENT 回填，不再手传。 */
+    private void outbox(long ruleId, String eventType, AlertRule rule) {
         ObjectNode payload = om.createObjectNode()
                 .put("ruleId", ruleId)
                 .put("version", rule.getVersion())
@@ -128,7 +128,7 @@ public class RuleService {
                 .put("condition", rule.getCondition())
                 .put("cooldownSec", rule.getCooldownSec());
         OutboxEvent e = new OutboxEvent();
-        e.setId(outboxId);
+        // id 不设置，由 AUTO_INCREMENT 回填
         e.setAggregateId(ruleId);
         e.setEventType(eventType);
         e.setEventKey("rule:" + ruleId + ":v" + rule.getVersion());

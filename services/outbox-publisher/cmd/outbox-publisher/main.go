@@ -76,13 +76,14 @@ func main() {
 					if err := publishRule(rowCtx, writer, r); err != nil {
 						failures.WithLabelValues().Inc()
 						obs.LoggerWithTrace(rowCtx, log).Error("publish rule_bcast failed",
-							"trace_id", traceID, "id", r.ID, "err", err)
-						if r.ID%maxRetry == 0 { // 超限标记（retry_count 由 DB 维护，此处简化）
+							"trace_id", traceID, "id", r.ID, "retry_count", r.RetryCount, "err", err)
+						if r.RetryCount >= maxRetry { // 修复：按实际重试次数判死信，原 id%maxRetry 与次数无关
 							dead.WithLabelValues().Inc()
 							_ = store.MarkDead(ctx, r.ID, err.Error())
 							continue
 						}
-						_ = store.MarkFailed(ctx, r.ID, err.Error(), time.Now().Add(30*time.Second))
+						backoff := time.Duration(1<<min(r.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
+						_ = store.MarkFailed(ctx, r.ID, err.Error(), time.Now().Add(backoff))
 						continue
 					}
 					published.WithLabelValues().Inc()

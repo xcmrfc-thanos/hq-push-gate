@@ -120,9 +120,14 @@ func main() {
 			}
 			msgCtx := kafkax.ContextWithTrace(ctx, m) // trace 贯穿：alert_event -> inbox -> ws_push
 			if err := inbox.HandleAlertEvent(msgCtx, &evt); err != nil {
-				// 写库/路由失败：转 notify_retry（指数退避由重试组控制），处理成功后再提交 offset
+				// 写库/路由失败：转 notify_retry；写 Kafka 失败则不提交 offset，让 Kafka 重放
 				obs.LoggerWithTrace(msgCtx, log).Error("handle alert event failed", "event_id", evt.EventId, "err", err)
-				publishRetry(msgCtx, writer, contract.TopicAlertEvent, &m, &evt, retriesTotal)
+				if retryErr := publishRetry(msgCtx, writer, contract.TopicAlertEvent, &m, &evt, retriesTotal); retryErr != nil {
+					obs.LoggerWithTrace(msgCtx, log).Error("publishRetry failed, offset NOT committed",
+						"event_id", evt.EventId, "retry_err", retryErr)
+					// 不提交 offset，让 Kafka 在下次 poll 重新投递
+					continue
+				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
 			}
@@ -162,7 +167,11 @@ func main() {
 					continue
 				}
 				obs.LoggerWithTrace(msgCtx, log).Warn("retry alert event", "event_id", evt.EventId, "count", count, "err", err)
-				publishRetry(msgCtx, writer, contract.TopicNotifyRetry, &m, &evt, retriesTotal)
+				if retryErr := publishRetry(msgCtx, writer, contract.TopicNotifyRetry, &m, &evt, retriesTotal); retryErr != nil {
+					obs.LoggerWithTrace(msgCtx, log).Error("publishRetry failed, offset NOT committed",
+						"event_id", evt.EventId, "retry_err", retryErr)
+					continue
+				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
 			}
@@ -243,16 +252,20 @@ func main() {
 	log.Info("notify stopped")
 }
 
-// publishRetry 转投重试 Topic，携带重试计数 header。
-func publishRetry(ctx context.Context, w *kafkax.Writer, source string, m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) {
+// publishRetry 转投重试 Topic，携带重试计数 header；返回 error，调用方据此决定是否提交 offset。
+func publishRetry(ctx context.Context, w *kafkax.Writer, source string, m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
 	hdrs := append(m.Headers[:0:0], m.Headers...)
 	hdrs = append(hdrs, kafka.Header{Key: "x-retry-count", Value: []byte(strconv.Itoa(retryCount(m) + 1))})
 	hdrs = append(hdrs, kafka.Header{Key: "x-retry-at", Value: []byte(time.Now().UTC().Format(time.RFC3339))})
 	val, err := proto.Marshal(evt)
 	if err != nil {
-		return
+		return err
 	}
-	w.PublishRaw(ctx, contract.TopicNotifyRetry, string(m.Key), val, hdrs...)
+	if pubErr := w.PublishRaw(ctx, contract.TopicNotifyRetry, string(m.Key), val, hdrs...); pubErr != nil {
+		return pubErr
+	}
+	counter.WithLabelValues().Inc()
+	return nil
 }
 
 // retryCount 从消息头读取重试计数。

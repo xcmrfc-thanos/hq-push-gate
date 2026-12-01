@@ -93,6 +93,8 @@ public class SubscribeService {
             throw new BadRequestException("invalid stockCode");
         }
         checkSymbol("A_SHARE", stockCode); // 存在性校验（docs/10 §3.2 第 6 步，D10-1）
+        // 配额串行化：对 user 行 FOR UPDATE，同用户并发建规则请求串行化，修复 COUNT-then-INSERT 竞争
+        rules.lockUser(userId);
         checkChannelPrefer(userId, channelPrefer);
         checkQuota(userId, "api");
 
@@ -112,7 +114,7 @@ public class SubscribeService {
         }
 
         AlertRule r = new AlertRule();
-        r.setId(rules.maxId() + 1);
+        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
         r.setUserId(userId);
         r.setMarket("A_SHARE");
         r.setSymbol(stockCode);
@@ -194,10 +196,10 @@ public class SubscribeService {
         public NotFoundException(String msg) { super(msg); }
     }
 
-    /** outbox payload 与 RuleMsg 公共契约对齐（同 RuleService，docs/04 RuleMsg）。 */
-    private OutboxEvent outbox(long outboxId, long ruleId, String eventType, AlertRule rule) {
+    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 AUTO_INCREMENT 回填，不传 outboxId。 */
+    private OutboxEvent outbox(long ruleId, String eventType, AlertRule rule) {
         OutboxEvent e = new OutboxEvent();
-        e.setId(outboxId);
+        // id 不设置，insertOutbox useGeneratedKeys=true 回填
         e.setAggregateId(ruleId);
         e.setEventType(eventType);
         e.setEventKey("rule:" + ruleId + ":v" + rule.getVersion());
@@ -217,12 +219,14 @@ public class SubscribeService {
     }
 
     private void outboxUpsert(AlertRule r) {
-        rules.insertOutbox(outbox(rules.maxOutboxId() + 1, r.getId(), "RULE_UPSERT", r));
+        // id 由 AUTO_INCREMENT 回填，不再传 maxOutboxId+1
+        rules.insertOutbox(outbox(r.getId(), "RULE_UPSERT", r));
     }
 
     private void outboxDelete(AlertRule r) {
         OutboxEvent e = new OutboxEvent();
-        e.setId(rules.maxOutboxId() + 1);
+        // id 不设置，AUTO_INCREMENT 回填
+        e.setAggregateId(r.getId());
         e.setEventType("RULE_DELETE");
         e.setEventKey("rule:" + r.getId() + ":v" + (r.getVersion() + 1));
         e.setPayload("{\"ruleId\":" + r.getId() + ",\"op\":\"DELETE\"}");

@@ -6,7 +6,12 @@ import org.springframework.stereotype.Service;
 
 import java.util.Map;
 
-/** 注册/登录/换发用例（POST /auth/register、/auth/login、/auth/refresh）。 */
+/**
+ * 注册/登录/刷新/登出（POST /auth/register、/auth/login、/auth/refresh、/auth/logout）。
+ *
+ * 密码策略：BCrypt(cost=12) 新注册；旧 SHA-256 格式在登录成功后自动迁移（rehash）。
+ * Token 吊销：logout 同时撤销 access jti 黑名单 + refresh 白名单（见 TokenService）。
+ */
 @Service
 public class AuthService {
 
@@ -26,9 +31,9 @@ public class AuthService {
             throw new RuleService.BadRequestException("username exists");
         }
         User u = new User();
-        u.setId(users.maxId() + 1);
+        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
         u.setUsername(username);
-        u.setPasswordHash(BCryptHash.of(password)); // U0 简化哈希；生产用 BCrypt/Argon2 并迁移
+        u.setPasswordHash(BCryptHash.of(password));
         users.insert(u);
         return session(u.getId());
     }
@@ -38,20 +43,36 @@ public class AuthService {
         if (u == null || !BCryptHash.verify(password, u.getPasswordHash())) {
             throw new UnauthorizedException("bad credentials");
         }
+        // 存量哈希自动升级：旧 SHA-256 格式登录成功后 rehash 为 BCrypt
+        if (BCryptHash.needsRehash(u.getPasswordHash())) {
+            users.updatePasswordHash(u.getId(), BCryptHash.of(password));
+        }
         return session(u.getId());
     }
 
     public Map<String, Object> refresh(String refreshToken) {
         long uid;
         try {
-            uid = tokens.verify(refreshToken, "refresh");
+            uid = tokens.verifyRefresh(refreshToken); // 含 Redis 白名单校验
         } catch (Exception e) {
             throw new UnauthorizedException("invalid refresh token");
         }
-        return session(uid);
+        return session(uid); // issueRefresh 内原子覆盖白名单，旧 refresh token 立即失效
+    }
+
+    /**
+     * 登出：同时吊销传入的 access token（jti 黑名单）和该 uid 的 refresh token（白名单 DEL）。
+     * accessToken 可选：前端若已过期可传 null，仅删 refresh 白名单。
+     */
+    public void logout(long uid, String accessToken) {
+        if (accessToken != null) {
+            tokens.revokeAccess(accessToken);
+        }
+        tokens.revokeRefresh(uid);
     }
 
     private Map<String, Object> session(long uid) {
+        // issueRefresh 内部写 Redis 白名单，无需外部再写
         return Map.of(
                 "user_id", uid,
                 "access_token", tokens.issueAccess(uid),
