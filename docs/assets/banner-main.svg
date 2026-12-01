@@ -24,22 +24,49 @@
     <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
       <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#16233F" stroke-width="1" opacity="0.55"/>
     </pattern>
-    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="10" result="b1"/>
+      <feGaussianBlur stdDeviation="4" result="b2"/>
+      <feMerge><feMergeNode in="b1"/><feMergeNode in="b2"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowSm" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowMd" x="-50%" y="-50%" width="200%" height="200%">
       <feGaussianBlur stdDeviation="6" result="b"/>
       <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <filter id="glowSm" x="-40%" y="-40%" width="180%" height="180%">
-      <feGaussianBlur stdDeviation="2.5" result="b"/>
-      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
+    <linearGradient id="scanGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </linearGradient>
   </defs>
 
   <!-- background -->
   <rect width="1600" height="420" fill="url(#bg) #05080F"/>
   <rect width="1600" height="420" fill="url(#grid) #05080F"/>
   <rect x="0" y="0" width="1600" height="3" fill="url(#lineGrad) #22D3EE" opacity="0.85"/>
+  <rect x="0" y="0" width="1600" height="3" fill="url(#lineGrad) #22D3EE">
+    <animate attributeName="opacity" values="0.3;1;0.3" dur="2.5s" repeatCount="indefinite"/>
+  </rect>
+  <!-- scan line -->
+  <rect x="0" y="-10" width="1600" height="20" fill="url(#scanGrad)">
+    <animate attributeName="y" values="-10;428" dur="6s" repeatCount="indefinite"/>
+  </rect>
+  <!-- data rain streaks -->
+  <g stroke-width="1" fill="none">
+    <line x1="200" y1="0" x2="200" y2="420" stroke="#22D3EE" opacity="0"><animate attributeName="opacity" values="0;0.13;0" dur="3.1s" begin="0s" repeatCount="indefinite"/></line>
+    <line x1="560" y1="0" x2="560" y2="420" stroke="#818CF8" opacity="0"><animate attributeName="opacity" values="0;0.11;0" dur="2.7s" begin="1s" repeatCount="indefinite"/></line>
+    <line x1="1040" y1="0" x2="1040" y2="420" stroke="#818CF8" opacity="0"><animate attributeName="opacity" values="0;0.11;0" dur="3.4s" begin="0.5s" repeatCount="indefinite"/></line>
+    <line x1="1400" y1="0" x2="1400" y2="420" stroke="#F472B6" opacity="0"><animate attributeName="opacity" values="0;0.1;0" dur="2.9s" begin="1.5s" repeatCount="indefinite"/></line>
+  </g>
 
   <!-- halo rings behind title -->
+  <circle cx="800" cy="205" r="120" fill="none" stroke="#818CF8" stroke-width="1.5" opacity="0.25" stroke-dasharray="3 7">
+    <animateTransform attributeName="transform" type="rotate" from="0 800 205" to="360 800 205" dur="11s" repeatCount="indefinite"/>
+  </circle>
   <circle cx="800" cy="205" r="150" fill="none" stroke="#1E3A5F" stroke-width="1" opacity="0.4" stroke-dasharray="6 10">
     <animateTransform attributeName="transform" type="rotate" from="0 800 205" to="360 800 205" dur="18s" repeatCount="indefinite"/>
   </circle>
@@ -63,10 +90,10 @@
     <path d="M 1540 118 H 1424 V 150 H 1350"/>
   </g>
   <g fill="#22D3EE">
-    <circle cx="236" cy="64" r="3.5" opacity="0.9"/>
-    <circle cx="250" cy="150" r="3.5" opacity="0.9"/>
-    <circle cx="1364" cy="64" r="3.5" opacity="0.9"/>
-    <circle cx="1350" cy="150" r="3.5" opacity="0.9"/>
+    <circle cx="236" cy="64" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.9;0.2;0.9" dur="2.2s" repeatCount="indefinite"/></circle>
+    <circle cx="250" cy="150" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.3;1;0.3" dur="2.8s" begin="0.5s" repeatCount="indefinite"/></circle>
+    <circle cx="1364" cy="64" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.9;0.2;0.9" dur="1.9s" begin="1s" repeatCount="indefinite"/></circle>
+    <circle cx="1350" cy="150" r="3.5" filter="url(#glowSm)"><animate attributeName="opacity" values="0.3;1;0.3" dur="2.5s" begin="0.3s" repeatCount="indefinite"/></circle>
     <circle cx="60" cy="96" r="3" opacity="0.7"/>
     <circle cx="60" cy="118" r="3" opacity="0.7"/>
     <circle cx="1540" cy="96" r="3" opacity="0.7"/>
@@ -101,10 +128,28 @@
   <!-- sparkline -->
   <path d="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314 L 1600 420 L 0 420 Z" fill="url(#areaGrad) #0B2B3A"/>
   <path d="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314" fill="none" stroke="#22D3EE" stroke-width="2" opacity="0.75" filter="url(#glowSm)"/>
+  <!-- sparkline particles: 3 dots racing along the line -->
+  <circle r="4.5" fill="#67E8F9" filter="url(#glowMd)" opacity="0">
+    <animateMotion dur="4s" begin="0s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+    <animate attributeName="opacity" values="0;0.9;0.9;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="0s" repeatCount="indefinite"/>
+  </circle>
+  <circle r="3" fill="#818CF8" filter="url(#glowSm)" opacity="0">
+    <animateMotion dur="4s" begin="1.3s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+    <animate attributeName="opacity" values="0;0.75;0.75;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="1.3s" repeatCount="indefinite"/>
+  </circle>
+  <circle r="2" fill="#F472B6" filter="url(#glowSm)" opacity="0">
+    <animateMotion dur="4s" begin="2.7s" repeatCount="indefinite" path="M 0 372 L 80 366 L 160 372 L 240 356 L 320 362 L 400 340 L 480 348 L 560 332 L 640 344 L 720 326 L 800 338 L 880 320 L 960 334 L 1040 318 L 1120 330 L 1200 316 L 1280 326 L 1360 312 L 1440 322 L 1520 308 L 1600 314"/>
+    <animate attributeName="opacity" values="0;0.65;0.65;0" keyTimes="0;0.04;0.9;1" dur="4s" begin="2.7s" repeatCount="indefinite"/>
+  </circle>
+  <!-- endpoint pulse ring -->
   <circle cx="1520" cy="308" r="4" fill="#67E8F9" filter="url(#glowSm)"/>
+  <circle cx="1520" cy="308" r="4" fill="none" stroke="#67E8F9" stroke-width="1.5">
+    <animate attributeName="r" values="4;18" dur="1.8s" repeatCount="indefinite"/>
+    <animate attributeName="stroke-opacity" values="0.9;0" dur="1.8s" repeatCount="indefinite"/>
+  </circle>
 
   <!-- candles: left group (uptrend) -->
-  <g stroke-width="1.6">
+  <g stroke-width="1.6" filter="url(#glowSm)">
     <line x1="130" y1="340" x2="130" y2="372" stroke="#34D399" opacity="0.75"/><rect x="123" y="350" width="14" height="16" fill="#34D399" opacity="0.75"/>
     <line x1="162" y1="332" x2="162" y2="366" stroke="#F87171" opacity="0.75"/><rect x="155" y="338" width="14" height="20" fill="#0B1226" stroke="#F87171" opacity="0.85"/>
     <line x1="194" y1="344" x2="194" y2="384" stroke="#34D399" opacity="0.75"/><rect x="187" y="356" width="14" height="18" fill="#34D399" opacity="0.75"/>
@@ -121,7 +166,7 @@
     <line x1="546" y1="294" x2="546" y2="318" stroke="#34D399" opacity="0.75"/><rect x="539" y="298" width="14" height="12" fill="#34D399" opacity="0.75"/>
   </g>
   <!-- candles: right group -->
-  <g stroke-width="1.6">
+  <g stroke-width="1.6" filter="url(#glowSm)">
     <line x1="1054" y1="318" x2="1054" y2="348" stroke="#F87171" opacity="0.7"/><rect x="1047" y="322" width="14" height="16" fill="#0B1226" stroke="#F87171" opacity="0.8"/>
     <line x1="1086" y1="322" x2="1086" y2="356" stroke="#34D399" opacity="0.7"/><rect x="1079" y="330" width="14" height="16" fill="#34D399" opacity="0.7"/>
     <line x1="1118" y1="330" x2="1118" y2="362" stroke="#F87171" opacity="0.7"/><rect x="1111" y="336" width="14" height="16" fill="#0B1226" stroke="#F87171" opacity="0.8"/>
