@@ -63,15 +63,31 @@ def test_service_records_resolved_with_canonical_json():
 
 
 def test_service_records_unknown():
+    """UNKNOWN 形式：parse 失败（非法 JSON）→ record_unknown + raise UnknownCondition。"""
     import pytest
 
     from app.application.nl2cond import UnknownCondition
 
     fs = FakeFewshots()
-    svc = AIQueryService(FakeLLM('{"type":"UNKNOWN"}'), FakeCK(), FakeCache(), fewshots=fs)
+    svc = AIQueryService(FakeLLM('not valid json'), FakeCK(), FakeCache(), fewshots=fs)
     with pytest.raises(UnknownCondition):
         _run(svc.query("优质白马股推荐"))
     assert fs.unknown == ["优质白马股推荐"]
+    assert fs.resolved == []
+
+
+def test_service_unknown_result_does_not_raise():
+    """UNKNOWN mode=unsupported → 返回 200 payload，不抛异常，不写 resolved。"""
+    fs = FakeFewshots()
+    svc = AIQueryService(
+        FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不支持"}'),
+        FakeCK(), FakeCache(), fewshots=fs,
+    )
+    out = _run(svc.query("优质白马股"))
+    assert out["condition"]["type"] == "UNKNOWN"
+    assert out["condition"]["mode"] == "unsupported"
+    assert out["symbols"] == []
+    # UnknownResult 不写 resolved
     assert fs.resolved == []
 
 

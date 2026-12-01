@@ -10,7 +10,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ..application.nl2cond import AIQueryService, UnknownCondition
-from ..domain.condition import MAX_PRICE, MAX_PCT, MAX_VOLUME, parse_condition, to_json
+from ..domain.condition import MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, UnknownResult, parse_condition, to_json
 from ..infrastructure.llm import LLMError
 
 router = APIRouter()
@@ -53,6 +53,23 @@ def build_meta() -> dict:
             {
                 "type": "VOLUME_ABOVE", "label": "成交量高于(股)", "rule_type": "INDICATOR",
                 "fields": [{"name": "threshold", "label": "成交量(股)", "type": "float", "gt": 0, "le": MAX_VOLUME}],
+            },
+            {
+                "type": "VOLUME_BELOW", "label": "成交量低于(股)",
+                "fields": [{"name": "threshold", "label": "成交量(股)", "type": "float", "gt": 0, "le": MAX_VOLUME}],
+            },
+            {
+                "type": "PCT_RANGE", "label": "涨跌幅区间(%)",
+                "fields": [
+                    {"name": "low_pct", "label": "最低涨跌幅(%)", "type": "float", "ge": -MAX_PCT, "le": MAX_PCT},
+                    {"name": "high_pct", "label": "最高涨跌幅(%)", "type": "float", "ge": -MAX_PCT, "le": MAX_PCT},
+                    {"name": "direction", "label": "方向", "type": "enum",
+                     "values": ["up", "down", "both"], "required": False},
+                ],
+            },
+            {
+                "type": "AMOUNT_ABOVE", "label": "成交额高于(元)",
+                "fields": [{"name": "threshold", "label": "成交额(元)", "type": "float", "gt": 0, "le": MAX_AMOUNT}],
             },
         ],
     }
@@ -99,7 +116,7 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
     except LLMError as exc:
-        if exc.status == 429:  # 日配额/上游限流正名（原误入 503 兜底）；429 必带 Retry-After（docs/11 §3）
+        if exc.status == 429:
             return JSONResponse(
                 {"code": 42901, "msg": str(exc)}, status_code=429,
                 headers={"Retry-After": str(exc.retry_after or 60)},
@@ -107,6 +124,7 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001 LLM/CK 上游故障降级为 5xxxx
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    # UNKNOWN 结果（explain/off_topic/unsupported）：HTTP 200 code=0，前端展示 explain
     return {"code": 0, "msg": "ok", "data": data}
 
 
@@ -123,6 +141,8 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
         cond = parse_condition(req.condition)
     except ValueError as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
+    if isinstance(cond, UnknownResult):
+        return JSONResponse({"code": 42201, "msg": "unsupported condition: UNKNOWN"}, status_code=422)
     try:
         rows = await asyncio.to_thread(get_service(request).ck.screen, cond, limit=req.limit)
     except Exception:  # noqa: BLE001 CK 上游故障降级为 5xxxx

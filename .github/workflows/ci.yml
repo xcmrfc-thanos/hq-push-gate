@@ -47,7 +47,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12" # README 前置要求口径
-      - run: pip install -r ai-query/requirements.txt pytest
+      - run: pip install -r ai-query/requirements.txt pytest pip-audit
+      - run: pip-audit -r ai-query/requirements.txt
       - run: pytest ai-query/app/tests -q
 
   web:

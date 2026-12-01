@@ -32,7 +32,6 @@ def test_parse_valid_conditions():
 def test_parse_rejects_outside_whitelist():
     for bad in [
         '{"type":"INDICATOR","indicator":"RSI","op":">","value":80}',  # 冻结枚举但 U0 不支持
-        '{"type":"UNKNOWN"}',
         '{"type":"PRICE_ABOVE"}',  # 缺 threshold
         '{"type":"PRICE_ABOVE","threshold":-1}',  # 越界
         '{"type":"PRICE_RANGE","low":20,"high":10}',  # low>=high
@@ -148,10 +147,15 @@ def _load_fixture() -> dict:
 
 def test_shared_fixture_valid_query_cases():
     import json
+    from app.domain.condition import UnknownResult
     for case in _load_fixture()["valid_query"]:
         try:
             cond = parse_condition(case["input"])
-            assert json.loads(to_json(cond)) == case["canonical"], f"canonical mismatch: {case['name']}"
+            if isinstance(cond, UnknownResult):
+                result = json.loads(cond.model_dump_json(exclude_none=True))
+            else:
+                result = json.loads(to_json(cond))
+            assert result == case["canonical"], f"canonical mismatch: {case['name']}"
         except AssertionError:
             raise
         except Exception as exc:  # noqa: BLE001 合法用例任何异常都归属到具体 case
@@ -176,7 +180,10 @@ def test_build_meta_contract():
     meta = build_meta()
     assert meta["condition_version"] == 2
     types = {t["type"]: t for t in meta["query_types"]}
-    assert set(types) == {"PRICE_ABOVE", "PRICE_BELOW", "PRICE_RANGE", "PCT_CHANGE", "VOLUME_ABOVE"}
+    assert set(types) == {
+        "PRICE_ABOVE", "PRICE_BELOW", "PRICE_RANGE", "PCT_CHANGE", "VOLUME_ABOVE",
+        "VOLUME_BELOW", "PCT_RANGE", "AMOUNT_ABOVE",
+    }
     # ADR-042 §8：VOLUME_ABOVE 订阅映射到 INDICATOR
     assert types["VOLUME_ABOVE"]["rule_type"] == "INDICATOR"
     assert types["PRICE_ABOVE"]["rule_type"] == "PRICE_ABOVE"
@@ -265,8 +272,31 @@ def test_query_happy_path_and_cache():
     assert len(llm.prompts) == 1
 
 
+def test_query_unknown_condition_returns_explain():
+    """UNKNOWN mode=explain → HTTP 200 code=0，不再 raise UnknownCondition。"""
+    svc = AIQueryService(
+        FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"MACD是技术指标"}'), FakeCK(), FakeCache()
+    )
+    out = _run(svc.query("什么是MACD"))
+    assert out["condition"]["type"] == "UNKNOWN"
+    assert out["condition"]["mode"] == "explain"
+    assert out["explain"] == "MACD是技术指标"
+    assert out["symbols"] == []
+
+
+def test_query_unknown_unsupported_still_200():
+    """UNKNOWN mode=unsupported → 200，explain 携带说明。"""
+    svc = AIQueryService(
+        FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不支持基本面筛选"}'), FakeCK(), FakeCache()
+    )
+    out = _run(svc.query("优质白马股"))
+    assert out["condition"]["mode"] == "unsupported"
+    assert "不支持" in (out["explain"] or "")
+
+
 def test_query_unknown_condition_maps_to_error():
-    svc = AIQueryService(FakeLLM('{"type":"UNKNOWN"}'), FakeCK(), FakeCache())
+    """parse 阶段 ValueError（格式错误）仍然抛 UnknownCondition。"""
+    svc = AIQueryService(FakeLLM('not valid json at all'), FakeCK(), FakeCache())
     with pytest.raises(UnknownCondition):
         _run(svc.query("今天天气怎么样"))
 

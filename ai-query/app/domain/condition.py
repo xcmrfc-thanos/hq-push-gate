@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 MAX_PRICE = 1_000_000.0
 MAX_PCT = 100.0
 MAX_VOLUME = 1e12
+MAX_AMOUNT = 1e15  # 单股单 tick 成交额上限
 
 Direction = Literal["up", "down", "both"]
 Session = Literal["open", "close", "all"]
@@ -95,7 +96,37 @@ class VolumeAbove(_Overlay):
     # 规则侧映射（B26 订阅转换用）：ruleType=INDICATOR, condition={"indicator":"VOLUME","op":">","value":threshold}
 
 
-Condition = Union[PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove]
+class VolumeBelow(_Overlay):
+    type: Literal["VOLUME_BELOW"] = "VOLUME_BELOW"
+    threshold: float = Field(gt=0, le=MAX_VOLUME)
+
+
+class PctRange(_Overlay):
+    type: Literal["PCT_RANGE"] = "PCT_RANGE"
+    low_pct: float = Field(ge=-MAX_PCT, le=MAX_PCT)
+    high_pct: float = Field(ge=-MAX_PCT, le=MAX_PCT)
+    direction: Direction | None = None
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "PctRange":
+        if self.low_pct >= self.high_pct:
+            raise ValueError("low_pct must be less than high_pct")
+        return self
+
+
+class AmountAbove(_Overlay):
+    type: Literal["AMOUNT_ABOVE"] = "AMOUNT_ABOVE"
+    threshold: float = Field(gt=0, le=MAX_AMOUNT)
+
+
+class UnknownResult(BaseModel):
+    """LLM 无法筛选但可以解释的情况（不进入查询）。"""
+    type: Literal["UNKNOWN"] = "UNKNOWN"
+    mode: Literal["explain", "off_topic", "unsupported"] = "unsupported"
+    explain: str | None = None
+
+
+Condition = Union[PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove]
 
 
 class ConditionGroup(BaseModel):
@@ -114,11 +145,14 @@ _LEAF_MODELS = {
     "PRICE_RANGE": PriceRange,
     "PCT_CHANGE": PctChange,
     "VOLUME_ABOVE": VolumeAbove,
+    "VOLUME_BELOW": VolumeBelow,
+    "PCT_RANGE": PctRange,
+    "AMOUNT_ABOVE": AmountAbove,
 }
 
 
-def parse_condition(raw: str | dict) -> Condition | ConditionGroup:
-    """解析并校验 LLM 输出为白名单条件/组合树；任何越界形状抛 ValueError。"""
+def parse_condition(raw: str | dict) -> "Condition | ConditionGroup | UnknownResult":
+    """解析并校验 LLM 输出；UNKNOWN 返回 UnknownResult（不进查询），其余越界抛 ValueError。"""
     if isinstance(raw, str):
         raw = _extract_json(raw)
     if not isinstance(raw, dict):
@@ -126,7 +160,7 @@ def parse_condition(raw: str | dict) -> Condition | ConditionGroup:
     return _parse_node(raw, depth=1)
 
 
-def _parse_node(raw: dict, depth: int) -> ConditionNode:
+def _parse_node(raw: dict, depth: int) -> "Condition | ConditionGroup | UnknownResult":
     if "type" in raw and ("all" in raw or "any" in raw):
         raise ValueError("ambiguous condition: both 'type' and group keys ('all'/'any')")
     if "type" in raw:
@@ -145,10 +179,14 @@ def _parse_node(raw: dict, depth: int) -> ConditionNode:
     raise ValueError("condition must contain 'type' or 'all'/'any'")
 
 
-def _parse_leaf(raw: dict) -> Condition:
+def _parse_leaf(raw: dict) -> "Condition | UnknownResult":
     ctype = raw.get("type")
-    # indicator 类条件查询侧无计算源，显式拒绝（规则侧 INDICATOR/VOLUME 走订阅转换，B26）
-    if ctype in ("UNKNOWN", "INDICATOR") or ctype is None:
+    if ctype == "UNKNOWN":
+        mode = raw.get("mode", "unsupported")
+        if mode not in ("explain", "off_topic", "unsupported"):
+            mode = "unsupported"
+        return UnknownResult(mode=mode, explain=raw.get("explain"))  # type: ignore[arg-type]
+    if ctype == "INDICATOR" or ctype is None:
         raise ValueError("unsupported or unknown condition type")
     model = _LEAF_MODELS.get(ctype)
     if model is None:
@@ -161,7 +199,7 @@ def cache_key(question: str) -> str:
     return "aicond:v2:" + hashlib.sha256(question.strip().encode("utf-8")).hexdigest()
 
 
-def to_json(cond: Condition | ConditionGroup) -> str:
+def to_json(cond: "Condition | ConditionGroup") -> str:
     return cond.model_dump_json(exclude_none=True)
 
 

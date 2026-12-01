@@ -16,7 +16,8 @@ from itertools import count
 import httpx
 
 from ..domain.condition import (
-    ConditionGroup, ConditionNode, PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove,
+    AmountAbove, ConditionGroup, ConditionNode, PctRange, PriceAbove, PriceBelow, PriceRange,
+    PctChange, VolumeAbove, VolumeBelow,
 )
 
 
@@ -45,6 +46,16 @@ def _cond_fragment(cond: ConditionNode, params: dict[str, str], seq: count) -> s
         return _bind(params, seq, f"pre_close > 0 AND abs({pct}) >= {{p:Float64}}", cond.threshold)
     if isinstance(cond, VolumeAbove):
         return _bind(params, seq, "volume > {p:Float64}", cond.threshold)
+    if isinstance(cond, VolumeBelow):
+        return _bind(params, seq, "volume < {p:Float64}", cond.threshold)
+    if isinstance(cond, PctRange):
+        pct = "(last_price - pre_close) / pre_close * 100.0"
+        name = f"p{next(seq)}"
+        params[name + "lo"] = repr(cond.low_pct)
+        params[name + "hi"] = repr(cond.high_pct)
+        return f"pre_close > 0 AND {pct} >= {{{name}lo:Float64}} AND {pct} <= {{{name}hi:Float64}}"
+    if isinstance(cond, AmountAbove):
+        return _bind(params, seq, "amount > {p:Float64}", cond.threshold)
     raise ValueError("unreachable")  # pragma: no cover
 
 
@@ -72,6 +83,12 @@ def _hit_reason(cond: ConditionNode, row: dict) -> str:
         return f"pct {sign}{arrow} {cond.threshold}%"
     if t == "VOLUME_ABOVE":
         return f"volume {row['volume']:.0f} > {cond.threshold:.0f}"
+    if t == "VOLUME_BELOW":
+        return f"volume {row['volume']:.0f} < {cond.threshold:.0f}"
+    if t == "PCT_RANGE":
+        return f"{cond.low_pct}% <= pct <= {cond.high_pct}%"
+    if t == "AMOUNT_ABOVE":
+        return f"amount {row.get('amount', 0):.0f} > {cond.threshold:.0f}"
     if t == "PRICE_RANGE":
         return f"{cond.low} <= {row['last']} <= {cond.high}"
     return ""
@@ -93,7 +110,8 @@ class ClickHouseReader:
 SELECT symbol,
        argMax(last_price, ts_ms) AS last_price,
        argMax(pre_close, ts_ms)  AS pre_close,
-       argMax(volume, ts_ms)     AS volume
+       argMax(volume, ts_ms)     AS volume,
+       argMax(amount, ts_ms)     AS amount
 FROM tick_local
 WHERE market = {{mkt:String}}
 GROUP BY symbol
@@ -118,6 +136,7 @@ FORMAT JSON
                 "pct": round((float(r["last_price"]) - float(r["pre_close"]))
                              / float(r["pre_close"]) * 100, 2) if float(r["pre_close"]) > 0 else 0.0,
                 "volume": float(r["volume"]),
+                "amount": float(r["amount"]),
             }
             for r in resp.json().get("data", [])
         ]
