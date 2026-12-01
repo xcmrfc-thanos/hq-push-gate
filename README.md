@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="docs/assets/banner.png" width="100%" alt="hq-push-gate 智析平台"/>
+  <img src="docs/assets/banner.apng" width="100%" alt="hq-push-gate 智析平台"/>
 </p>
 
 # 智析平台 · hq-push-gate
@@ -54,7 +54,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="docs/assets/architecture.png" width="100%" alt="系统总体架构"/>
+  <img src="docs/assets/architecture.apng" width="100%" alt="系统总体架构"/>
 </p>
 
 </div>
@@ -66,7 +66,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="docs/assets/pipeline.png" width="100%" alt="实时主链路与延迟预算"/>
+  <img src="docs/assets/pipeline.apng" width="100%" alt="实时主链路与延迟预算"/>
 </p>
 
 </div>
