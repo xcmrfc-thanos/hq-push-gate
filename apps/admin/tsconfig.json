@@ -7,5 +7,6 @@
       "@/shared/*": ["./src/shared/*"]
     }
   },
-  "include": ["src", "../../packages/shared/src", "../../packages/api-client/src", "../../packages/web-core/src"]
+  "include": ["src", "../../packages/shared/src", "../../packages/api-client/src", "../../packages/web-core/src"],
+  "exclude": ["../../packages/*/src/**/*.test.ts", "../../packages/*/src/**/*.test.tsx"]
 }

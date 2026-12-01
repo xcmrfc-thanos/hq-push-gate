@@ -9,7 +9,7 @@
 
 **多源行情接入 · 流式计算 · 条件预警 · 秒级实时推送**
 
-[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev)
 [![Java](https://img.shields.io/badge/Java_17%2F21-Flink_1.20.5-E6526F?style=for-the-badge&logo=apacheflink&logoColor=white)](https://flink.apache.org)
 [![Kafka](https://img.shields.io/badge/Kafka-流总线-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)](https://kafka.apache.org)
 [![ClickHouse](https://img.shields.io/badge/ClickHouse-OLAP-FFCC01?style=for-the-badge&logo=clickhouse&logoColor=black)](https://clickhouse.com)
@@ -105,7 +105,7 @@
 | ws-gateway | Go | 海量 WSS 长连接、订阅管理、权益门控差频、心跳/背压 | 加实例 + 客户端重连再平衡 |
 | ingest-worker | Go | 独立消费 tick_raw/snapshot 写 CK、死信重放、与 Flink 解耦 | 加实例 |
 | outbox-publisher | Go | Outbox 事务投递 → rule_bcast，规则秒级热更新下发 | 加实例 |
-| biz-service | Java 21 · SpringBoot 3 | 用户/规则/分组/告警、套餐 VIP、开放平台 AK/SK、查询编排、bench 管理端点 | 加 pod |
+| biz-service | Java 21 · SpringBoot 3.5 | 用户/规则/分组/告警、套餐 VIP、开放平台 AK/SK、查询编排、bench 管理端点 | 加 pod |
 | Flink Job | Java 17 · Flink 1.20.5 | K 线窗口、TA-Lib 指标、百万规则 KeyedState 匹配、防抖冷却 | 加 TaskManager（2JM HA） |
 | ai-query | Python · FastAPI | NL2Condition、选股 runner/回归集/few-shot、CK 参数化筛选 | 单实例 |
 | APISIX | ×2 | 唯一公网入口：JWT、限流、WSS 透传、AK/SK 防重放 | 加节点 |
@@ -159,7 +159,7 @@ WS 行情通道按 `user_vip.plan_type` 门控与差频（per-conn 合并帧，�
 
 | 依赖 | 版本 | 自检与说明 |
 |---|---|---|
-| Go | **1.25.x** | `go version`；go.mod 强制 1.25 |
+| Go | **1.27.4** | `go version`；go.mod 强制 1.27.4 |
 | JDK | **21**（构建用） | ⚠️ Windows 常见坑：系统默认 `JAVA_HOME` 可能指向 JDK 8，Maven 构建会因 Java 17+ 语法（text block）报错——先 `java -version` 确认，构建前 `export JAVA_HOME=<JDK21 路径>`。biz-service 编译目标 21；flink 模块目标 17（JDK 17 亦可构建 flink） |
 | Node | **24.x** | 仅前端/管理端需要（`node -v`） |
 | Python | 3.12 | 回填/对账/AI 脚本用；**Windows 用 `py -3`，Linux/macOS 用 `python3`** |

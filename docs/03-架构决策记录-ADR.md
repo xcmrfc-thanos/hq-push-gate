@@ -203,12 +203,12 @@
 | 层 | 组件 | 技术栈/版本 | 决策 |
 |---|---|---|---|
 | 边缘网关 | APISIX | 3.x + etcd | ADR-015 |
-| 行情接入 | hq-gateway | **Go 1.25.x** +标准库 WS 客户端；多源容灾 | ADR-005 |
+| 行情接入 | hq-gateway | **Go 1.27.4** +标准库 WS 客户端；多源容灾 | ADR-005 |
 | 流计算 | flink-job | **Java 21 LTS + Flink 1.20.x** + RocksDB 状态后端 + TA-Lib(JNI) | ADR-003/009 |
-| 快照扇出 | quote-push | **Go 1.25.x**（合并窗口默认 200ms 可调、订阅聚合过滤；见 ADR-009 注记） | ADR-009 |
-| 连接推送 | ws-gateway | **Go 1.25.x**（单实例按 20w 连接规划；gorilla/websocket，gnet 可选） | ADR-014/018 |
-| 告警分发 | notify | **Go 1.25.x**（重试/死信/适配器） | ADR-006 |
-| 入库 | ingest-worker | **Go 1.25.x**（攒批 5k 行/1s 写 CK） | ADR-003 |
+| 快照扇出 | quote-push | **Go 1.27.4**（合并窗口默认 200ms 可调、订阅聚合过滤；见 ADR-009 注记） | ADR-009 |
+| 连接推送 | ws-gateway | **Go 1.27.4**（单实例按 20w 连接规划；gorilla/websocket，gnet 可选） | ADR-014/018 |
+| 告警分发 | notify | **Go 1.27.4**（重试/死信/适配器） | ADR-006 |
+| 入库 | ingest-worker | **Go 1.27.4**（攒批 5k 行/1s 写 CK） | ADR-003 |
 | 业务服务 | biz-service | **Java 21 LTS + Spring Boot 3.x** + MyBatis-Plus + MySQL Connector | ADR-004 |
 | AI 筛选(可选) | ai-query | **Python 3.12 + FastAPI** + LLM SDK + JSON Schema 校验 | ADR-010 |
 | 补数(可选) | 补数任务 | **Python + AKShare/Tushare 降级** | ADR-005 |
@@ -230,7 +230,7 @@
 ### ADR-031 运行时与中间件版本基线
 
 - **状态**：已采纳
-- **决策**：最终实施基线采用 Go 1.25.x、Java 21 LTS、Flink 1.20.x、Kafka 4.1.x、ClickHouse 26.3.x LTS、Doris 3.x LTS、Redis 7.4.x、React 19.x、Node.js 24.x LTS。Flink 2.x、Doris 4.1.x、Redis 8.x 不作为首发基线，只有完成兼容矩阵、回归压测、状态恢复和 Operator 验证后，才能新增 ADR 升级。
+- **决策**：最终实施基线采用 Go 1.27.4、Java 21 LTS、Flink 1.20.x、Kafka 4.1.x、ClickHouse 26.3.x LTS、Doris 3.x LTS、Redis 7.4.x、React 19.x、Node.js 24.x LTS。Flink 2.x、Doris 4.1.x、Redis 8.x 不作为首发基线，只有完成兼容矩阵、回归压测、状态恢复和 Operator 验证后，才能新增 ADR 升级。
 - **理由**：原基线中的 Go 1.22、Flink 1.18、Kafka 3.7、ClickHouse 24.x、Doris 2.1 和 React 18 对新项目偏旧；但直接追逐所有最新大版本会增加状态恢复、客户端、Operator 和前端生态风险。采用成熟运行时与保守大版本组合，兼顾维护周期、性能和论文复现性。
 - **版本规则**：镜像和构建文件固定 major.minor；安全 patch 可自动升级；任何 major/minor 升级必须先通过兼容矩阵、契约测试、基准压测和故障恢复验证。
 

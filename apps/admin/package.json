@@ -10,12 +10,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@hq/api-client": "*",
+    "@hq/web-core": "*",
+    "@tanstack/react-query": "^5.90.16",
     "antd": "^6.6.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "@hq/api-client": "*",
-    "@tanstack/react-query": "^5.90.16",
-    "@hq/web-core": "*",
+    "react-router-dom": "^7.18.7",
     "zustand": "^5.0.4"
   },
   "devDependencies": {
