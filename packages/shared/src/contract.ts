@@ -154,6 +154,7 @@ export interface ScreenFilters {
   exclude_st?: boolean;
   boards?: string[];
   industries?: string[];
+  concepts?: string[];
   pe_min?: number;
   pe_max?: number;
   pb_max?: number;
@@ -161,6 +162,9 @@ export interface ScreenFilters {
   market_cap_max?: number;
   turnover_min?: number;
   vol_ratio_min?: number;
+  main_inflow_min?: number;
+  main_inflow_pct_min?: number;
+  roe_min?: number;
 }
 
 export interface AIMeta {
@@ -185,6 +189,7 @@ export interface AIScreenSymbol {
   board?: string;
   market_board?: string;
   industry?: string;
+  concepts?: string;
   last: number;
   pct: number;
   volume: number;
@@ -192,6 +197,9 @@ export interface AIScreenSymbol {
   pe_ttm?: number | null;
   market_cap?: number | null;
   turnover_rate?: number | null;
+  main_net_inflow?: number | null;
+  main_inflow_pct?: number | null;
+  roe?: number | null;
   hit_reason?: string;
 }
 

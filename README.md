@@ -159,6 +159,8 @@ WS 行情通道按 `user_vip.plan_type` 差频（per-conn 合并帧，丢旧保�
 
 ### 行情最小链路（无需 Flink / biz-service）
 
+> 💡 **4C8G 单机/个人轻量模式**（不启 Kafka/Flink/APISIX，专注 AI 选股 + 策略雷达 + 多端点 Hooks）：执行 `make up-lite`，详见 [deploy/LITE-单机轻量部署指南.md](deploy/LITE-单机轻量部署指南.md)。
+
 ```bash
 # 1. 启动基础设施（PostgreSQL 18、Redis 8、Kafka、ClickHouse + Topic 初始化）
 docker compose -f deploy/docker-compose.yml up -d

@@ -221,6 +221,9 @@ export function ScreenerPage() {
   if (filters.industries?.length) {
     activeFilterEntries.push({ key: "industries", label: `行业：${filters.industries.join("/")}` });
   }
+  if (filters.concepts?.length) {
+    activeFilterEntries.push({ key: "concepts", label: `概念：${filters.concepts.join("/")}` });
+  }
   if (filters.pe_max != null) activeFilterEntries.push({ key: "pe_max", label: `PE ≤ ${filters.pe_max}` });
   if (filters.pb_max != null) activeFilterEntries.push({ key: "pb_max", label: `PB ≤ ${filters.pb_max}` });
   if (filters.market_cap_max != null) {
@@ -231,6 +234,15 @@ export function ScreenerPage() {
   }
   if (filters.vol_ratio_min != null) {
     activeFilterEntries.push({ key: "vol_ratio_min", label: `量比 ≥ ${filters.vol_ratio_min}` });
+  }
+  if (filters.main_inflow_min != null) {
+    activeFilterEntries.push({ key: "main_inflow_min", label: `主力净流入 ≥ ${fmtVol(filters.main_inflow_min)}元` });
+  }
+  if (filters.main_inflow_pct_min != null) {
+    activeFilterEntries.push({ key: "main_inflow_pct_min", label: `主力占比 ≥ ${filters.main_inflow_pct_min}%` });
+  }
+  if (filters.roe_min != null) {
+    activeFilterEntries.push({ key: "roe_min", label: `ROE ≥ ${filters.roe_min}%` });
   }
 
   return (

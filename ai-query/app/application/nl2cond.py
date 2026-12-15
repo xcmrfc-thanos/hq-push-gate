@@ -58,9 +58,12 @@ CHAT_SYSTEM_PROMPT = """你是多轮对话式股票筛选器 DSL 编译器。结
     "exclude_st": true/false（可选，排除ST/*ST）,
     "boards": ["MAIN","CHINEXT","STAR","BSE"]（可选，主板/创业板/科创板/北交所）,
     "industries": ["半导体", ...]（可选，行业关键词）,
+    "concepts": ["人工智能", "算力", ...]（可选，概念题材关键词）,
     "pe_min": 数值, "pe_max": 数值, "pb_max": 数值,
     "market_cap_min": 数值(元，亿=1e8), "market_cap_max": 数值(元),
-    "turnover_min": 数值(%), "vol_ratio_min": 数值
+    "turnover_min": 数值(%), "vol_ratio_min": 数值,
+    "main_inflow_min": 数值(主力净流入元，万=1e4，亿=1e8),
+    "main_inflow_pct_min": 数值(主力净流入占比%), "roe_min": 数值(ROE%)
   },
   "sort_by": "pct_desc"|"pct_asc"|"amount_desc"|"volume_desc"|"last_desc"|"last_asc",
   "changes": "<一句话说明本轮相对上一轮做了什么调整>"
@@ -265,9 +268,13 @@ class AIQueryService:
                         "board": info.get("board", ""),
                         "market_board": info.get("market_board", ""),
                         "industry": info.get("industry", info.get("board", "")),
+                        "concepts": info.get("concepts", ""),
                         "pe_ttm": info.get("pe_ttm"),
                         "market_cap": info.get("market_cap"),
                         "turnover_rate": info.get("turnover_rate"),
+                        "main_net_inflow": info.get("main_net_inflow"),
+                        "main_inflow_pct": info.get("main_inflow_pct"),
+                        "roe": info.get("roe"),
                     })
                 else:
                     enriched.append(dict(r))

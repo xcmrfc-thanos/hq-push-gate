@@ -166,11 +166,12 @@ BoardCode = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
 
 
 class ScreenFilters(BaseModel):
-    """静态/基本面/板块过滤白名单（docs/14 P2-2；作用于 symbol_meta，全参数化绑定）。"""
+    """静态/基本面/板块/资金流/概念过滤白名单（docs/14 P2-2 + PG V2；作用于 symbol_meta，全参数化绑定）。"""
 
     exclude_st: bool | None = None
     boards: list[BoardCode] | None = Field(default=None, max_length=4)
     industries: list[str] | None = Field(default=None, max_length=10)
+    concepts: list[str] | None = Field(default=None, max_length=10)
     pe_min: float | None = Field(default=None, ge=-10000, le=100000)
     pe_max: float | None = Field(default=None, gt=0, le=100000)
     pb_max: float | None = Field(default=None, gt=0, le=10000)
@@ -178,10 +179,13 @@ class ScreenFilters(BaseModel):
     market_cap_max: float | None = Field(default=None, gt=0, le=MAX_AMOUNT)
     turnover_min: float | None = Field(default=None, ge=0, le=100)
     vol_ratio_min: float | None = Field(default=None, gt=0, le=1000)
+    main_inflow_min: float | None = Field(default=None, ge=-MAX_AMOUNT, le=MAX_AMOUNT)
+    main_inflow_pct_min: float | None = Field(default=None, ge=-100, le=100)
+    roe_min: float | None = Field(default=None, ge=-1000, le=1000)
 
-    @field_validator("industries")
+    @field_validator("industries", "concepts")
     @classmethod
-    def _clean_industries(cls, v: list[str] | None) -> list[str] | None:
+    def _clean_text_tags(cls, v: list[str] | None) -> list[str] | None:
         if v is None:
             return None
         cleaned = [x.strip()[:32] for x in v if isinstance(x, str) and x.strip()]
@@ -198,8 +202,9 @@ class ScreenFilters(BaseModel):
         return not any(
             getattr(self, f) is not None
             for f in (
-                "exclude_st", "boards", "industries", "pe_min", "pe_max", "pb_max",
+                "exclude_st", "boards", "industries", "concepts", "pe_min", "pe_max", "pb_max",
                 "market_cap_min", "market_cap_max", "turnover_min", "vol_ratio_min",
+                "main_inflow_min", "main_inflow_pct_min", "roe_min",
             )
         )
 

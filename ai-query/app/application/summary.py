@@ -76,6 +76,14 @@ def build_screen_summary(rows: list[dict[str, Any]], filters: ScreenFilters | No
             tags.append("板块:" + "/".join(filters.boards))
         if filters.industries:
             tags.append("行业:" + "/".join(filters.industries))
+        if filters.concepts:
+            tags.append("概念:" + "/".join(filters.concepts))
+        if filters.main_inflow_min is not None:
+            tags.append(f"主力净流入>={_fmt_amount(filters.main_inflow_min)}")
+        if filters.main_inflow_pct_min is not None:
+            tags.append(f"主力占比>={filters.main_inflow_pct_min:g}%")
+        if filters.roe_min is not None:
+            tags.append(f"ROE>={filters.roe_min:g}%")
         if tags:
             highlights.append("已叠加过滤：" + "，".join(tags) + "。")
 

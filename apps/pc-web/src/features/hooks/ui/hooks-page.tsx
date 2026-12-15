@@ -64,8 +64,12 @@ function renderFilterTags(filtersJson?: string | null) {
     if (f.exclude_st) tags.push("排除ST");
     if (f.boards?.length) tags.push(`板块:${f.boards.join("/")}`);
     if (f.industries?.length) tags.push(`行业:${f.industries.join("/")}`);
+    if (f.concepts?.length) tags.push(`概念:${f.concepts.join("/")}`);
     if (f.pe_max) tags.push(`PE≤${f.pe_max}`);
     if (f.turnover_min) tags.push(`换手≥${f.turnover_min}%`);
+    if (f.main_inflow_min != null) tags.push(`主力≥${(f.main_inflow_min / 1e4).toFixed(0)}万`);
+    if (f.main_inflow_pct_min != null) tags.push(`主力占比≥${f.main_inflow_pct_min}%`);
+    if (f.roe_min != null) tags.push(`ROE≥${f.roe_min}%`);
     return tags.length > 0 ? (
       <Space size={4} wrap style={{ marginTop: 4 }}>
         {tags.map((t) => (

@@ -7,7 +7,7 @@ BOOTSTRAP ?= localhost:9092
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -106,6 +106,12 @@ release-check:
 	python3 scripts/migrate/verify_migrations.py
 	bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
 
+## 选股数据宽表日常同步（基本面/资金流/概念 + 收盘技术指标）
+sync-meta:
+	python3 scripts/backfill/sync_symbol_meta.py
+compute-indicators:
+	python3 scripts/daily/compute_daily_indicators.py --days 1
+
 ## U0 开发环境（PostgreSQL 18/Redis 8/Kafka/CK；flink、obs 用 profile 开启）
 up:
 	docker compose -f deploy/docker-compose.yml up -d
@@ -113,6 +119,12 @@ down:
 	docker compose -f deploy/docker-compose.yml down
 ps:
 	docker compose -f deploy/docker-compose.yml ps
+
+## 4C8G 单机轻量模式（仅 PG 18 + Redis 8 + CK，见 deploy/LITE-单机轻量部署指南.md）
+up-lite:
+	docker compose -f deploy/docker-compose.lite.yml up -d
+down-lite:
+	docker compose -f deploy/docker-compose.lite.yml down
 
 ## 本地运行各服务
 run-hq-gateway:
