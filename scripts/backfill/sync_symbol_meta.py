@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""全市场 A 股列表 → MySQL symbol_meta（V2：名称/板块/上市日期静态属性，docs/09 §5.1）。
+"""全市场 A 股元数据与选股静态/基本面宽表同步 → MySQL symbol_meta（V2 + V12，docs/14 P2-1）。
 
 数据源：东财 clist 免费接口（AKShare stock_zh_a_spot_em 同源）。
+新增字段（V12）：is_st、market_board（MAIN/CHINEXT/STAR/BSE）、industry、market_cap、
+float_cap、pe_ttm、pb、turnover_rate、volume_ratio。
 SQL 全参数绑定（execute %s 占位符），幂等 upsert（8.0.19+ 行别名语法）。
 
 用法：
@@ -19,23 +21,54 @@ from netguard import external_get_json_multi
 
 ALLOWED_HOSTS = {"push2.eastmoney.com", "push2delay.eastmoney.com"}
 HOSTS = ["push2.eastmoney.com", "push2delay.eastmoney.com"]
-# 沪主板+科创板 / 深主板+创业板（不含北交所，市场口径与 tick 链路一致）
-FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
+# 沪主板+科创板 / 深主板+创业板 / 北交所
+FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
 MIN_LIST_TS = 631152000  # 1990-01-01：过滤接口返回的占位小时间戳
 
 UPSERT = """
-INSERT INTO symbol_meta (market, symbol, name, board, list_date, status)
-VALUES (%s, %s, %s, %s, %s, %s) AS new
-ON DUPLICATE KEY UPDATE name=new.name, board=new.board,
-list_date=new.list_date, status=new.status
+INSERT INTO symbol_meta (
+  market, symbol, name, board, list_date, status,
+  is_st, market_board, industry, market_cap, float_cap,
+  pe_ttm, pb, turnover_rate, volume_ratio
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AS new
+ON DUPLICATE KEY UPDATE
+  name=new.name, board=new.board, list_date=new.list_date, status=new.status,
+  is_st=new.is_st, market_board=new.market_board, industry=new.industry,
+  market_cap=new.market_cap, float_cap=new.float_cap,
+  pe_ttm=new.pe_ttm, pb=new.pb,
+  turnover_rate=new.turnover_rate, volume_ratio=new.volume_ratio
 """
+
+
+def derive_market_board(code: str) -> str:
+    """按 A 股代码段推导上市板块。"""
+    if code.startswith(("688", "689")):
+        return "STAR"
+    if code.startswith(("300", "301")):
+        return "CHINEXT"
+    if code.startswith(("43", "83", "87", "92")):
+        return "BSE"
+    return "MAIN"
+
+
+def derive_is_st(name: str) -> int:
+    upper = (name or "").upper()
+    return 1 if ("ST" in upper or "退" in name) else 0
+
+
+def _num_or_none(v) -> float | None:
+    if isinstance(v, (int, float)):
+        return float(v)
+    return None
 
 
 def fetch_page(page: int, size: int) -> dict:
     qs = urllib.parse.urlencode({
         "pn": page, "pz": size, "po": 1, "np": 1,
         "fltt": 2, "inav": 1, "fid": "f12", "fs": FS,
-        "fields": "f12,f13,f14,f26,f100",
+        # f8=换手率 f9=市盈率 f10=量比 f12=代码 f14=名称 f20=总市值 f21=流通市值 f23=市净率 f26=上市日 f100=行业
+        "fields": "f8,f9,f10,f12,f13,f14,f20,f21,f23,f26,f100",
     })
     urls = [f"https://{h}/api/qt/clist/get?{qs}" for h in HOSTS]
     return external_get_json_multi(urls, ALLOWED_HOSTS)
@@ -67,13 +100,18 @@ def main() -> None:
                     code = str(d.get("f12", ""))
                     if len(code) != 6:
                         continue
+                    name = str(d.get("f14", ""))
+                    industry = d.get("f100") or None
                     list_ts = d.get("f26")
                     list_date = (time.strftime("%Y-%m-%d", time.localtime(list_ts))
                                  if isinstance(list_ts, (int, float)) and list_ts > MIN_LIST_TS
                                  else None)
                     cur.execute(UPSERT, (
-                        "A_SHARE", code, str(d.get("f14", "")),
-                        d.get("f100") or None, list_date, 1,
+                        "A_SHARE", code, name, industry, list_date, 1,
+                        derive_is_st(name), derive_market_board(code), industry,
+                        _num_or_none(d.get("f20")), _num_or_none(d.get("f21")),
+                        _num_or_none(d.get("f9")), _num_or_none(d.get("f23")),
+                        _num_or_none(d.get("f8")), _num_or_none(d.get("f10")),
                     ))
                 conn.commit()
                 total += len(diff)

@@ -17,7 +17,9 @@ from contextlib import asynccontextmanager
 import aiomysql
 import httpx
 import redis.asyncio as aioredis
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from .api.internal import router as internal_router
 from .api.internal import fewshot_router
@@ -28,10 +30,34 @@ from .infrastructure.fewshot_repo import FewshotRepo
 from .infrastructure.llm_gateway import ChannelState, GatewayConfig, LLMGateway, Quota
 from .infrastructure.llm_repo import ChannelRepo
 from .infrastructure.redis_cache import CondCache
+from .infrastructure.symbol_repo import SymbolMetaRepo
 
 log = logging.getLogger("ai-query")
 
-app = FastAPI(title="hq-push-gate ai-query", version="0.2.0")
+_is_prod = os.environ.get("HQ_PROFILE", "").strip() == "prod"
+app = FastAPI(
+    title="hq-push-gate ai-query",
+    version="0.3.0",
+    # 生产环境关闭 Swagger / ReDoc / OpenAPI 文档面（docs/13 一「文档站」& docs/14 P1-1）
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
+)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI 参数校验错误统一收口为 {code, msg} 信封（docs/11 §2.2 & docs/14 P1-1）。"""
+    errs = exc.errors()
+    if errs:
+        first = errs[0]
+        loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
+        msg = f"{loc}: {first.get('msg', 'invalid parameter')}" if loc else str(first.get("msg", "invalid parameter"))
+    else:
+        msg = "invalid request parameters"
+    return JSONResponse({"code": 40001, "msg": msg}, status_code=400)
+
+
 app.include_router(router)
 app.include_router(internal_router)
 app.include_router(fewshot_router)
@@ -105,7 +131,10 @@ async def lifespan(app: FastAPI):
     )
     prewarm_task = asyncio.create_task(gw.prewarm_loop())
     fewshots = FewshotRepo(pool)
-    app.state.svc = AIQueryService(llm=gw, ck=ClickHouseReader(), cache=CondCache(), fewshots=fewshots)
+    symbol_meta = SymbolMetaRepo(pool)
+    app.state.svc = AIQueryService(
+        llm=gw, ck=ClickHouseReader(), cache=CondCache(), fewshots=fewshots, symbol_meta=symbol_meta,
+    )
     app.state.gw = gw
     app.state.pool = pool
     app.state.repo = repo

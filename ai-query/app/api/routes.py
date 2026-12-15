@@ -1,48 +1,64 @@
 """FastAPI 路由（api 层，docs/04 §6 信封 {code,msg,data}；错误响应带正确 HTTP status，docs/11 §3）。"""
 from __future__ import annotations
 
-import asyncio
-import json
-
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ..application.nl2cond import AIQueryService, UnknownCondition
-from ..domain.condition import MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, UnknownResult, parse_condition, to_json
+from ..domain.condition import (
+    MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, UnknownResult, parse_condition, parse_filters,
+)
+from ..infrastructure.clickhouse import MARKET_WHITELIST, SORT_WHITELIST
 from ..infrastructure.llm import LLMError
 
 router = APIRouter()
 
 
 def build_meta() -> dict:
-    """白名单元数据（B26 meta 驱动前端：表单渲染/订阅映射的单一事实源，ADR-042 §8）。
+    """白名单元数据（meta 驱动前端：表单渲染/排序/订阅映射的单一事实源，ADR-042 §8 / docs/14 P1）。
 
-    rule_type = 订阅转换目标（VOLUME_ABOVE → INDICATOR/VOLUME）；组合条件不提供订阅映射
-    （规则侧扁平，前端 conditionToRuleInput 拒绝）。数值边界与 domain 常量同源。
+    rule_type = 订阅转换目标（VOLUME_ABOVE/VOLUME_BELOW/PCT_RANGE/AMOUNT_ABOVE/组合条件 → INDICATOR）。
+    数值边界与 domain 常量同源。
     """
     return {
         "condition_version": 2,
-        "groups": {"max_depth": 2, "max_items": 10},
+        "groups": {"max_depth": 2, "max_items": 10, "subscribable": True},
+        "sort_options": [
+            {"value": "pct_desc", "label": "涨幅由高到低"},
+            {"value": "pct_asc", "label": "跌幅由深到浅"},
+            {"value": "amount_desc", "label": "成交额由高到低"},
+            {"value": "volume_desc", "label": "成交量由高到低"},
+            {"value": "last_desc", "label": "股价由高到低"},
+            {"value": "last_asc", "label": "股价由低到高"},
+        ],
+        "filter_options": {
+            "boards": [
+                {"value": "MAIN", "label": "主板"},
+                {"value": "CHINEXT", "label": "创业板"},
+                {"value": "STAR", "label": "科创板"},
+                {"value": "BSE", "label": "北交所"},
+            ],
+        },
         "query_types": [
             {
-                "type": "PRICE_ABOVE", "label": "价格高于", "rule_type": "PRICE_ABOVE",
+                "type": "PRICE_ABOVE", "label": "价格高于", "rule_type": "PRICE_ABOVE", "scope": "realtime",
                 "fields": [{"name": "threshold", "label": "价格(元)", "type": "float", "gt": 0, "le": MAX_PRICE}],
             },
             {
-                "type": "PRICE_BELOW", "label": "价格低于", "rule_type": "PRICE_BELOW",
+                "type": "PRICE_BELOW", "label": "价格低于", "rule_type": "PRICE_BELOW", "scope": "realtime",
                 "fields": [{"name": "threshold", "label": "价格(元)", "type": "float", "gt": 0, "le": MAX_PRICE}],
             },
             {
-                "type": "PRICE_RANGE", "label": "价格区间", "rule_type": "PRICE_RANGE",
+                "type": "PRICE_RANGE", "label": "价格区间", "rule_type": "PRICE_RANGE", "scope": "realtime",
                 "fields": [
                     {"name": "low", "label": "最低价(元)", "type": "float", "gt": 0, "le": MAX_PRICE},
                     {"name": "high", "label": "最高价(元)", "type": "float", "gt": 0, "le": MAX_PRICE},
                 ],
             },
             {
-                "type": "PCT_CHANGE", "label": "涨跌幅(%)", "rule_type": "PCT_CHANGE",
+                "type": "PCT_CHANGE", "label": "涨跌幅(%)", "rule_type": "PCT_CHANGE", "scope": "realtime",
                 "fields": [
                     {"name": "threshold", "label": "涨跌幅(%)", "type": "float", "ne": 0, "ale": MAX_PCT},
                     {"name": "direction", "label": "方向", "type": "enum",
@@ -51,15 +67,15 @@ def build_meta() -> dict:
                 ],
             },
             {
-                "type": "VOLUME_ABOVE", "label": "成交量高于(股)", "rule_type": "INDICATOR",
+                "type": "VOLUME_ABOVE", "label": "成交量高于(股)", "rule_type": "INDICATOR", "scope": "realtime",
                 "fields": [{"name": "threshold", "label": "成交量(股)", "type": "float", "gt": 0, "le": MAX_VOLUME}],
             },
             {
-                "type": "VOLUME_BELOW", "label": "成交量低于(股)",
+                "type": "VOLUME_BELOW", "label": "成交量低于(股)", "rule_type": "INDICATOR", "scope": "realtime",
                 "fields": [{"name": "threshold", "label": "成交量(股)", "type": "float", "gt": 0, "le": MAX_VOLUME}],
             },
             {
-                "type": "PCT_RANGE", "label": "涨跌幅区间(%)",
+                "type": "PCT_RANGE", "label": "涨跌幅区间(%)", "rule_type": "INDICATOR", "scope": "realtime",
                 "fields": [
                     {"name": "low_pct", "label": "最低涨跌幅(%)", "type": "float", "ge": -MAX_PCT, "le": MAX_PCT},
                     {"name": "high_pct", "label": "最高涨跌幅(%)", "type": "float", "ge": -MAX_PCT, "le": MAX_PCT},
@@ -68,16 +84,46 @@ def build_meta() -> dict:
                 ],
             },
             {
-                "type": "AMOUNT_ABOVE", "label": "成交额高于(元)",
+                "type": "AMOUNT_ABOVE", "label": "成交额高于(元)", "rule_type": "INDICATOR", "scope": "realtime",
                 "fields": [{"name": "threshold", "label": "成交额(元)", "type": "float", "gt": 0, "le": MAX_AMOUNT}],
+            },
+            {
+                "type": "MA_BULL", "label": "均线多头排列", "rule_type": "", "scope": "daily",
+                "fields": [],
+            },
+            {
+                "type": "MACD_GOLDEN", "label": "MACD 金叉", "rule_type": "", "scope": "daily",
+                "fields": [],
+            },
+            {
+                "type": "RSI_BELOW", "label": "RSI 超卖(≤)", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "threshold", "label": "RSI14 上限", "type": "float", "gt": 0, "le": 99}],
+            },
+            {
+                "type": "RSI_ABOVE", "label": "RSI 强势(≥)", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "threshold", "label": "RSI14 下限", "type": "float", "gt": 0, "le": 99}],
+            },
+            {
+                "type": "NEW_HIGH", "label": "创阶段新高", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "period", "label": "周期(日)", "type": "enum", "values": ["20", "60"]}],
+            },
+            {
+                "type": "CONSEC_UP", "label": "连续上涨天数", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "days", "label": "连涨天数", "type": "float", "ge": 2, "le": 20}],
             },
         ],
     }
 
 
+class ParseReq(BaseModel):
+    q: str = Field(min_length=1, max_length=500)
+
+
 class QueryReq(BaseModel):
     q: str = Field(min_length=1, max_length=500)
     limit: int = Field(default=50, ge=1, le=200)
+    market: str = Field(default="A_SHARE")
+    sort_by: str = Field(default="pct_desc")
 
 
 def get_service(request: Request) -> AIQueryService:
@@ -107,10 +153,33 @@ async def ai_meta() -> dict:
     return {"code": 0, "msg": "ok", "data": build_meta()}
 
 
+@router.post("/api/v1/ai/parse")
+async def ai_parse(req: ParseReq, request: Request) -> Response:
+    """仅自然语言 → 条件解析（跳过 CK 查询，供前端编排器填充后单次直查，docs/14 P1-1）。"""
+    try:
+        data = await get_service(request).parse_only(req.q, client_ip=_client_ip(request))
+    except UnknownCondition as exc:
+        return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
+    except ValueError as exc:
+        return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
+    except LLMError as exc:
+        if exc.status == 429:
+            return JSONResponse(
+                {"code": 42901, "msg": str(exc)}, status_code=429,
+                headers={"Retry-After": str(exc.retry_after or 60)},
+            )
+        return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    return {"code": 0, "msg": "ok", "data": data}
+
+
 @router.post("/api/v1/ai/query")
 async def ai_query(req: QueryReq, request: Request) -> Response:
     try:
-        data = await get_service(request).query(req.q, req.limit, client_ip=_client_ip(request))
+        data = await get_service(request).query(
+            req.q, req.limit, client_ip=_client_ip(request), market=req.market, sort_by=req.sort_by,
+        )
     except UnknownCondition as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
     except ValueError as exc:
@@ -128,15 +197,59 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
     return {"code": 0, "msg": "ok", "data": data}
 
 
+class ChatReq(BaseModel):
+    q: str = Field(min_length=1, max_length=500)
+    prev_condition: dict | None = None
+    prev_filters: dict | None = None
+    prev_sort_by: str = Field(default="pct_desc")
+    market: str = Field(default="A_SHARE")
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+@router.post("/api/v1/ai/chat")
+async def ai_chat(req: ChatReq, request: Request) -> Response:
+    """多轮对话式选股（docs/14 P2-2）：基于上一轮条件/过滤/排序增量编译并输出客观盘面总结。"""
+    try:
+        data = await get_service(request).chat(
+            req.q,
+            prev_condition=req.prev_condition,
+            prev_filters=req.prev_filters,
+            prev_sort_by=req.prev_sort_by,
+            market=req.market,
+            limit=req.limit,
+            client_ip=_client_ip(request),
+        )
+    except UnknownCondition as exc:
+        return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
+    except ValueError as exc:
+        return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
+    except LLMError as exc:
+        if exc.status == 429:
+            return JSONResponse(
+                {"code": 42901, "msg": str(exc)}, status_code=429,
+                headers={"Retry-After": str(exc.retry_after or 60)},
+            )
+        return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    except Exception:  # noqa: BLE001
+        return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    return {"code": 0, "msg": "ok", "data": data}
+
+
 class ScreenReq(BaseModel):
     condition: dict
+    filters: dict | None = None
     limit: int = Field(default=50, ge=1, le=200)
+    market: str = Field(default="A_SHARE")
+    sort_by: str = Field(default="pct_desc")
 
 
 @router.post("/api/v1/ai/screen")
 async def ai_screen(req: ScreenReq, request: Request) -> Response:
-    """条件直查（B29 条件编排器执行口）：积木编译出的规范化条件跳过 LLM 直接筛 CK，
-    与 /ai/query 共用白名单校验/组合树/CK 片段构建（数值参数绑定，支持 all/any 组合树）。"""
+    """条件直查（B29 + docs/14 P2 编排器与策略雷达执行口）：跳过 LLM 直接筛 CK + 静态过滤 + 盘面总结。"""
+    if req.market not in MARKET_WHITELIST:
+        return JSONResponse({"code": 40001, "msg": f"unsupported market: {req.market}"}, status_code=400)
+    if req.sort_by not in SORT_WHITELIST:
+        return JSONResponse({"code": 40001, "msg": f"unsupported sort_by: {req.sort_by}"}, status_code=400)
     try:
         cond = parse_condition(req.condition)
     except ValueError as exc:
@@ -144,10 +257,15 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
     if isinstance(cond, UnknownResult):
         return JSONResponse({"code": 42201, "msg": "unsupported condition: UNKNOWN"}, status_code=422)
     try:
-        rows = await asyncio.to_thread(get_service(request).ck.screen, cond, limit=req.limit)
+        filters = parse_filters(req.filters)
+    except ValueError as exc:
+        return JSONResponse({"code": 40001, "msg": f"invalid filters: {exc}"}, status_code=400)
+    try:
+        data = await get_service(request).screen(
+            cond, market=req.market, limit=req.limit, sort_by=req.sort_by, filters=filters,
+        )
+    except ValueError as exc:
+        return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
     except Exception:  # noqa: BLE001 CK 上游故障降级为 5xxxx
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
-    return {
-        "code": 0, "msg": "ok",
-        "data": {"condition": json.loads(to_json(cond)), "symbols": rows, "condition_version": 2},
-    }
+    return {"code": 0, "msg": "ok", "data": data}

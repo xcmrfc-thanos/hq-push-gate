@@ -179,13 +179,20 @@ def test_build_meta_contract():
     from app.api.routes import build_meta
     meta = build_meta()
     assert meta["condition_version"] == 2
+    assert meta["groups"]["subscribable"] is True
+    assert any(o["value"] == "pct_desc" for o in meta["sort_options"])
     types = {t["type"]: t for t in meta["query_types"]}
     assert set(types) == {
         "PRICE_ABOVE", "PRICE_BELOW", "PRICE_RANGE", "PCT_CHANGE", "VOLUME_ABOVE",
         "VOLUME_BELOW", "PCT_RANGE", "AMOUNT_ABOVE",
+        "MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP",
     }
-    # ADR-042 §8：VOLUME_ABOVE 订阅映射到 INDICATOR
+    assert len(meta["filter_options"]["boards"]) == 4
+    # ADR-042 §8 / docs/14 P1：所有筛选条件均具备规则订阅映射
     assert types["VOLUME_ABOVE"]["rule_type"] == "INDICATOR"
+    assert types["VOLUME_BELOW"]["rule_type"] == "INDICATOR"
+    assert types["PCT_RANGE"]["rule_type"] == "INDICATOR"
+    assert types["AMOUNT_ABOVE"]["rule_type"] == "INDICATOR"
     assert types["PRICE_ABOVE"]["rule_type"] == "PRICE_ABOVE"
     # 边界与 domain 常量同源
     assert types["PCT_CHANGE"]["fields"][0]["ale"] == 100.0
@@ -239,10 +246,29 @@ class FakeCK:
     def __init__(self, rows: list[dict] | None = None) -> None:
         self.rows = rows or []
         self.last_cond = None
+        self.last_market = None
+        self.last_sort_by = None
+        self.calls = 0
 
-    def screen(self, cond, market="A_SHARE", limit=50):
+    def screen(self, cond, market="A_SHARE", limit=50, sort_by="pct_desc", allowed_symbols=None):
+        self.calls += 1
         self.last_cond = cond
+        self.last_market = market
+        self.last_sort_by = sort_by
+        self.last_allowed = allowed_symbols
         return self.rows
+
+
+class FakeSymbolMeta:
+    def __init__(self, mapping: dict[str, dict[str, str]], filtered: list[str] | None = None) -> None:
+        self.mapping = mapping
+        self.filtered = filtered
+
+    async def lookup(self, market: str, symbols: list[str]) -> dict[str, dict[str, str]]:
+        return {s: self.mapping[s] for s in symbols if s in self.mapping}
+
+    async def filter_symbols(self, market: str, filters) -> list[str] | None:
+        return self.filtered
 
 
 class FakeCache:
@@ -315,3 +341,92 @@ def test_query_strips_injection_suffix_and_keeps_whitelisted_cond():
 
 def test_to_json_roundtrip():
     assert to_json(PriceAbove(threshold=12.5)) == '{"type":"PRICE_ABOVE","threshold":12.5}'
+
+
+def test_parse_endpoint_skips_ck_and_supports_explain():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    ck = FakeCK([{"symbol": "600519", "last": 20.0, "pct": 1.0, "volume": 1}])
+    app.state.svc = AIQueryService(FakeLLM('{"type":"AMOUNT_ABOVE","threshold":100000000}'), ck, FakeCache())
+    c = TestClient(app)
+
+    r = c.post("/api/v1/ai/parse", json={"q": "成交额超过1亿"})
+    assert r.status_code == 200
+    d = r.json()["data"]
+    assert d["condition"] == {"type": "AMOUNT_ABOVE", "threshold": 100000000.0}
+    assert ck.calls == 0
+
+    app.state.svc = AIQueryService(
+        FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"MACD是均线指标"}'), ck, FakeCache()
+    )
+    r2 = c.post("/api/v1/ai/parse", json={"q": "什么是MACD"})
+    assert r2.status_code == 200
+    d2 = r2.json()["data"]
+    assert d2["condition"] == {"type": "UNKNOWN", "mode": "explain"}
+    assert d2["explain"] == "MACD是均线指标"
+    assert ck.calls == 0
+
+
+def test_screen_enriches_symbol_meta_and_sort_by():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    ck = FakeCK([{"symbol": "600519", "last": 1500.0, "pct": 3.2, "volume": 10000, "amount": 1.5e9,
+                  "hit_reason": "amount 1500000000 > 100000000"}])
+    meta_repo = FakeSymbolMeta({"600519": {"name": "贵州茅台", "board": "主板"}})
+    app.state.svc = AIQueryService(FakeLLM("{}"), ck, FakeCache(), symbol_meta=meta_repo)
+    c = TestClient(app)
+
+    r = c.post("/api/v1/ai/screen", json={
+        "condition": {"type": "AMOUNT_ABOVE", "threshold": 1e8},
+        "market": "A_SHARE",
+        "sort_by": "amount_desc",
+        "limit": 20,
+    })
+    assert r.status_code == 200
+    d = r.json()["data"]
+    assert d["sort_by"] == "amount_desc"
+    assert ck.last_sort_by == "amount_desc"
+    assert d["symbols"][0]["name"] == "贵州茅台"
+    assert d["symbols"][0]["board"] == "主板"
+    assert "hit_reason" in d["symbols"][0]
+
+    bad_sort = c.post("/api/v1/ai/screen", json={
+        "condition": {"type": "PRICE_ABOVE", "threshold": 10},
+        "sort_by": "evil; DROP TABLE tick_local",
+    })
+    assert bad_sort.status_code == 400 and bad_sort.json()["code"] == 40001
+
+
+def test_validation_error_uses_unified_envelope():
+    """FastAPI 参数校验失败统一收口为 {code: 40001, msg} + HTTP 400（docs/11 §2.2）。"""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    c = TestClient(app)
+    r = c.post("/api/v1/ai/query", json={"q": ""})
+    assert r.status_code == 400
+    body = r.json()
+    assert body["code"] == 40001 and "msg" in body
+
+
+def test_clickhouse_build_sql_lookback_and_sort_whitelist():
+    from app.infrastructure.clickhouse import ClickHouseReader
+
+    reader = ClickHouseReader(base_url="http://127.0.0.1:23004", lookback_days=7)
+    sql, params = reader.build_sql(
+        parse_condition('{"type":"PRICE_ABOVE","threshold":10}'),
+        market="A_SHARE", limit=25, sort_by="amount_desc", now_ms=1_700_000_000_000,
+    )
+    assert "ts_ms >= {since_ms:Int64}" in sql
+    assert "ORDER BY amount DESC, last_price DESC" in sql
+    assert params["since_ms"] == str(1_700_000_000_000 - 7 * 86_400_000)
+
+    with pytest.raises(ValueError):
+        reader.build_sql(parse_condition('{"type":"PRICE_ABOVE","threshold":10}'), sort_by="bad")
+    with pytest.raises(ValueError):
+        reader.build_sql(parse_condition('{"type":"PRICE_ABOVE","threshold":10}'), market="INVALID")

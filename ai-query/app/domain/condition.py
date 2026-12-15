@@ -119,6 +119,104 @@ class AmountAbove(_Overlay):
     threshold: float = Field(gt=0, le=MAX_AMOUNT)
 
 
+# ---- Phase 2（docs/14 P2-2）：日频技术指标/形态白名单条件（查询侧，关联 stock_daily_indicator） ----
+
+class MaBull(_Overlay):
+    """均线多头排列（MA5 > MA10 > MA20 且收盘站上 MA5）。"""
+    type: Literal["MA_BULL"] = "MA_BULL"
+
+
+class MacdGolden(_Overlay):
+    """MACD 金叉（DIF 上穿 DEA）。"""
+    type: Literal["MACD_GOLDEN"] = "MACD_GOLDEN"
+
+
+class RsiBelow(_Overlay):
+    """RSI14 超卖阈值（rsi14 <= threshold）。"""
+    type: Literal["RSI_BELOW"] = "RSI_BELOW"
+    threshold: float = Field(gt=0, lt=100)
+
+
+class RsiAbove(_Overlay):
+    """RSI14 强势/超买阈值（rsi14 >= threshold）。"""
+    type: Literal["RSI_ABOVE"] = "RSI_ABOVE"
+    threshold: float = Field(gt=0, lt=100)
+
+
+class NewHigh(_Overlay):
+    """收盘创近 N 日新高（period ∈ {20, 60}）。"""
+    type: Literal["NEW_HIGH"] = "NEW_HIGH"
+    period: Literal[20, 60] = 20
+
+    @field_validator("period", mode="before")
+    @classmethod
+    def _coerce_period(cls, v):
+        if isinstance(v, str) and v.isdigit():
+            return int(v)
+        return v
+
+
+class ConsecUp(_Overlay):
+    """连续上涨天数 >= days（2..20）。"""
+    type: Literal["CONSEC_UP"] = "CONSEC_UP"
+    days: int = Field(ge=2, le=20)
+
+
+BoardCode = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
+
+
+class ScreenFilters(BaseModel):
+    """静态/基本面/板块过滤白名单（docs/14 P2-2；作用于 symbol_meta，全参数化绑定）。"""
+
+    exclude_st: bool | None = None
+    boards: list[BoardCode] | None = Field(default=None, max_length=4)
+    industries: list[str] | None = Field(default=None, max_length=10)
+    pe_min: float | None = Field(default=None, ge=-10000, le=100000)
+    pe_max: float | None = Field(default=None, gt=0, le=100000)
+    pb_max: float | None = Field(default=None, gt=0, le=10000)
+    market_cap_min: float | None = Field(default=None, ge=0, le=MAX_AMOUNT)
+    market_cap_max: float | None = Field(default=None, gt=0, le=MAX_AMOUNT)
+    turnover_min: float | None = Field(default=None, ge=0, le=100)
+    vol_ratio_min: float | None = Field(default=None, gt=0, le=1000)
+
+    @field_validator("industries")
+    @classmethod
+    def _clean_industries(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        cleaned = [x.strip()[:32] for x in v if isinstance(x, str) and x.strip()]
+        return cleaned or None
+
+    @field_validator("boards")
+    @classmethod
+    def _dedup_boards(cls, v: list[BoardCode] | None) -> list[BoardCode] | None:
+        if not v:
+            return None
+        return list(dict.fromkeys(v))
+
+    def is_empty(self) -> bool:
+        return not any(
+            getattr(self, f) is not None
+            for f in (
+                "exclude_st", "boards", "industries", "pe_min", "pe_max", "pb_max",
+                "market_cap_min", "market_cap_max", "turnover_min", "vol_ratio_min",
+            )
+        )
+
+
+def parse_filters(raw: dict | ScreenFilters | None) -> ScreenFilters | None:
+    if raw is None:
+        return None
+    if isinstance(raw, ScreenFilters):
+        return None if raw.is_empty() else raw
+    if not isinstance(raw, dict):
+        raise ValueError("filters must be a JSON object")
+    if not raw:
+        return None
+    f = ScreenFilters.model_validate(raw)
+    return None if f.is_empty() else f
+
+
 class UnknownResult(BaseModel):
     """LLM 无法筛选但可以解释的情况（不进入查询）。"""
     type: Literal["UNKNOWN"] = "UNKNOWN"
@@ -126,7 +224,12 @@ class UnknownResult(BaseModel):
     explain: str | None = None
 
 
-Condition = Union[PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove]
+Condition = Union[
+    PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove,
+    MaBull, MacdGolden, RsiBelow, RsiAbove, NewHigh, ConsecUp,
+]
+
+_DAILY_INDICATOR_TYPES = frozenset({"MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP"})
 
 
 class ConditionGroup(BaseModel):
@@ -148,7 +251,21 @@ _LEAF_MODELS = {
     "VOLUME_BELOW": VolumeBelow,
     "PCT_RANGE": PctRange,
     "AMOUNT_ABOVE": AmountAbove,
+    "MA_BULL": MaBull,
+    "MACD_GOLDEN": MacdGolden,
+    "RSI_BELOW": RsiBelow,
+    "RSI_ABOVE": RsiAbove,
+    "NEW_HIGH": NewHigh,
+    "CONSEC_UP": ConsecUp,
 }
+
+
+def has_indicator_condition(cond: ConditionNode) -> bool:
+    """判断条件树是否包含日频技术指标节点（决定是否联查 stock_daily_indicator）。"""
+    if isinstance(cond, ConditionGroup):
+        children = cond.all if cond.all is not None else (cond.any or [])
+        return any(has_indicator_condition(c) for c in children)
+    return cond.type in _DAILY_INDICATOR_TYPES
 
 
 def parse_condition(raw: str | dict) -> "Condition | ConditionGroup | UnknownResult":
