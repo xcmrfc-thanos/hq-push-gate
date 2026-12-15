@@ -1,6 +1,6 @@
 # 构建上下文 = 仓库根（monorepo 单 module）；服务经 CMD_PATH 指定
 # docker build -f deploy/docker/go.Dockerfile --build-arg CMD_PATH=services/hq-gateway/cmd/hq-gateway -t hqpush/hq-gateway:0.1.0 .
-FROM golang:1.25-alpine AS build
+FROM golang:1.27-alpine AS build
 ARG CMD_PATH
 WORKDIR /src
 COPY . .

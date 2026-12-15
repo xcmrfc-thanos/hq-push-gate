@@ -7,7 +7,7 @@ BOOTSTRAP ?= localhost:9092
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check up down ps run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -88,8 +88,23 @@ vet:
 test:
 	$(GO) test ./...
 
-## 本地提交前最低门槛：契约 lint + 格式 + go.mod 整洁 + Go vet/test（Java/Python/Web 全量门禁在 CI）
-check: proto-lint fmt-check tidy-check vet test
+## 本地提交前最低门槛：契约 lint + 格式 + go.mod 整洁 + 迁移/版本校验 + Go vet/test
+check: proto-lint fmt-check tidy-check release-check vet test
+
+## 数据库版本化迁移与发版元校验（docs/12 §1.1 #17 / ADR-043）
+migrate-pg:
+	bash scripts/migrate/apply.sh --target pg
+migrate-ck:
+	bash scripts/migrate/apply.sh --target ck
+migrate-all:
+	bash scripts/migrate/apply.sh --target all
+migrate-status:
+	bash scripts/migrate/apply.sh --target all --status
+migrate-verify:
+	bash scripts/migrate/apply.sh --target all --verify
+release-check:
+	python3 scripts/migrate/verify_migrations.py
+	bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
 
 ## U0 开发环境（PostgreSQL 18/Redis 8/Kafka/CK；flink、obs 用 profile 开启）
 up:

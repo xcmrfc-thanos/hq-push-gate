@@ -2,14 +2,16 @@
 
 ## 1. 镜像不可变版本规范
 
-- 禁止在 `staging` / `prod` 使用 `0.1.0` 或 `latest` 覆盖式 tag；每次发布必须使用 `v<semver>-<short-sha>` 不可变 tag。
+- 版本号单一事实源为仓库根 `VERSION`（SemVer），变更明细记录在 `CHANGELOG.md`；
+- 禁止在 `staging` / `prod` 使用 `0.1.0` 或 `latest` 覆盖式 tag；每次发布打 Git Tag `v<semver>` 触发 `.github/workflows/release.yml`，产出不可变镜像 tag `v<semver>-<short-sha>`；
 - 通过 `kustomize edit set image` 更新 `deploy/k8s/overlays/{staging,prod}/kustomization.yaml` 后执行 `kubectl apply -k`。
 
 ## 2. 数据库迁移顺序（向前兼容原则）
 
-1. **先扩后缩（Expand & Contract）**：所有 PostgreSQL（`migrations/postgres/V*.sql`）与 ClickHouse（`migrations/clickhouse/V*.sql`）增量迁移必须在应用上线前执行，仅允许向后兼容的新增列/新表，严禁在同一次发布中删除仍在读取的旧列。
+1. **先扩后缩（Expand & Contract）**：所有 PostgreSQL（`migrations/postgres/V*.sql`）与 ClickHouse（`migrations/clickhouse/V*.sql`）增量迁移必须在应用上线前执行，仅允许向后兼容的新增列/新表，严禁在同一次发布中删除仍在读取的旧列，且禁止修改已应用迁移文件（`apply.sh` 强制校验 SHA-256）。
 2. 执行前先备份：`PGPASSWORD=... bash scripts/backup/backup.sh`。
-3. 执行增量迁移：`PGPASSWORD=... bash scripts/migrate/apply.sh`（脚本按版本号数值升序幂等应用并登记 `schema_migrations`）。
+3. 预检状态与完整性：`PGPASSWORD=... bash scripts/migrate/apply.sh --target all --status`（或 `--dry-run`）。
+4. 执行增量迁移：`PGPASSWORD=... bash scripts/migrate/apply.sh --target all`（按版本号数值升序幂等应用并登记 `schema_migrations` / `schema_migrations_ck` + SHA-256 checksum）。
 
 ## 3. 标准发布流程（Staging → Prod）
 

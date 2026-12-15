@@ -104,3 +104,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: bufbuild/buf-setup-action@v1
       - run: buf lint proto
+
+  migrations-and-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 校验 PG/CK 迁移脚本与版本元数据
+        run: |
+          python3 scripts/migrate/verify_migrations.py
+          bash -n scripts/migrate/apply.sh scripts/backup/backup.sh

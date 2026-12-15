@@ -1,0 +1,140 @@
+# 不可变版本发布流水线（docs/13 P0-6 & deploy/k8s/RUNBOOK-发布与回滚.md）：
+# - 推送 v* Tag（如 git tag -a v0.2.0 -m "..." && git push origin v0.2.0）自动触发；
+# - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本静态校验通过；
+# - 构建并推送 9 个服务镜像到 GHCR，强制使用不可变 tag v<semver>-<short-sha>（不覆盖 latest）。
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: "是否推送容器镜像到 GHCR（预演可选 false）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify-release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 校验 VERSION / Tag / CHANGELOG 与数据库迁移脚本
+        id: meta
+        run: |
+          python3 scripts/migrate/verify_migrations.py
+          bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+          ver="$(tr -d '[:space:]' < VERSION)"
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            expected="v${ver}"
+            if [[ "${GITHUB_REF_NAME}" != "${expected}" ]]; then
+              echo "ERROR: Git tag (${GITHUB_REF_NAME}) != VERSION (${expected})" >&2
+              exit 1
+            fi
+          fi
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=v${ver}-${short_sha}" >> "$GITHUB_OUTPUT"
+
+  build-images:
+    needs: verify-release
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' || inputs.push_images == true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: hq-gateway
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/hq-gateway/cmd/hq-gateway
+          - name: quote-push
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/quote-push/cmd/quote-push
+          - name: notify
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/notify/cmd/notify
+          - name: ws-gateway
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/ws-gateway/cmd/ws-gateway
+          - name: ingest-worker
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/ingest-worker/cmd/ingest-worker
+          - name: outbox-publisher
+            dockerfile: deploy/docker/go.Dockerfile
+            build_args: CMD_PATH=services/outbox-publisher/cmd/outbox-publisher
+          - name: ai-query
+            dockerfile: deploy/docker/ai.Dockerfile
+            build_args: ""
+          - name: web
+            dockerfile: deploy/docker/web.Dockerfile
+            build_args: ""
+          - name: biz-service
+            dockerfile: deploy/docker/biz.Dockerfile
+            build_args: ""
+            needs_mvn: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: 打包 biz-service JAR
+        if: matrix.needs_mvn == true
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Maven package biz-service
+        if: matrix.needs_mvn == true
+        working-directory: services/biz-service
+        run: mvn -q -DskipTests package
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: ${{ matrix.build_args }}
+          push: ${{ github.ref_type == 'tag' || inputs.push_images == true }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+            ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:v${{ needs.verify-release.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  create-release:
+    needs: [verify-release, build-images]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 提取对应版本变更日志
+        id: notes
+        run: |
+          ver="${{ needs.verify-release.outputs.version }}"
+          python3 - "$ver" <<'PY' > release_notes.md
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"(## \[v?{re.escape(ver)}\].*?)(?=\n## \[|\Z)", text, re.S)
+          print(m.group(1).strip() if m else f"Release v{ver}")
+          PY
+          echo "" >> release_notes.md
+          echo "### 不可变镜像 Tag" >> release_notes.md
+          echo "\`${{ needs.verify-release.outputs.release_tag }}\`" >> release_notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md

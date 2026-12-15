@@ -18,6 +18,7 @@
 [![Kubernetes](https://img.shields.io/badge/K8s-生产拓扑-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://kubernetes.io)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
 
+[![Version](https://img.shields.io/badge/Version-v0.2.0-2563EB?style=flat-square)](CHANGELOG.md)
 [![B16–B24](https://img.shields.io/badge/主干-B16~B24_全合入-10B981?style=flat-square)](docs/12-商业产品路线图.md)
 [![U0–U2](https://img.shields.io/badge/U0~U2-功能全量落地-10B981?style=flat-square)](docs/07-设计基线与验收口径.md)
 [![ADR](https://img.shields.io/badge/ADR-43_项决策-8B5CF6?style=flat-square)](docs/03-架构决策记录-ADR.md)
@@ -27,7 +28,7 @@
 
 > 以上为设计目标，实测口径见 [docs/07 §9](docs/07-设计基线与验收口径.md)
 
-**文档**：[docs/](docs/00-总览.md) ｜ **基线**：[docs/07](docs/07-设计基线与验收口径.md) ｜ **路线图**：[docs/12](docs/12-商业产品路线图.md)
+**文档**：[docs/](docs/00-总览.md) ｜ **基线**：[docs/07](docs/07-设计基线与验收口径.md) ｜ **路线图**：[docs/12](docs/12-商业产品路线图.md) ｜ **变更日志**：[CHANGELOG.md](CHANGELOG.md)
 
 </div>
 
