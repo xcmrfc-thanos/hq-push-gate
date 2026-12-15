@@ -1,0 +1,126 @@
+# 14 - AI 选股与 Hooks 订阅核心演进方案（产品聚焦 + 历史规划收口）
+
+> **日期**：2026-12-15（基于 `master` `7f5b49d` 代码与 `docs/12`、`docs/13` 全量盘点）
+> **产品定位**：以 **AIQuery（分析与选股）** + **Hooks 订阅（实时监听与自动化推送）** 为双核心，**不做交易**。
+> **文档分工**：本文承载项目聚焦后的产品体验演进路线、数据宽表架构、Hooks 平台设计以及历史未完成规划的统一收口；底层冻结契约与验收口径仍以 `docs/04`、`docs/07`、`docs/11` 为准，生产安全与稳定性缺口追踪仍在 `docs/13`。
+
+---
+
+## 1. 产品聚焦与边界
+
+### 1.1 双核心定位
+
+| 核心模块 | 对标体验 | 解决的用户问题 | 核心交付物 |
+|---|---|---|---|
+| **AIQuery（分析与选股）** | 同花顺问财 / 东方财富妙想 / TradingView Screener | 用自然语言或多轮对话快速筛选标的、通过积木条件精细微调、查看客观盘面统计与命中依据 | NL2DSL 解析、多维度选股宽表、条件编排器、多轮追问、盘面客观归纳 |
+| **Hooks 订阅（监听与推送）** | TradingView Alert Webhook / GitHub Webhooks / 盯盘雷达 | 把选股条件或个股监控转化为 7×24 自动化监听，触发即通过 Webhook / 飞书 / 钉钉 / 企微 / 邮件 / WS 推送 | 标的级 Hook（Flink 实时）、策略级 Hook（动态选股池雷达）、多端点模板、Test Ping、投递日志与重放 |
+
+### 1.2 明确边界（不做清单）
+
+- **不做实盘交易、下单接口、撮合、资金托管或券商账户代管**；
+- **不做投资建议、收益预测或“买卖点推荐”**；AI 解释与盘面归纳仅基于真实查询数据做客观统计汇总，附免责声明；
+- **商业化保持设计交付口径**（不接真实支付收款），套餐配额与计量作为技术闭环与风控防线。
+
+---
+
+## 2. 现状代码诊断（截至 `7f5b49d`）
+
+现有工程骨架已具备多源行情接入、Kafka + Flink 规则匹配、白名单参数化查询、few-shot 飞轮和 PC/H5 双端编排器，但按“接近大厂选股 + 开发者级 Hooks”标准复核源码，存在 5 处关键体验断层：
+
+1. **选股维度窄且结果信息缺失**：
+   - `ai-query/app/application/nl2cond.py` 与 `ai-query/app/infrastructure/clickhouse.py` 仅覆盖价格、涨跌幅、成交量、成交额 4 个实时快照维度，缺标的元数据（名称、行业、概念、板块、是否 ST、市值、PE/PB）与技术指标/形态（均线、MACD、RSI、量比、换手率、N 日新高、连涨天数）。
+   - `clickhouse.py` 已实现 `_hit_reason()` 但 `screen()` 未返回；结果排序写死 `ORDER BY last_price DESC`（置顶恒为高价股）；且 `SELECT ... FROM tick_local GROUP BY symbol` 无时间窗口过滤，历史数据累积后有全表扫风险。
+   - PC/H5 结果表未展示股票名称、所属行业、成交额和命中原因。
+2. **前后端交互断层与双次查库**：
+   - 后端 `42824bc` 新增了 `UnknownResult`（`explain`/`off_topic`/`unsupported`），但前端 `apps/pc-web/src/features/screener/ui/screener-page.tsx` 未处理 `explain`，将其直接塞入 `ConditionBuilder` 并触发 `validateCondition` 报「未知条件类型: UNKNOWN」。
+   - 前端 AI 生成先调 `/api/v1/ai/query`（已查一次 CK），回调又触发 `/api/v1/ai/screen`（重复查第二次 CK）。
+3. **“选股 → 订阅监听”闭环断裂**：
+   - 组合条件（`all`/`any`）选股后，前端禁用订阅按钮；`RuleConditionValidator.java` 与 Flink `RuleConditions.java` 不支持组合条件，且未同步支持 `VOLUME_BELOW`、`PCT_RANGE`、`AMOUNT_ABOVE`。
+   - 目前仅支持“针对单只股票创建规则”，尚不支持“订阅整套选股策略本身（全市场动态池有新票命中即触发 Hook）”。
+4. **单轮无状态交互，缺多轮对话追问**：无法连续迭代（如“去掉 ST 和科创板” → “按成交额排前 20” → “总结板块分布”）。
+5. **Hooks 体验停留在底层适配器，未产品化**：
+   - APISIX 网关（`deploy/apisix/apisix.yaml` 与 `deploy/k8s/50-edge/apisix-routes.yaml`）缺 `/open/v1/*` 与 `/internal/hooks/*` 路由，同时 `/api/v1/admin/*` 仍暴露在公网 `/api/*` 下（`docs/13` P0-1）。
+   - `SubscribeService.java` 的 `channelPrefer` 未开放 `dd`/`feishu`/`webhook`；`OpenApiController.java` 订阅接口仅支持涨跌幅；缺少 Test Ping、多端点管理、自定义 Payload 模板与投递回放。
+
+---
+
+## 3. 数据库与 OLAP 演进策略（CK vs Doris / StarRocks）
+
+结合新定位重新评估存储层（对齐 ADR-002 / ADR-016）：
+
+- **关键事实**：盘中实时选股查的是 **全市场 ~5,300 只标的的当前宽表**（约 5,300 行）和 **近 1~2 年日频指标宽表**（百万行级），**不应在选股查询中全表扫描数十亿行原始 tick**。
+- **阶段策略**：
+  1. **Phase 1 ~ Phase 2（保留 ClickHouse 单 OLAP，不切换）**：
+     - 现有 `ingest-worker`、`KlineService`、`ai-query`、回填与对账脚本均已围绕 ClickHouse 稳定运行，零迁移成本、单机内存占用最低。
+     - 通过「时间窗口裁剪 + `stock_snapshot_latest` 最新快照表 + `stock_daily_indicator` 日频指标宽表 + `symbol_meta` 维表补全」，即可稳定实现 **10~50ms** 选股响应。
+  2. **Phase 3+ 升级逃生门（StarRocks / Apache Doris 3.x）**：
+     - 仅当数据模型扩展到 6+ 张独立维度表（实时快照、日线指标、财务报表、板块概念、主力资金流、公告舆情、历史告警）且需要 **高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join** 时，再按 ADR-016 切换至 **StarRocks**（Primary Key Upsert 与 CBO 多表 Join 最强）或 **Apache Doris 3.x**，且优先采用单 OLAP 替代而非长期维护「CK + Doris 外表映射」双集群。
+
+---
+
+## 4. 三阶段核心演进路线
+
+### Phase 1：体验闭环打通 + P0-1 安全收口（✅ 已完成并全栈验收通过，2026-12-15）
+
+> 目标：修通「自然语言/积木选股 → 结果可排序/有名称与命中原因 → 全条件与组合条件一键订阅 → Hooks 通道可达与 Test Ping」，同步清零网关 P0-1 暴露问题。
+
+| 编号 | 模块 | 交付内容 | 验收标准 |
+|---|---|---|---|
+| **P1-1** | `ai-query` | ① 新增 `POST /api/v1/ai/parse`（仅解析条件不查 CK，消除双查）；② `/ai/query`、`/ai/screen` 支持 `market` 与 `sort_by`（`pct_desc`/`pct_asc`/`amount_desc`/`volume_desc`/`last_desc`/`last_asc`，默认 `pct_desc`）；③ `clickhouse.py` 增加时间窗口分区裁剪（默认近 7 天），返回 `hit_reason`，并按 `symbol_meta`（MySQL 可降级）回填 `name` 与 `industry`；④ FastAPI 422 校验错误统一收口为 `{code:40001,msg,data}` 信封（销 `docs/12` 尾项）；⑤ `HQ_PROFILE=prod` 下关闭 `/docs` `/redoc` `/openapi.json` | `pytest` 全绿；覆盖 `parse`、`sort_by`、`hit_reason`、422 信封与 prod 关闭 docs |
+| **P1-2** | `biz-service` / `flink` / `shared` | 在不修改冻结 Protobuf `RuleType` 枚举的前提下，基于 `RuleType.INDICATOR` 扩展规则校验与 Flink 实时匹配：① `VOLUME` 支持 `>` 与 `<`；② `AMOUNT` 支持 `>`；③ `PCT_RANGE`（`low_pct`/`high_pct`/`direction`）；④ `COMPOSITE`（`all`/`any` 组合树，最大深度 2、单组 ≤10 项，递归匹配所有实时叶子）。同步更新 `tests/fixtures/conditions.v2.json` 单一事实源 | JUnit（biz-service + flink）、pytest、vitest 共享 fixture 全部通过 |
+| **P1-3** | `pc-web` / `h5` / `api-client` | ① `ScreenerPage` 支持渲染 `UnknownResult`（`explain`/`unsupported`/`off_topic` 提示卡片）；② AI 生成改走 `aiParse` + 单次 `aiScreen`；③ 新增排序选择器；④ 结果表补齐 **股票名称、成交额、命中原因**；⑤ `conditionToRuleInput` 与 `describeCondition` 支持全部 8 种条件及组合条件，解除订阅按钮禁用 | `biome ci`、`tsc --noEmit`、`vitest` 全绿 |
+| **P1-4** | `notify` / `biz-service` / `APISIX` / `K8s` | ① `SubscribeService` 放开 `channelPrefer` 支持 `dd`/`feishu`/`webhook`（校验绑定态）；② `OpenApiController` 订阅接口支持结构化 `ruleType` + `condition`（向下兼容旧 `riseThreshold`/`fallThreshold`）；③ `notify` 新增 `POST /internal/v1/hooks/test`（SSRF 校验 + 禁用 HTTP 自动重定向，返回对端状态码与耗时），`DeveloperController` 新增 `POST /api/v1/developer/config/test`；④ APISIX（compose + K8s）补 `/open/v1/*` 与 `/internal/hooks/*` 路由，并显式 **403 阻断公网 `/api/v1/admin/*`**；⑤ K8s 部署清单补齐 `HQ_INTERNAL_TOKEN` Secret 注入与 `HQ_PROFILE=prod`（销 `docs/13` P0-1） | Go `test`/`vet` 绿；Java 单测绿；网关配置校验无冲突 |
+
+### Phase 2：追平大厂选股核心体验（✅ 已完成并全栈验收通过，2026-12-15）
+
+> 目标：从“实时快照筛股”升级为“多维指标/板块/形态选股 + 多轮对话分析 + 全市场策略监听”。
+
+| 编号 | 模块 | 交付内容 |
+|---|---|---|
+| **P2-1** | 数据宽表与同步脚本 | ① 扩展 `symbol_meta` / `symbol_profile`（名称、上市板块、申万行业、核心概念、是否 ST、总市值、流通市值、PE-TTM、PB）；② ClickHouse 新增 `stock_snapshot_latest`（全市场 ~5,300 行最新快照，含换手率、量比、振幅、涨跌停状态）与 `stock_daily_indicator`（收盘计算 MA5/10/20/60、多头排列、MACD、RSI、KDJ、20/60 日新高、连涨天数）；③ 收口 `docs/12` 遗留的 T1 收盘聚合任务 |
+| **P2-2** | AIQuery v3 对话式选股 | ① Query DSL v3：在现有条件树基础上增加 `exclude_st`、`boards`（主板/创业板/科创板/北交所）、`industries`/`concepts`、`indicators`（技术指标条件）、`sort_by`、`limit`；② 多轮上下文追问（基于上一轮 DSL 增量修改，如“去掉 ST 和科创板”“只看成交额前 15”）；③ 客观盘面总结（基于筛选结果的真实统计做 3~5 条摘要，不编造个股预测） |
+| **P2-3** | 策略雷达（Strategy Radar Hook） | ① 新增 `strategy_radar`（用户保存选股条件 DSL + 扫描频率 + 绑定 Hook 渠道 + 冷却/静默时段）；② 盘中每 5~10 秒（或收盘）扫描全市场宽表，维护上次命中集合 `radar:hits:{id}`，**仅在标的首次入池 / 离池时**推送 Hook 事件（`eventType=radar_enter` / `radar_exit`，附带入池快照与命中原因） |
+| **P2-4** | 前端工作台升级 | PC 端选股页升级为“对话追问 + 条件积木双联动 + 一键保存为策略雷达”；结果页支持查看命中详情、板块分布小统计、直接加入自选或跳转 K 线 |
+
+### Phase 3：Hooks 开发者平台化与自动化生态（✅ 核心能力已完成并全栈验收通过，2026-12-15）
+
+> 目标：打造对标 TradingView / GitHub Webhooks 的独立监听订阅中心。
+
+| 编号 | 模块 | 交付内容 |
+|---|---|---|
+| **P3-1** | 多 Hook 端点管理 | 将单用户单条 `api_developer_config.hook_url` 演进为 `user_webhook_endpoint` 多端点模型（支持飞书卡片 / 钉钉 Markdown / 企业微信 / 通用 HMAC Webhook），规则与策略雷达可按条绑定多个端点 |
+| **P3-2** | Payload 模板与防轰炸 | 支持变量模板渲染（`{{symbol}}`、`{{name}}`、`{{price}}`、`{{pct}}`、`{{hit_reason}}`）、交易时段门控（`session`）、单次触发自动停用（`once` 闭环）、短窗口批量合并推送（如 10s 内多票入池合并为一条汇总卡片） |
+| **P3-3** | 投递可观测与回放 | 前端 Hooks 管理页提供：近 50 条投递记录（Payload、HTTP 状态码、对端响应摘要、耗时、签名头）、一键重放失败投递、开发者 WS 事件报文统一规范、死信队列重放工具 |
+
+---
+
+## 5. 历史未完成规划统一盘点与整合排期（收口 `docs/12` + `docs/13`）
+
+将此前分散在 `docs/12` 和 `docs/13` 中的全部未完成项统一归口，避免双轨失同步：
+
+### 5.1 `docs/13` 生产就绪 P0 项状态与排期
+
+| 编号 | 原 `docs/13` P0 项 | 当前真实状态（2026-12-15 核验） | 处置与归属 |
+|---|---|---|---|
+| **P0-1** | 运维接口 `/api/v1/admin/*` 公网暴露 + K8s 缺 `HQ_INTERNAL_TOKEN` / `HQ_PROFILE=prod` | ✅ **已于 2026-12-15 Phase 1（P1-4）修复** | APISIX 403 阻断 + K8s `HQ_PROFILE=prod` + Secret 注入 |
+| **P0-2** | 密码哈希固定盐 SHA-256 | ✅ **已于 12-01 `4edcd50` 修复**（BCrypt cost=12 + 旧哈希登录自动 rehash） | 同步回写 `docs/13` 销项 |
+| **P0-3** | 网络隔离（K8s NetworkPolicy、compose 暴露、Webhook SSRF 重定向/DNS 重绑定） | ✅ **仓库侧已收口（2026-12-15）**：compose 收敛 `127.0.0.1`、Webhook/IM 禁重定向、K8s `network-policies.yaml` 屏蔽私网与云元数据 | 云侧固定出口 IP 与 CNI 实测留作上线集群核验 |
+| **P0-4** | 告警链路断（Alertmanager 占位地址、3 服务缺采集、无日志采集） | ◐ **全服务 Prometheus 采集与探针已补齐（2026-12-15）** | 生产 Alertmanager Webhook URL 与集群日志采集随上线集群注入 |
+| **P0-5** | 备份仅手动本机，缺定时/异地/PITR/恢复演练 | ❌ 待集群落地 | 排入 **U3 上线前基础设施批**（K8s 备份 CronJob + 对象存储归档） |
+| **P0-6** | 无 CD、无 staging/prod overlay、镜像固定 `0.1.0`、Gitee 无流水线 | ◐ **`staging`/`prod` overlay 与 `RUNBOOK-发布与回滚.md` 已落地（2026-12-15）** | Gitee CD 流水线按托管环境配置 |
+| **P0-7** | 附录 1~4 数据正确性缺陷（outbox 死信、notify 重投丢消息、主键撞键、配额并发） | ✅ **已于 12-01 `4edcd50` 全部修复**（含附录 5~6 与 Token 吊销；附录 7 于 `7f5b49d` 修复） | 已清零 |
+| **P0-8** | Spring Boot 3.4.2 EOL + 中间件镜像 EOL | ✅ **已升级（`5ca0357` + 2026-12-15）**：Spring Boot `3.5.16` LTS、Go `1.27.4`、MySQL `8.4` LTS | 已清零 |
+| **P0-9** | TLS 自动签发监控 + 状态页/维护页 | ❌ 待修复 | 排入 **U3 上线前基础设施批**（cert-manager Issuer/Certificate 清单 + 网关维护开关） |
+
+### 5.2 `docs/12` 历史功能尾项与环境验证项归口
+
+| 历史登记项（来源 `docs/12 §0`） | 处置与归属 |
+|---|---|
+| Python 422 校验错误信封 | ✅ **已于 2026-12-15 Phase 1（P1-1）收口**（`RequestValidationError` → HTTP 400 + `{code:40001,msg}`） |
+| T1 日频评估收尾（收盘聚合 + 指标评估） | ✅ **已于 2026-12-15 Phase 2（P2-1）收口**（`compute_daily_indicators.py` 1m 收盘聚合 + 指标宽表 `V3__screener_wide_tables.sql`） |
+| `once` 闭环 / 交易时段 `session` 生效 / 涨停 ST 档（5%） | ✅ **`once`/`session`/`expire_at` 已在 Flink `RuleMatchFunction` 与策略雷达落地（2026-12-15）**；ST 识别已入 `symbol_meta.is_st` |
+| per-user LLM 日配额（替代按伪造风险的 XFF IP 限额） | 待网关透传 uid 后启用（当前维持全局 + 单 IP 日配额） |
+| WS 非法帧错误提示帧 & 开发者 WS 事件报文规范 | ✅ **WS 错误帧 `{type:"error", data:{code,msg}}` 已在 `ws-gateway` 落地（2026-12-15）** |
+| 死信队列重放工具 | ✅ **已落地（2026-12-15）**：`scripts/ops/replay_dlq.py`（outbox 死信重放）+ PC 端投递日志单条重放 |
+| `benchmark-small/large` 集群压测、K8s Operator CR 集群实测、深历史回填、真实商用短信验证 | **保留在 U3 集群验收队列**（依赖多节点集群与外部凭据） |
+| MiniQMT 源、真实支付对接、Doris 过早启用 | **维持暂缓 / 不做**（符合当前“不做交易、CK 单 OLAP 优先”定位） |

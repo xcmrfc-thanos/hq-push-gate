@@ -332,6 +332,7 @@ HQ_GATEWAY_KAFKA_BROKERS=localhost:23003 HQ_GATEWAY_SOURCE=eastmoney \
 | [11-接口与安全规范](docs/11-接口与安全规范.md) | 报文信封、错误码、鉴权矩阵、AK/SK 防重放协议 |
 | [12-商业产品路线图](docs/12-商业产品路线图.md) | 计划 vs 实际审计、U 阶段落位、B16~B24 分支收官 |
 | [13-生产就绪清单](docs/13-生产就绪清单.md) | 分域缺口巡检记录（接入/数据/可观测/安全合规） |
+| [14-AI选股与Hooks订阅核心演进方案](docs/14-AI选股与Hooks订阅核心演进方案.md) | AIQuery + Hooks 双核定位、三阶段演进与历史规划收口 |
 
 ## ⚠️ 免责声明
 
