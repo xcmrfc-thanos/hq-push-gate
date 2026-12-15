@@ -5,12 +5,12 @@ import {
   fmtPrice,
   fmtVol,
   type GroupKey,
-  isGroupNode,
+  isUnknownCondition,
   validateCondition,
 } from "@hq/shared";
 import { aiMetaQuery, queryKeys, useInvalidatingMutation } from "@hq/web-core";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Button, ErrorBlock, Input, List, Picker, Radio, Selector, Switch } from "antd-mobile";
+import { Button, ErrorBlock, Input, List, NoticeBar, Picker, Radio, Selector, Switch } from "antd-mobile";
 import { type ComponentProps, useState } from "react";
 import { api } from "@/shared/api";
 import { PctText } from "@/shared/ui/pct-text";
@@ -20,20 +20,33 @@ import { compileDrafts, type LeafDraft } from "../lib/compile";
 const RESULT_LIMIT = 20;
 const SUBSCRIBE_MARKET = "A_SHARE";
 
-/** AI 选股轻编排（B29）：条件行组件式增删 + 且/或切换（移动端不做嵌套组），
- * 编译为 schema v2 条件 → 白名单校验 → /ai/screen 直查；订阅以产出结果的条件为准，与 pc 同源映射。 */
+const FALLBACK_SORTS = [
+  { value: "pct_desc", label: "涨幅↓" },
+  { value: "amount_desc", label: "成交额↓" },
+  { value: "volume_desc", label: "成交量↓" },
+  { value: "last_desc", label: "股价↓" },
+];
+
+/** AI 选股轻编排（B29 + docs/14 P1）：支持 AI 一句话解析/问答解释 + 积木微调 + 排序 + 全条件/组合条件一键订阅。 */
 export function ScreenerPage() {
   const meta = useQuery(aiMetaQuery(api));
   const [drafts, setDrafts] = useState<LeafDraft[] | null>(null);
   const [joiner, setJoiner] = useState<GroupKey>("all");
+  const [sortBy, setSortBy] = useState("pct_desc");
+  const [nl, setNl] = useState("");
+  const [explain, setExplain] = useState<string | null>(null);
   const [pickerIdx, setPickerIdx] = useState<number | null>(null);
-  const screen = useMutation({ mutationFn: (c: Record<string, unknown>) => api.aiScreen(c, RESULT_LIMIT) });
+  const parseNl = useMutation({ mutationFn: (q: string) => api.aiParse(q) });
+  const screen = useMutation({
+    mutationFn: (arg: { condition: Record<string, unknown>; sortBy: string }) =>
+      api.aiScreen(arg.condition, RESULT_LIMIT, { market: SUBSCRIBE_MARKET, sortBy: arg.sortBy }),
+  });
   const createRule = useInvalidatingMutation(api.createRule.bind(api), [queryKeys.rules()]);
 
   const types = meta.data?.query_types ?? [];
   const items = drafts ?? (types[0] ? [{ meta: types[0], values: {} }] : []);
   const result: AIQueryResp | undefined = screen.data;
-  const resultIsGroup = result ? isGroupNode(result.condition) : false;
+  const sortOptions = meta.data?.sort_options ?? FALLBACK_SORTS;
 
   const patch = (idx: number, next: Partial<LeafDraft>) =>
     setDrafts(items.map((x, i) => (i === idx ? { ...x, ...next } : x)));
@@ -42,17 +55,38 @@ export function ScreenerPage() {
     if (item) patch(idx, { values: { ...item.values, [name]: v } });
   };
 
+  const runCondition = (condition: Record<string, unknown>, nextSort = sortBy) => {
+    if (!meta.data) return;
+    const problems = validateCondition(condition, meta.data);
+    if (problems.length > 0) return toast.info(problems[0] ?? "条件不完整");
+    setExplain(null);
+    screen.mutate({ condition, sortBy: nextSort }, { onError: (e) => toast.error(e) });
+  };
+
   const run = () => {
     const condition = compileDrafts(items, joiner);
     if (!condition || !meta.data) return toast.info("先添加条件");
-    const problems = validateCondition(condition, meta.data);
-    if (problems.length > 0) return toast.info(problems[0] ?? "条件不完整");
-    screen.mutate(condition, { onError: (e) => toast.error(e) });
+    runCondition(condition);
+  };
+
+  const runAi = () => {
+    const q = nl.trim();
+    if (!q) return toast.info("请输入选股描述或概念问题");
+    parseNl.mutate(q, {
+      onSuccess: (r) => {
+        if (isUnknownCondition(r.condition)) {
+          setExplain(r.explain || "暂不支持该类条件，支持价格、涨跌幅、成交量、成交额及组合筛选");
+          return;
+        }
+        runCondition(r.condition);
+      },
+      onError: (e) => toast.error(e),
+    });
   };
 
   const subscribe = (symbol: string) => {
     if (!result) return;
-    const mapped = conditionToRuleInput(result.condition, SUBSCRIBE_MARKET, symbol);
+    const mapped = conditionToRuleInput(result.condition, result.market ?? SUBSCRIBE_MARKET, symbol);
     if (!mapped.ok) return toast.info(mapped.reason);
     createRule.mutate(mapped.rule, {
       onSuccess: () => toast.success(`${symbol} 预警已创建`),
@@ -74,6 +108,26 @@ export function ScreenerPage() {
 
   return (
     <div style={{ padding: 12 }}>
+      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+        <Input
+          placeholder="AI 选股/问答：如 涨幅>3%且成交额>1亿"
+          value={nl}
+          onChange={setNl}
+          onEnterPress={runAi}
+          clearable
+          style={{ flex: 1 }}
+        />
+        <Button size="small" color="primary" fill="outline" loading={parseNl.isPending} onClick={runAi}>
+          AI 选股
+        </Button>
+      </div>
+
+      {explain && (
+        <div style={{ marginBottom: 10 }}>
+          <NoticeBar content={explain} color="info" wrap closeable onClose={() => setExplain(null)} />
+        </div>
+      )}
+
       {meta.data && (
         <div style={{ marginBottom: 10 }}>
           {items.map((it, idx) => (
@@ -127,7 +181,7 @@ export function ScreenerPage() {
               </Button>
             </div>
           ))}
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <Button
               size="mini"
               color="primary"
@@ -148,6 +202,19 @@ export function ScreenerPage() {
               </Radio.Group>
             )}
           </div>
+          <div style={{ marginTop: 8 }}>
+            <Selector
+              options={sortOptions}
+              value={[sortBy]}
+              onChange={(v) => {
+                const next = v[0];
+                if (next) {
+                  setSortBy(next);
+                  if (result) runCondition(result.condition, next);
+                }
+              }}
+            />
+          </div>
         </div>
       )}
       <Button block color="primary" loading={screen.isPending} disabled={!meta.data} onClick={run}>
@@ -156,10 +223,7 @@ export function ScreenerPage() {
 
       {result && (
         <>
-          <div className="cond-summary">
-            条件：{describeCondition(result.condition)}
-            {resultIsGroup ? "｜组合条件不支持订阅" : ""}
-          </div>
+          <div className="cond-summary">条件：{describeCondition(result.condition)}</div>
           <List>
             {result.symbols.map((r) => (
               <List.Item
@@ -169,7 +233,6 @@ export function ScreenerPage() {
                     size="mini"
                     color="primary"
                     fill="outline"
-                    disabled={resultIsGroup}
                     loading={createRule.isPending && createRule.variables?.symbol === r.symbol}
                     onClick={() => subscribe(r.symbol)}
                   >
@@ -179,11 +242,14 @@ export function ScreenerPage() {
                 description={
                   <>
                     价 {fmtPrice(r.last)}｜涨跌 <PctText value={r.pct} />
-                    ｜量 {fmtVol(r.volume)}
+                    {typeof r.amount === "number" && r.amount > 0 ? `｜额 ${fmtVol(r.amount)}元` : ""}｜量{" "}
+                    {fmtVol(r.volume)}
+                    {r.hit_reason ? `｜${r.hit_reason}` : ""}
                   </>
                 }
               >
                 {r.symbol}
+                {r.name ? ` ${r.name}` : ""}
               </List.Item>
             ))}
           </List>
@@ -198,7 +264,7 @@ export function ScreenerPage() {
         columns={typeColumns}
         onConfirm={(val) => {
           const tm = types.find((x) => x.type === val[0]);
-          if (pickerIdx !== null && tm) patch(pickerIdx, { meta: tm, values: {} });
+          if (tm && pickerIdx !== null) patch(pickerIdx, { meta: tm, values: {} });
           setPickerIdx(null);
         }}
       />

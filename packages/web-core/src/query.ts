@@ -29,6 +29,10 @@ export function createQueryClient(): QueryClient {
 export const queryKeys = {
   aiMeta: () => ["ai", "meta"] as const,
   rules: () => ["rules"] as const,
+  radars: () => ["radars"] as const,
+  radarLogs: (id: number) => ["radars", id, "logs"] as const,
+  hookEndpoints: () => ["hooks", "endpoints"] as const,
+  developerConfig: () => ["developer", "config"] as const,
   kline: (market: string, symbol: string, period: number) => ["quote", "kline", market, symbol, period] as const,
 };
 

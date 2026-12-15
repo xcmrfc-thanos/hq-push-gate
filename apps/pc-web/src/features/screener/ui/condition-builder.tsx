@@ -53,7 +53,7 @@ function LeafEditor({ meta, node, onChange }: Omit<NodeProps, "depth" | "onRemov
               placeholder={f.label}
               aria-label={f.label}
               value={(node[f.name] as number | undefined) ?? null}
-              min={f.gt}
+              min={f.ge ?? f.gt}
               max={f.le}
               onChange={(v) => setField(f.name, typeof v === "number" ? v : undefined)}
             />

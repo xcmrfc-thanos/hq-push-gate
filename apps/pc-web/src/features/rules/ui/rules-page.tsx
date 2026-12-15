@@ -38,7 +38,9 @@ function useRuleTypes() {
   return useMemo(() => {
     if (!meta.data) return FALLBACK_RULE_TYPES;
     const seen = new Map<string, string>();
-    for (const t of meta.data.query_types) seen.set(t.rule_type, t.label);
+    for (const t of meta.data.query_types) {
+      if (t.rule_type) seen.set(t.rule_type, t.label);
+    }
     if (seen.has("INDICATOR")) seen.set("INDICATOR", "成交量突破");
     return Array.from(seen, ([value, label]) => ({ value, label }));
   }, [meta.data]);

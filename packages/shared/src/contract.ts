@@ -127,6 +127,7 @@ export interface AIFieldMeta {
   label: string;
   type: "float" | "enum" | "bool";
   gt?: number;
+  ge?: number;
   le?: number;
   /** ne/ale：非零/绝对值上限口径（PCT_CHANGE threshold: ne=0, ale=100） */
   ne?: number;
@@ -138,20 +139,182 @@ export interface AIFieldMeta {
 export interface AITypeMeta {
   type: string;
   label: string;
-  /** 订阅转换目标（VOLUME_ABOVE → INDICATOR/VOLUME，ADR-042 §8） */
+  /** 订阅转换目标（VOLUME_ABOVE/VOLUME_BELOW/PCT_RANGE/AMOUNT_ABOVE → INDICATOR，空串=日频策略雷达专用） */
   rule_type: string;
+  scope?: "realtime" | "daily";
   fields: AIFieldMeta[];
+}
+
+export interface AISortOption {
+  value: string;
+  label: string;
+}
+
+export interface ScreenFilters {
+  exclude_st?: boolean;
+  boards?: string[];
+  industries?: string[];
+  pe_min?: number;
+  pe_max?: number;
+  pb_max?: number;
+  market_cap_min?: number;
+  market_cap_max?: number;
+  turnover_min?: number;
+  vol_ratio_min?: number;
 }
 
 export interface AIMeta {
   condition_version: number;
-  groups: { max_depth: number; max_items: number };
+  groups: { max_depth: number; max_items: number; subscribable?: boolean };
+  sort_options?: AISortOption[];
+  filter_options?: {
+    boards: Array<{ value: string; label: string }>;
+  };
   query_types: AITypeMeta[];
+}
+
+export interface AIParseResp {
+  condition: Record<string, unknown>;
+  explain?: string | null;
+  condition_version: number;
+}
+
+export interface AIScreenSymbol {
+  symbol: string;
+  name?: string;
+  board?: string;
+  market_board?: string;
+  industry?: string;
+  last: number;
+  pct: number;
+  volume: number;
+  amount?: number;
+  pe_ttm?: number | null;
+  market_cap?: number | null;
+  turnover_rate?: number | null;
+  hit_reason?: string;
+}
+
+export interface ScreenSummary {
+  total: number;
+  avg_pct: number;
+  up_count: number;
+  down_count: number;
+  total_amount: number;
+  top_gainer: { symbol: string; name: string; pct: number } | null;
+  top_industries: Array<{ name: string; count: number }>;
+  highlights: string[];
+  disclaimer: string;
 }
 
 export interface AIQueryResp {
   condition: Record<string, unknown>;
-  symbols: Array<{ symbol: string; last: number; pct: number; volume: number }>;
+  explain?: string | null;
+  filters?: ScreenFilters;
+  changes?: string;
+  symbols: AIScreenSymbol[];
+  summary?: ScreenSummary;
+  sort_by?: string;
+  market?: string;
   cached?: boolean;
   condition_version: number;
+}
+
+// ---- 策略雷达（动态选股池 Hook，docs/14 P2-3）与开发者 Webhook 配置 ----
+
+export interface StrategyRadar {
+  id: number;
+  userId: number;
+  name: string;
+  market: string;
+  conditionJson: string;
+  filtersJson?: string | null;
+  sortBy: string;
+  intervalSec: number;
+  channelPrefer: string;
+  endpointIdsJson?: string | null;
+  tradingHoursOnly?: number;
+  cooldownSec: number;
+  status: number;
+  lastRunAt?: string | null;
+  lastHitCount: number;
+  lastHitsJson?: string | null;
+  createdAt?: string;
+}
+
+export interface CreateRadarInput {
+  name: string;
+  market: string;
+  condition: Record<string, unknown>;
+  filters?: ScreenFilters;
+  sortBy?: string;
+  intervalSec?: number;
+  channelPrefer?: string;
+  endpointIds?: number[];
+  tradingHoursOnly?: boolean;
+  cooldownSec?: number;
+}
+
+export interface RadarTriggerLog {
+  id: number;
+  radarId: number;
+  userId: number;
+  eventType: string;
+  symbolsJson: string;
+  hitCount: number;
+  channel: string;
+  endpointId?: number | null;
+  endpointName?: string | null;
+  delivered: number;
+  statusCode?: number | null;
+  latencyMs?: number | null;
+  errorMsg?: string | null;
+  triggeredAt: string;
+}
+
+export interface WebhookEndpointView {
+  id: number;
+  name: string;
+  endpointType: "webhook" | "feishu" | "dd" | "wecom";
+  url: string;
+  secretMasked: string;
+  templateBody: string;
+  tradingHoursOnly: boolean;
+  enabled: boolean;
+  createdAt?: string;
+}
+
+export interface WebhookEndpointInput {
+  name: string;
+  endpointType: "webhook" | "feishu" | "dd" | "wecom";
+  url: string;
+  secret?: string;
+  templateBody?: string;
+  tradingHoursOnly?: boolean;
+  enabled?: boolean;
+}
+
+export interface RadarRunOutcome {
+  hitCount: number;
+  enteredCount: number;
+  exitedCount: number;
+  pushed: boolean;
+  delivered: boolean;
+  statusCode?: number | null;
+  latencyMs?: number | null;
+  errorMsg?: string | null;
+  enteredSymbols: AIScreenSymbol[];
+}
+
+export interface DeveloperConfigView {
+  access_key: string;
+  app_secret: string;
+  push_mode: "ws" | "webhook";
+  hook_url: string;
+}
+
+export interface HookTestResp {
+  delivered: boolean;
+  status_code?: number;
+  latency_ms?: number;
 }

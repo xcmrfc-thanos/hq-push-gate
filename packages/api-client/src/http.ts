@@ -1,4 +1,21 @@
-import type { AIMeta, AIQueryResp, AlertRecord, AlertRule, KlineBar, QuoteSnapshot } from "@hq/shared";
+import type {
+  AIMeta,
+  AIParseResp,
+  AIQueryResp,
+  AlertRecord,
+  AlertRule,
+  CreateRadarInput,
+  DeveloperConfigView,
+  HookTestResp,
+  KlineBar,
+  QuoteSnapshot,
+  RadarRunOutcome,
+  RadarTriggerLog,
+  ScreenFilters,
+  StrategyRadar,
+  WebhookEndpointInput,
+  WebhookEndpointView,
+} from "@hq/shared";
 import ky, { type KyInstance, type Options } from "ky";
 import { ApiError, isUnauthorized, readEnvelope } from "./envelope";
 
@@ -131,19 +148,56 @@ export class ApiClient {
     return this.call<KlineBar[]>("GET", `/api/v1/quote/kline?${q}`, opts);
   }
 
-  // ---- ai 选股（docs/04 §6：/api/v1/ai/*，schema v2 ADR-042） ----
-  /** NL2Condition 走 LLM，超时放宽到 30s */
-  aiQuery(q: string, limit = 50) {
-    return this.call<AIQueryResp>("POST", "/api/v1/ai/query", { body: { q, limit }, timeoutMs: 30_000 });
+  // ---- ai 选股（docs/04 §6：/api/v1/ai/*，schema v2 ADR-042 + docs/14 P1） ----
+  /** 仅自然语言 → 条件解析（跳过 CK 查询，避免编排器双次查库） */
+  aiParse(q: string) {
+    return this.call<AIParseResp>("POST", "/api/v1/ai/parse", { body: { q }, timeoutMs: 30_000 });
+  }
+
+  /** NL2Condition + 执行筛选，超时放宽到 30s */
+  aiQuery(q: string, limit = 50, opts?: { market?: string; sortBy?: string }) {
+    return this.call<AIQueryResp>("POST", "/api/v1/ai/query", {
+      body: {
+        q,
+        limit,
+        ...(opts?.market ? { market: opts.market } : {}),
+        ...(opts?.sortBy ? { sort_by: opts.sortBy } : {}),
+      },
+      timeoutMs: 30_000,
+    });
+  }
+
+  /** 多轮对话式选股（docs/14 P2-2）：携带上一轮条件/过滤/排序增量编译并输出客观盘面总结 */
+  aiChat(req: {
+    q: string;
+    prev_condition?: Record<string, unknown> | null;
+    prev_filters?: ScreenFilters | null;
+    prev_sort_by?: string;
+    market?: string;
+    limit?: number;
+  }) {
+    return this.call<AIQueryResp>("POST", "/api/v1/ai/chat", { body: req, timeoutMs: 30_000 });
   }
 
   aiMeta(opts?: RequestOptions) {
     return this.call<AIMeta>("GET", "/api/v1/ai/meta", opts);
   }
 
-  /** 条件直查（B29 编排器执行口）：积木编译出的条件跳过 LLM 直接筛 CK */
-  aiScreen(condition: Record<string, unknown>, limit = 50) {
-    return this.call<AIQueryResp>("POST", "/api/v1/ai/screen", { body: { condition, limit } });
+  /** 条件直查（B29 + docs/14 P2 编排器执行口）：积木编译出的条件跳过 LLM 直接筛 CK */
+  aiScreen(
+    condition: Record<string, unknown>,
+    limit = 50,
+    opts?: { market?: string; sortBy?: string; filters?: ScreenFilters },
+  ) {
+    return this.call<AIQueryResp>("POST", "/api/v1/ai/screen", {
+      body: {
+        condition,
+        limit,
+        ...(opts?.market ? { market: opts.market } : {}),
+        ...(opts?.sortBy ? { sort_by: opts.sortBy } : {}),
+        ...(opts?.filters && Object.keys(opts.filters).length > 0 ? { filters: opts.filters } : {}),
+      },
+    });
   }
 
   // ---- rules ----
@@ -175,5 +229,88 @@ export class ApiClient {
 
   ackAlert(deliveryId: string) {
     return this.call<{ updated: boolean }>("POST", "/api/v1/alerts/ack", { body: { delivery_id: deliveryId } });
+  }
+
+  // ---- 策略雷达（动态选股池 Hook，docs/14 P2-3） ----
+  listRadars(opts?: RequestOptions) {
+    return this.call<StrategyRadar[]>("GET", "/api/v1/radars", opts);
+  }
+
+  createRadar(input: CreateRadarInput) {
+    return this.call<StrategyRadar>("POST", "/api/v1/radars", { body: input });
+  }
+
+  updateRadarStatus(id: number, status: number) {
+    return this.call<StrategyRadar>("PATCH", `/api/v1/radars/${id}/status`, { body: { status } });
+  }
+
+  deleteRadar(id: number) {
+    return this.call<void>("DELETE", `/api/v1/radars/${id}`);
+  }
+
+  runRadar(id: number) {
+    return this.call<RadarRunOutcome>("POST", `/api/v1/radars/${id}/run`, { timeoutMs: 25_000 });
+  }
+
+  listRadarLogs(id: number, opts?: RequestOptions) {
+    return this.call<RadarTriggerLog[]>("GET", `/api/v1/radars/${id}/logs`, opts);
+  }
+
+  replayRadarLog(radarId: number, logId: number) {
+    return this.call<{ delivered: boolean; statusCode?: number; latencyMs?: number; errorMsg?: string }>(
+      "POST",
+      `/api/v1/radars/${radarId}/logs/${logId}/replay`,
+      { timeoutMs: 15_000 },
+    );
+  }
+
+  // ---- 多端点 Hook 管理（docs/14 P3-1 / P3-2） ----
+  listHookEndpoints(opts?: RequestOptions) {
+    return this.call<WebhookEndpointView[]>("GET", "/api/v1/hooks/endpoints", opts);
+  }
+
+  createHookEndpoint(input: WebhookEndpointInput) {
+    return this.call<WebhookEndpointView>("POST", "/api/v1/hooks/endpoints", { body: input });
+  }
+
+  updateHookEndpoint(id: number, input: WebhookEndpointInput) {
+    return this.call<WebhookEndpointView>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
+  }
+
+  deleteHookEndpoint(id: number) {
+    return this.call<void>("DELETE", `/api/v1/hooks/endpoints/${id}`);
+  }
+
+  testHookEndpoint(id: number) {
+    return this.call<HookTestResp>("POST", `/api/v1/hooks/endpoints/${id}/test`, { timeoutMs: 15_000 });
+  }
+
+  // ---- 开发者 Webhook 与 IM 渠道绑定（docs/14 P1-4 / P2-4） ----
+  getDeveloperConfig(opts?: RequestOptions) {
+    return this.call<DeveloperConfigView>("GET", "/api/v1/developer/config", opts);
+  }
+
+  createDeveloperConfig(pushMode: "ws" | "webhook", hookUrl: string) {
+    return this.call<{ access_key: string; app_secret: string; push_mode: string }>(
+      "POST",
+      "/api/v1/developer/config",
+      { body: { pushMode, hookUrl } },
+    );
+  }
+
+  rotateDeveloperConfig() {
+    return this.call<{ access_key: string; app_secret: string }>("POST", "/api/v1/developer/config/rotate");
+  }
+
+  updateDeveloperPush(pushMode: "ws" | "webhook", hookUrl: string) {
+    return this.call<void>("PUT", "/api/v1/developer/config/push", { body: { pushMode, hookUrl } });
+  }
+
+  testDeveloperHook() {
+    return this.call<HookTestResp>("POST", "/api/v1/developer/config/test", { timeoutMs: 15_000 });
+  }
+
+  updateWebhookBindings(body: { dingtalk?: string; feishu?: string; channelDefault?: string }) {
+    return this.call<void>("PUT", "/api/v1/me/bindings/webhooks", { body });
   }
 }

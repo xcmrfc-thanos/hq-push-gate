@@ -62,8 +62,74 @@ describe("conditionToRuleInput", () => {
     });
   });
 
-  it("组合条件不可订阅", () => {
+  it("VOLUME_BELOW / AMOUNT_ABOVE / PCT_RANGE 映射为 INDICATOR", () => {
+    expect(conditionToRuleInput({ type: "VOLUME_BELOW", threshold: 500 }, "A_SHARE", "600000")).toEqual({
+      ok: true,
+      rule: {
+        market: "A_SHARE",
+        symbol: "600000",
+        ruleType: "INDICATOR",
+        condition: JSON.stringify({ indicator: "VOLUME", op: "<", value: 500 }),
+        cooldownSec: 60,
+        status: 1,
+      },
+    });
+    expect(conditionToRuleInput({ type: "AMOUNT_ABOVE", threshold: 1e8 }, "A_SHARE", "600000")).toEqual({
+      ok: true,
+      rule: {
+        market: "A_SHARE",
+        symbol: "600000",
+        ruleType: "INDICATOR",
+        condition: JSON.stringify({ indicator: "AMOUNT", op: ">", value: 1e8 }),
+        cooldownSec: 60,
+        status: 1,
+      },
+    });
+    expect(conditionToRuleInput({ type: "PCT_RANGE", low_pct: 2, high_pct: 5 }, "A_SHARE", "600000")).toEqual({
+      ok: true,
+      rule: {
+        market: "A_SHARE",
+        symbol: "600000",
+        ruleType: "INDICATOR",
+        condition: JSON.stringify({ low_pct: 2, high_pct: 5, indicator: "PCT_RANGE" }),
+        cooldownSec: 60,
+        status: 1,
+      },
+    });
+  });
+
+  it("非空组合条件映射为 INDICATOR/COMPOSITE，空组合与 UNKNOWN 拒绝", () => {
+    const r = conditionToRuleInput(
+      {
+        all: [
+          { type: "PCT_CHANGE", threshold: 3, direction: "up" },
+          { type: "AMOUNT_ABOVE", threshold: 1e8 },
+        ],
+      },
+      "A_SHARE",
+      "600000",
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.rule.ruleType).toBe("INDICATOR");
+      expect(JSON.parse(r.rule.condition)).toEqual({
+        indicator: "COMPOSITE",
+        all: [
+          { type: "PCT_CHANGE", threshold: 3, direction: "up" },
+          { type: "AMOUNT_ABOVE", threshold: 1e8 },
+        ],
+      });
+    }
     expect(conditionToRuleInput({ all: [] }, "A_SHARE", "600000").ok).toBe(false);
+    expect(conditionToRuleInput({ type: "UNKNOWN", mode: "explain" }, "A_SHARE", "600000").ok).toBe(false);
+    expect(conditionToRuleInput({ type: "MA_BULL" }, "A_SHARE", "600000").ok).toBe(false);
+    expect(
+      conditionToRuleInput(
+        { all: [{ type: "PCT_CHANGE", threshold: 3, direction: "up" }, { type: "MACD_GOLDEN" }] },
+        "A_SHARE",
+        "600000",
+      ).ok,
+    ).toBe(false);
   });
 });
 

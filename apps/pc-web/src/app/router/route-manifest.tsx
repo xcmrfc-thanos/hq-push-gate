@@ -13,6 +13,7 @@ export interface ConsoleRoute {
 export const consoleRoutes: ConsoleRoute[] = [
   { path: "/market", label: "行情", component: lazyPage(() => import("@/features/market"), "MarketPage") },
   { path: "/ai", label: "AI 选股", component: lazyPage(() => import("@/features/screener"), "ScreenerPage") },
+  { path: "/hooks", label: "Hooks 雷达", component: lazyPage(() => import("@/features/hooks"), "HooksPage") },
   { path: "/chart", label: "K线", component: lazyPage(() => import("@/features/chart"), "ChartPage") },
   {
     path: "/alerts",

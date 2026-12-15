@@ -13,6 +13,20 @@ export function isGroupNode(n: unknown): boolean {
   return typeof n === "object" && n !== null && ("all" in n || "any" in n);
 }
 
+const DAILY_INDICATOR_TYPES = new Set(["MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP"]);
+
+export function isUnknownCondition(n: unknown): boolean {
+  return typeof n === "object" && n !== null && (n as CondNode).type === "UNKNOWN";
+}
+
+/** 是否包含仅在日频宽表/策略雷达执行的指标节点（Flink 实时单票规则不支持此类节点）。 */
+export function hasDailyIndicator(node: unknown): boolean {
+  if (typeof node !== "object" || node === null) return false;
+  const c = node as CondNode;
+  if (isGroupNode(c)) return groupChildren(c).some(hasDailyIndicator);
+  return typeof c.type === "string" && DAILY_INDICATOR_TYPES.has(c.type);
+}
+
 export function groupKey(n: CondNode): GroupKey {
   return "all" in n ? "all" : "any";
 }
@@ -54,11 +68,28 @@ export function validateCondition(node: CondNode, meta: AIMeta, depth = 1): stri
       }
       if (f.ne !== undefined && v === f.ne) errs.push(`${label}: 不能为 ${f.ne}`);
       if (f.gt !== undefined && v <= f.gt) errs.push(`${label}: 需 > ${f.gt}`);
+      if (f.ge !== undefined && v < f.ge) errs.push(`${label}: 需 ≥ ${f.ge}`);
       if (f.ale !== undefined && Math.abs(v) > f.ale) errs.push(`${label}: 绝对值需 ≤ ${f.ale}`);
       if (f.le !== undefined && v > f.le) errs.push(`${label}: 需 ≤ ${f.le}`);
     } else if (f.type === "enum" && v !== undefined && !f.values?.includes(String(v))) {
       errs.push(`${label}: 取值非法`);
     }
+  }
+  if (
+    node.type === "PRICE_RANGE" &&
+    typeof node.low === "number" &&
+    typeof node.high === "number" &&
+    node.low >= node.high
+  ) {
+    errs.push("价格区间: 最低价需 < 最高价");
+  }
+  if (
+    node.type === "PCT_RANGE" &&
+    typeof node.low_pct === "number" &&
+    typeof node.high_pct === "number" &&
+    node.low_pct >= node.high_pct
+  ) {
+    errs.push("涨跌幅区间: 最低涨跌幅需 < 最高涨跌幅");
   }
   if (node.type === "PCT_CHANGE" && node.limit === true && node.direction !== "up" && node.direction !== "down") {
     errs.push("涨跌停预警需明确方向 up/down");
@@ -66,31 +97,67 @@ export function validateCondition(node: CondNode, meta: AIMeta, depth = 1): stri
   return errs;
 }
 
-/** 查询条件 → 规则创建入参（单票订阅，B26）。
- * VOLUME_ABOVE 映射 INDICATOR/{"indicator":"VOLUME","op":">","value":threshold}；
- * 组合条件（all/any）规则侧扁平不支持订阅，返回 ok:false。 */
+/** 查询条件 → 规则创建入参（单票订阅，ADR-042 + docs/14 P1-2）。
+ * 支持全部 8 种筛选叶子与组合条件（all/any → INDICATOR/COMPOSITE）。 */
 export function conditionToRuleInput(
   condition: CondNode,
   market: string,
   symbol: string,
   cooldownSec = 60,
 ): { ok: true; rule: AlertRule } | { ok: false; reason: string } {
+  if (isUnknownCondition(condition)) {
+    return { ok: false, reason: "解释型问答不支持创建订阅规则" };
+  }
+  if (hasDailyIndicator(condition)) {
+    return { ok: false, reason: "含日频技术指标的条件请点击「保存为策略雷达」进行全市场监听" };
+  }
   if (isGroupNode(condition)) {
-    return { ok: false, reason: "组合条件暂不支持订阅，请对单一条件创建规则" };
+    const key = groupKey(condition);
+    const children = groupChildren(condition);
+    if (children.length === 0) {
+      return { ok: false, reason: "组合条件不能为空" };
+    }
+    return {
+      ok: true,
+      rule: {
+        market,
+        symbol,
+        ruleType: "INDICATOR",
+        condition: JSON.stringify({ indicator: "COMPOSITE", [key]: children }),
+        cooldownSec,
+        status: 1,
+      },
+    };
   }
   const type = condition.type;
   if (typeof type !== "string") return { ok: false, reason: "条件缺少 type" };
   const ruleCond: Record<string, unknown> = { ...condition };
   delete ruleCond.type;
   let ruleType = type;
-  if (type === "VOLUME_ABOVE") {
+  if (type === "VOLUME_ABOVE" || type === "VOLUME_BELOW") {
     const t = ruleCond.threshold;
     if (typeof t !== "number" || !(t > 0)) return { ok: false, reason: "成交量阈值非法" };
     delete ruleCond.threshold;
     ruleType = "INDICATOR";
     ruleCond.indicator = "VOLUME";
+    ruleCond.op = type === "VOLUME_ABOVE" ? ">" : "<";
+    ruleCond.value = t;
+  } else if (type === "AMOUNT_ABOVE") {
+    const t = ruleCond.threshold;
+    if (typeof t !== "number" || !(t > 0)) return { ok: false, reason: "成交额阈值非法" };
+    delete ruleCond.threshold;
+    ruleType = "INDICATOR";
+    ruleCond.indicator = "AMOUNT";
     ruleCond.op = ">";
     ruleCond.value = t;
+  } else if (type === "PCT_RANGE") {
+    const lo = ruleCond.low_pct;
+    const hi = ruleCond.high_pct;
+    if (typeof lo !== "number" || typeof hi !== "number" || lo >= hi) {
+      return { ok: false, reason: "涨跌幅区间参数非法" };
+    }
+    ruleType = "INDICATOR";
+    ruleCond.indicator = "PCT_RANGE";
   }
   return {
     ok: true,
@@ -143,10 +210,44 @@ function describeNode(node: CondNode): string {
     }
     case "VOLUME_ABOVE":
       return `成交量 > ${fmtVol(num("threshold"))}`;
+    case "VOLUME_BELOW":
+      return `成交量 < ${fmtVol(num("threshold"))}`;
+    case "AMOUNT_ABOVE":
+      return `成交额 > ${fmtVol(num("threshold"))} 元`;
+    case "PCT_RANGE":
+      return `${num("low_pct")}% ≤ 涨跌幅 ≤ ${num("high_pct")}%`;
+    case "MA_BULL":
+      return "均线多头排列";
+    case "MACD_GOLDEN":
+      return "MACD 金叉";
+    case "RSI_BELOW":
+      return `RSI14 ≤ ${num("threshold")}`;
+    case "RSI_ABOVE":
+      return `RSI14 ≥ ${num("threshold")}`;
+    case "NEW_HIGH":
+      return `创 ${num("period") || 20} 日新高`;
+    case "CONSEC_UP":
+      return `连涨 ≥ ${num("days")} 天`;
     case "INDICATOR":
-      if (node.indicator === "VOLUME") return `累计成交量 > ${fmtVol(num("value"))}`;
+      if (node.indicator === "VOLUME") {
+        return `累计成交量 ${String(node.op ?? ">")} ${fmtVol(num("value"))}`;
+      }
+      if (node.indicator === "AMOUNT") {
+        return `累计成交额 ${String(node.op ?? ">")} ${fmtVol(num("value"))} 元`;
+      }
+      if (node.indicator === "PCT_RANGE") {
+        return `${num("low_pct")}% ≤ 涨跌幅 ≤ ${num("high_pct")}%`;
+      }
+      if (node.indicator === "COMPOSITE" && isGroupNode(node)) {
+        const joiner = groupKey(node) === "all" ? " 且 " : " 或 ";
+        return groupChildren(node).map(describeNode).join(joiner);
+      }
       return `${String(node.indicator ?? "指标")} ${String(node.op ?? ">")} ${num("value")}`;
     default:
+      if (node.indicator === "COMPOSITE" && isGroupNode(node)) {
+        const joiner = groupKey(node) === "all" ? " 且 " : " 或 ";
+        return groupChildren(node).map(describeNode).join(joiner);
+      }
       return typeof node.type === "string" ? `${node.type}（未知条件）` : "未知条件";
   }
 }
