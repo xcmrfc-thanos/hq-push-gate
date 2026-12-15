@@ -5,14 +5,19 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.hqpush.contract.hqv1.RuleMsg;
 import com.hqpush.contract.hqv1.Tick;
 
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
+
 /**
  * 结构化条件匹配（condition JSON 与 docs/04 RuleMsg.condition 一致）。
  *
- * T0 批扩展（docs/10 §11.2）：
+ * T0 + P1-2 实时规则扩展（docs/10 §11.2 / docs/14 P1-2）：
  * - PCT_CHANGE 增加 direction（up/down/both，默认 both）与 limit（涨跌停预警，
  *   板块幅度按代码段推导：主板 10 / 创业板科创板 20 / 北交所 30，触发阈值默认 板块幅度-0.2）；
- * - INDICATOR/VOLUME：累计成交量（股）> value；
- * - INDICATOR 其余子类型（MA/新高/连涨等）属 T1 日频批量评估引擎，实时路径显式不支持。
+ * - INDICATOR 实时子集：VOLUME（> / <）、AMOUNT（>）、PCT_RANGE（low_pct~high_pct）、
+ *   COMPOSITE（all/any 递归组合树，最大深度 2）；
+ * - INDICATOR 其余日频子类型（MA/新高/连涨/RSI 等）属 T1/P2 日频评估引擎，实时路径显式返回 false。
  */
 public final class RuleConditions {
 
@@ -76,10 +81,105 @@ public final class RuleConditions {
         return 10;
     }
 
-    /** INDICATOR 实时子集：仅 VOLUME（累计成交量股 > value）；其余属 T1 日频批量评估。 */
+    /** INDICATOR 实时子集：VOLUME(> / <)、AMOUNT(>)、PCT_RANGE、COMPOSITE(all/any)。 */
     static boolean matchIndicator(JsonNode c, Tick tick) {
-        return c.path("indicator").asText("").equals("VOLUME")
-                && tick.getVolume() > c.path("value").asDouble();
+        String ind = c.path("indicator").asText("");
+        switch (ind) {
+            case "VOLUME": {
+                String op = c.path("op").asText("");
+                double val = c.path("value").asDouble();
+                if (">".equals(op)) {
+                    return tick.getVolume() > val;
+                }
+                if ("<".equals(op)) {
+                    return tick.getVolume() < val;
+                }
+                return false;
+            }
+            case "AMOUNT":
+                return ">".equals(c.path("op").asText("")) && tick.getAmount() > c.path("value").asDouble();
+            case "PCT_RANGE":
+                return matchPctRange(c, tick);
+            case "COMPOSITE":
+                return matchComposite(c, tick, 1);
+            default:
+                return false;
+        }
+    }
+
+    /** 涨跌幅区间：preClose > 0，low_pct <= pct <= high_pct，可选 direction 约束。 */
+    static boolean matchPctRange(JsonNode c, Tick tick) {
+        if (tick.getPreClose() <= 0) {
+            return false;
+        }
+        double pct = (tick.getLastPrice() - tick.getPreClose()) / tick.getPreClose() * 100;
+        double low = c.path("low_pct").asDouble();
+        double high = c.path("high_pct").asDouble();
+        if (pct < low || pct > high) {
+            return false;
+        }
+        String direction = c.path("direction").asText("both");
+        if ("up".equals(direction)) {
+            return pct >= 0;
+        }
+        if ("down".equals(direction)) {
+            return pct <= 0;
+        }
+        return true;
+    }
+
+    /** 组合条件递归匹配（all/any，最大深度 2；与 ai-query schema v2 语义对齐）。 */
+    static boolean matchComposite(JsonNode node, Tick tick, int depth) {
+        if (depth > 2 || node == null || !node.isObject()) {
+            return false;
+        }
+        boolean hasAll = node.has("all") && node.get("all").isArray();
+        boolean hasAny = node.has("any") && node.get("any").isArray();
+        if (hasAll == hasAny) {
+            return false;
+        }
+        JsonNode items = hasAll ? node.get("all") : node.get("any");
+        if (items.isEmpty()) {
+            return false;
+        }
+        for (JsonNode child : items) {
+            boolean hit = (child.has("all") || child.has("any"))
+                    ? matchComposite(child, tick, depth + 1)
+                    : matchCompositeLeaf(child, tick);
+            if (hasAll && !hit) {
+                return false;
+            }
+            if (hasAny && hit) {
+                return true;
+            }
+        }
+        return hasAll;
+    }
+
+    private static boolean matchCompositeLeaf(JsonNode leaf, Tick tick) {
+        switch (leaf.path("type").asText("")) {
+            case "PRICE_ABOVE":
+                return tick.getLastPrice() > leaf.path("threshold").asDouble();
+            case "PRICE_BELOW":
+                return tick.getLastPrice() < leaf.path("threshold").asDouble();
+            case "PRICE_RANGE": {
+                double low = leaf.path("low").asDouble();
+                double high = leaf.path("high").asDouble();
+                return tick.getLastPrice() >= low && tick.getLastPrice() <= high;
+            }
+            case "PCT_CHANGE":
+                return matchPctChange(leaf, tick);
+            case "VOLUME_ABOVE":
+                return tick.getVolume() > leaf.path("threshold").asDouble();
+            case "VOLUME_BELOW":
+                return tick.getVolume() < leaf.path("threshold").asDouble();
+            case "AMOUNT_ABOVE":
+                return tick.getAmount() > leaf.path("threshold").asDouble();
+            case "PCT_RANGE":
+                return matchPctRange(leaf, tick);
+            default:
+                return false;
+        }
     }
 
     /** 窗口脉冲：窗口期满时按方向比较 (last-ref)/ref*100 与阈值。 */
@@ -97,5 +197,31 @@ public final class RuleConditions {
             default:
                 return Math.abs(pct) >= thresholdPct;
         }
+    }
+
+    private static final ZoneId CST = ZoneId.of("Asia/Shanghai");
+
+    /** 公共叠加生命周期校验（docs/10 §11.0 & docs/14 P3-2）：once / expire_at / session(open|close|all)。 */
+    public static boolean withinOverlayLifecycle(JsonNode c, long tsMs, boolean alreadyTriggeredOnce) {
+        if (c == null || !c.isObject()) {
+            return true;
+        }
+        if (c.path("once").asBoolean(false) && alreadyTriggeredOnce) {
+            return false;
+        }
+        long exp = c.path("expire_at").asLong(0L);
+        if (exp > 0 && tsMs > exp) {
+            return false;
+        }
+        String session = c.path("session").asText("all");
+        if ("open".equals(session)) {
+            LocalTime t = Instant.ofEpochMilli(tsMs).atZone(CST).toLocalTime();
+            return !t.isBefore(LocalTime.of(9, 25)) && !t.isAfter(LocalTime.of(11, 35));
+        }
+        if ("close".equals(session)) {
+            LocalTime t = Instant.ofEpochMilli(tsMs).atZone(CST).toLocalTime();
+            return !t.isBefore(LocalTime.of(14, 30)) && !t.isAfter(LocalTime.of(15, 5));
+        }
+        return true;
     }
 }

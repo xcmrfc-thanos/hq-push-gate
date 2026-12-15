@@ -19,6 +19,7 @@ type Conn struct {
 	KlineCh   chan wsproto.KlinePush // 周期闭合 K 线（B21，低频：每 symbol 每周期 1 条）
 	KlineSubs *domain.KlinePeriods   // K 线周期订阅（channels kline@1m 等）
 	SysCh     chan wsproto.SysData
+	ErrCh     chan wsproto.ErrorData // 非法帧/越权订阅错误提示通道（docs/11 §2.3）
 	Done      chan struct{}
 	CloseOnce sync.Once
 	Ent       atomic.Pointer[domain.Entitlement] // B22 行情权益快照（atomic 整值替换：建连 Store，复核器周期更新；读用 Load）

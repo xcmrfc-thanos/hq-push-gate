@@ -22,15 +22,22 @@ type WebhookTarget struct {
 	AppSecret string // HMAC 签名密钥
 }
 
-// webhookHTTP 包级共享出站 client：复用连接池（每次请求新建 client 会丢 keep-alive，
-// B17 性能修正：连接池口径见 docs/12 §1.1）。
-var webhookHTTP = &http.Client{Timeout: 10 * time.Second}
+// webhookHTTP 包级共享出站 client：复用连接池且禁止自动跟随 HTTP 重定向（防 302 跳转到内网/云元数据 SSRF，docs/13 & docs/14 P1-4）。
+var webhookHTTP = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
-// SendWebhook 签名投递（v2，docs/11 §5.3）：签名覆盖 ts+nonce+body 防重放，X-Hook-Version=2；
-// 2xx 视为成功。签名 = HEX(HMAC-SHA256(app_secret, ts + "." + nonce + "." + SHA256_HEX(body)))。
-func SendWebhook(ctx context.Context, target WebhookTarget, body []byte) error {
+// SendWebhookProbe 发送带 v2 防重放签名的 Webhook 请求并返回对端 HTTP 状态码与耗时（ms）。
+// 签名 = HEX(HMAC-SHA256(app_secret, ts + "." + nonce + "." + SHA256_HEX(body)))；仅 2xx 视为成功。
+func SendWebhookProbe(ctx context.Context, target WebhookTarget, eventType string, body []byte) (int, int64, error) {
 	if !strings.HasPrefix(target.URL, "https://") {
-		return fmt.Errorf("%w: webhook url must be https", ErrChannelUnavailable)
+		return 0, 0, fmt.Errorf("%w: webhook url must be https", ErrChannelUnavailable)
+	}
+	if eventType == "" {
+		eventType = "alarm_event"
 	}
 	ts := fmt.Sprintf("%d", time.Now().UnixMilli())
 	nonce := newNonce()
@@ -41,24 +48,33 @@ func SendWebhook(ctx context.Context, target WebhookTarget, body []byte) error {
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Hook-Sign", "sha256="+sig)
 	req.Header.Set("X-Hook-Timestamp", ts)
 	req.Header.Set("X-Hook-Nonce", nonce)
 	req.Header.Set("X-Hook-Version", "2")
-	req.Header.Set("X-Event-Type", "alarm_event")
+	req.Header.Set("X-Event-Type", eventType)
 
+	start := time.Now()
 	resp, err := webhookHTTP.Do(req)
+	latencyMs := time.Since(start).Milliseconds()
 	if err != nil {
-		return err
+		return 0, latencyMs, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("webhook http %d", resp.StatusCode)
+		return resp.StatusCode, latencyMs, fmt.Errorf("webhook http %d", resp.StatusCode)
 	}
-	return nil
+	return resp.StatusCode, latencyMs, nil
+}
+
+// SendWebhook 签名投递（v2，docs/11 §5.3）：签名覆盖 ts+nonce+body 防重放，X-Hook-Version=2；
+// 2xx 视为成功。
+func SendWebhook(ctx context.Context, target WebhookTarget, body []byte) error {
+	_, _, err := SendWebhookProbe(ctx, target, "alarm_event", body)
+	return err
 }
 
 // newNonce 一次性随机数（16 字节 hex）。

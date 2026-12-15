@@ -1,0 +1,63 @@
+package com.hqpush.biz.domain;
+
+import java.util.Date;
+
+/** 策略雷达实体（strategy_radar，V12；docs/14 P2-3 动态选股池 Hook）。 */
+public class StrategyRadar {
+
+    private long id;
+    private long userId;
+    private String name;
+    private String market;
+    private String conditionJson;
+    private String filtersJson;
+    private String sortBy;
+    private int intervalSec;
+    private String channelPrefer;
+    private String endpointIdsJson;
+    private int tradingHoursOnly;
+    private int cooldownSec;
+    private int status;
+    private Date lastRunAt;
+    private int lastHitCount;
+    private String lastHitsJson;
+    private Date createdAt;
+    private Date updatedAt;
+
+    public long getId() { return id; }
+    public void setId(long id) { this.id = id; }
+    public long getUserId() { return userId; }
+    public void setUserId(long userId) { this.userId = userId; }
+    public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
+    public String getMarket() { return market; }
+    public void setMarket(String market) { this.market = market; }
+    public String getConditionJson() { return conditionJson; }
+    public void setConditionJson(String conditionJson) { this.conditionJson = conditionJson; }
+    public String getFiltersJson() { return filtersJson; }
+    public void setFiltersJson(String filtersJson) { this.filtersJson = filtersJson; }
+    public String getSortBy() { return sortBy; }
+    public void setSortBy(String sortBy) { this.sortBy = sortBy; }
+    public int getIntervalSec() { return intervalSec; }
+    public void setIntervalSec(int intervalSec) { this.intervalSec = intervalSec; }
+    public String getChannelPrefer() { return channelPrefer; }
+    public void setChannelPrefer(String channelPrefer) { this.channelPrefer = channelPrefer; }
+    public String getEndpointIdsJson() { return endpointIdsJson; }
+    public void setEndpointIdsJson(String endpointIdsJson) { this.endpointIdsJson = endpointIdsJson; }
+    public int getTradingHoursOnly() { return tradingHoursOnly; }
+    public void setTradingHoursOnly(int tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
+    public int getCooldownSec() { return cooldownSec; }
+    public void setCooldownSec(int cooldownSec) { this.cooldownSec = cooldownSec; }
+    public int getStatus() { return status; }
+    public void setStatus(int status) { this.status = status; }
+    public Date getLastRunAt() { return lastRunAt; }
+    public void setLastRunAt(Date lastRunAt) { this.lastRunAt = lastRunAt; }
+    public int getLastHitCount() { return lastHitCount; }
+    public void setLastHitCount(int lastHitCount) { this.lastHitCount = lastHitCount; }
+    public String getLastHitsJson() { return lastHitsJson; }
+    public void setLastHitsJson(String lastHitsJson) { this.lastHitsJson = lastHitsJson; }
+    public Date getCreatedAt() { return createdAt; }
+    public void setCreatedAt(Date createdAt) { this.createdAt = createdAt; }
+    public Date getUpdatedAt() { return updatedAt; }
+    public void setUpdatedAt(Date updatedAt) { this.updatedAt = updatedAt; }
+}

@@ -38,7 +38,13 @@ type imWebhookSender struct {
 
 func newIMWebhookSender(channelName string) *imWebhookSender {
 	return &imWebhookSender{
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+			// 禁止自动跟随 HTTP 重定向，防 302 跳转 SSRF
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 		channel: channelName,
 	}
 }
@@ -113,12 +119,18 @@ func (s *imWebhookSender) sendIM(ctx context.Context, bound string, text string)
 	}
 
 	var payload []byte
-	if s.channel == "feishu" {
+	switch s.channel {
+	case "feishu":
 		payload, err = json.Marshal(map[string]any{
 			"msg_type": "text",
 			"content":  map[string]string{"text": text},
 		})
-	} else {
+	case "wecom":
+		payload, err = json.Marshal(map[string]any{
+			"msgtype":  "markdown",
+			"markdown": map[string]string{"content": text},
+		})
+	default:
 		payload, err = json.Marshal(map[string]any{
 			"msgtype": "text",
 			"text":    map[string]string{"content": text},

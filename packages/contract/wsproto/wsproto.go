@@ -14,6 +14,7 @@ const (
 	TypeAlert = "alert"
 	TypeAck   = "ack"
 	TypeSys   = "sys"
+	TypeError = "error" // 非法帧/越权订阅错误帧（docs/11 §2.3）
 )
 
 // 客户端消息
@@ -67,6 +68,12 @@ type KlinePush struct {
 // SysData 系统通知（如缩容 drain 引导重连）
 type SysData struct {
 	Code string `json:"code"`
+}
+
+// ErrorData 错误提示帧（docs/11 §2.3：{type:"error", data:{code,msg}}）
+type ErrorData struct {
+	Code int    `json:"code"`
+	Msg  string `json:"msg"`
 }
 
 // Encode 服务端消息编码。

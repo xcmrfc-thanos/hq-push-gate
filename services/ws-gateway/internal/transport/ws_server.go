@@ -153,6 +153,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID i
 		KlineSubs: domain.NewKlinePeriods(),
 		AlertCh:   make(chan wsproto.AlertPush, 256),
 		SysCh:     make(chan wsproto.SysData, 8),
+		ErrCh:     make(chan wsproto.ErrorData, 16),
 		Done:      make(chan struct{}),
 	}
 	c.Ent.Store(domain.NewEntitlement(planType))
@@ -192,6 +193,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID i
 		}
 		var msg wsproto.ClientMsg
 		if err := jsonUnmarshal(data, &msg); err != nil {
+			sendWSError(c, 40001, "invalid json frame")
 			continue
 		}
 		switch msg.Type {
@@ -206,6 +208,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID i
 					continue
 				}
 				if !c.Subs.Add(sym) {
+					sendWSError(c, 42910, "max subscriptions reached")
 					break // 冻结上限已满，后续 symbol 跳过
 				}
 				added = append(added, sym)
@@ -216,12 +219,13 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID i
 				s.log.Info("sub registered", "user_id", userID, "syms", added)
 			}
 			// channels 订阅（docs/04 §7 B21 启用预埋字段）：kline@<period_min>，quote@3s 为默认行为无需注册
-			// B22 权益门控：free 仅 kline@1m，超档 channel 忽略；vip 全周期
+			// B22 权益门控：free 仅 kline@1m，超档 channel 返回错误提示帧；vip 全周期
 			ent := c.Ent.Load()
 			for _, ch := range msg.Channel {
 				if period, ok := parseKlineChannel(ch); ok {
 					if n, err := strconv.Atoi(period); err == nil && !ent.KlineAllowed(int32(n)) {
-						continue // 超档周期（free 的 kline@3m+）忽略
+						sendWSError(c, 40310, "kline period denied by plan: "+ch)
+						continue // 超档周期（free 的 kline@3m+）拒绝并通知客户端
 					}
 					c.KlineSubs.Add(period)
 				}
@@ -237,6 +241,8 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID i
 			if msg.DeliveryID != "" {
 				s.acker.AckAsync(msg.DeliveryID)
 			}
+		default:
+			sendWSError(c, 40001, "unsupported message type: "+msg.Type)
 		}
 	}
 }
@@ -255,6 +261,10 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 			return
 		case sys := <-c.SysCh: // 系统通知（drain 等）
 			if !s.write(conn, wsproto.TypeSys, sys) {
+				return
+			}
+		case errFrame := <-c.ErrCh: // 非法帧/越权订阅错误帧（docs/11 §2.3）
+			if !s.write(conn, wsproto.TypeError, errFrame) {
 				return
 			}
 		case a := <-c.AlertCh: // 告警优先：独立通道不被行情挤占
@@ -314,4 +324,15 @@ func klinePeriodOf(ch string) string {
 		return strconv.FormatInt(int64(p), 10)
 	}
 	return ""
+}
+
+// sendWSError 非阻塞发送错误帧（通道满时静默丢弃，不阻塞读循环）。
+func sendWSError(c *application.Conn, code int, msg string) {
+	if c.ErrCh == nil {
+		return
+	}
+	select {
+	case c.ErrCh <- wsproto.ErrorData{Code: code, Msg: msg}:
+	default:
+	}
 }

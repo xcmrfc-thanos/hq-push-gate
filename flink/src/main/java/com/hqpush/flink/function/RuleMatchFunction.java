@@ -36,6 +36,9 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
     /** 冷却状态：ruleId -> 上次触发时间（秒）。 */
     private transient MapState<Long, Long> lastTrigger;
 
+    /** 单次触发状态（once=true）：ruleId:version -> 是否已触发过（docs/14 P3-2）。 */
+    private transient MapState<String, Boolean> onceFired;
+
     /** 脉冲窗口基准：ruleId -> 窗口起点价（双精度以位模式存 Long，见 spike 状态键）。 */
     private transient MapState<String, Double> spikeRefPrice;
     private transient MapState<String, Long> spikeRefTs;
@@ -44,6 +47,8 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
     public void open(Configuration parameters) {
         lastTrigger = getRuntimeContext().getMapState(
                 new MapStateDescriptor<>("lastTrigger", Long.class, Long.class));
+        onceFired = getRuntimeContext().getMapState(
+                new MapStateDescriptor<>("onceFired", String.class, Boolean.class));
         spikeRefPrice = getRuntimeContext().getMapState(
                 new MapStateDescriptor<>("spikeRefPrice", String.class, Double.class));
         spikeRefTs = getRuntimeContext().getMapState(
@@ -107,6 +112,11 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
                 spikeRefTs.put(sk, tick.getTimestampMs());
                 continue;
             }
+            String onceKey = rule.getRuleId() + ":" + rule.getVersion();
+            boolean firedOnce = Boolean.TRUE.equals(onceFired.get(onceKey));
+            if (!RuleConditions.withinOverlayLifecycle(c, tick.getTimestampMs(), firedOnce)) {
+                continue;
+            }
             if (!matched(rule, c, tick)) {
                 continue;
             }
@@ -118,6 +128,9 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
                 continue; // 冷却窗口内防抖
             }
             lastTrigger.put(rule.getRuleId(), nowSec);
+            if (c.path("once").asBoolean(false)) {
+                onceFired.put(onceKey, Boolean.TRUE);
+            }
             out.collect(AlertEvent.newBuilder()
                     .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
                             + "-w" + tick.getTimestampMs() / 1000)

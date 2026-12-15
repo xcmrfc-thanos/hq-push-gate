@@ -1,5 +1,6 @@
 package com.hqpush.biz.interfaces;
 
+import com.hqpush.biz.application.AlertProxyService;
 import com.hqpush.biz.application.DeveloperService;
 import com.hqpush.biz.application.ApiResult;
 
@@ -8,7 +9,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
-/** 开发者接入配置（/api/v1/developer，JWT 用户面；docs/10 §7 契约 / docs/12 B18）。
+/** 开发者接入配置（/api/v1/developer，JWT 用户面；docs/10 §7 契约 / docs/12 B18 / docs/14 P1-4）。
  *  app_secret 明文仅在创建/轮换响应出现一次，其余查询一律脱敏。 */
 @RestController
 @RequestMapping("/api/v1/developer")
@@ -16,10 +17,12 @@ public class DeveloperController {
 
     private final DeveloperService devs;
     private final AuthController authHelper;
+    private final AlertProxyService alertProxy;
 
-    public DeveloperController(DeveloperService devs, AuthController authHelper) {
+    public DeveloperController(DeveloperService devs, AuthController authHelper, AlertProxyService alertProxy) {
         this.devs = devs;
         this.authHelper = authHelper;
+        this.alertProxy = alertProxy;
     }
 
     @GetMapping("/config")
@@ -63,5 +66,16 @@ public class DeveloperController {
         long uid = authHelper.currentUid(authorization);
         devs.updatePush(uid, body.get("pushMode"), body.get("hookUrl"));
         return ApiResult.ok();
+    }
+
+    /** 一键发送带 HMAC v2 签名的 Webhook 测试事件（hook_ping），返回对端状态码与耗时。 */
+    @PostMapping("/config/test")
+    public Map<String, Object> testHook(@RequestHeader("Authorization") String authorization) {
+        long uid = authHelper.currentUid(authorization);
+        DeveloperConfig c = devs.getByUser(uid);
+        if (c == null || c.getHookUrl() == null || c.getHookUrl().isBlank()) {
+            return ApiResult.err(40010, "webhook hook_url not configured");
+        }
+        return alertProxy.testWebhook(uid);
     }
 }

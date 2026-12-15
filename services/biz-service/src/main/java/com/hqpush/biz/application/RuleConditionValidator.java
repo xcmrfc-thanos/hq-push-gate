@@ -1,12 +1,15 @@
-// 规则条件 JSON 校验器（ADR-042 schema v2）。
-// 规则侧扁平：type 由 RuleMsg.ruleType 承载，condition JSON 不含 type；组合（all/any）仅查询侧，
-// 规则侧显式拒绝。单一事实源 = tests/fixtures/conditions.v2.json（JUnit 与 pytest 消费同一文件）。
+// 规则条件 JSON 校验器（ADR-042 schema v2 + docs/14 P1-2 全量/组合条件规则扩展）。
+// 规则侧 type 由 RuleMsg.ruleType 承载，顶层 condition JSON 不含 type；
+// 组合条件通过 ruleType=INDICATOR + {"indicator":"COMPOSITE","all"|"any":[...]} 表达（不改冻结 Protobuf 枚举），
+// 嵌套最大深度 2、单组 1~10 项，叶子节点携带 canonical type。
+// 单一事实源 = tests/fixtures/conditions.v2.json（JUnit 与 pytest 消费同一文件）。
 // 职责：validate + normalize（PCT_CHANGE 负幅值归一为 direction=down，与 Flink matchPctChange
 // 幅值+方向语义对齐），返回 canonical JSON 供入库与 outbox 下发。
 package com.hqpush.biz.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 public final class RuleConditionValidator {
@@ -15,6 +18,9 @@ public final class RuleConditionValidator {
     private static final double MAX_PRICE = 1_000_000.0;
     private static final double MAX_PCT = 100.0;
     private static final double MAX_VOLUME = 1e12;
+    private static final double MAX_AMOUNT = 1e15;
+    private static final int MAX_GROUP_DEPTH = 2;
+    private static final int MAX_GROUP_ITEMS = 10;
 
     private RuleConditionValidator() {}
 
@@ -30,8 +36,10 @@ public final class RuleConditionValidator {
         if (c.has("type")) {
             fail("condition must not carry 'type' (RuleMsg.ruleType is authoritative)");
         }
-        if (c.has("all") || c.has("any")) {
-            fail("groups ('all'/'any') are not allowed in rule conditions");
+        boolean isComposite = "INDICATOR".equals(ruleType)
+                && "COMPOSITE".equals(c.path("indicator").asText(""));
+        if (!isComposite && (c.has("all") || c.has("any"))) {
+            fail("groups ('all'/'any') are only allowed under INDICATOR/COMPOSITE");
         }
         ObjectNode out = switch (ruleType) {
             case "PRICE_ABOVE", "PRICE_BELOW" -> positive(c, "threshold", MAX_PRICE);
@@ -118,12 +126,20 @@ public final class RuleConditionValidator {
     }
 
     private static ObjectNode indicator(JsonNode c) {
-        // T0 实时子集：仅 INDICATOR/VOLUME（累计成交量股 > value）；其余子类型属 T1 日频评估，不入实时规则
-        if (!"VOLUME".equals(c.path("indicator").asText(""))) {
-            fail("only INDICATOR/VOLUME is supported in realtime rules (T1 pending)");
-        }
-        if (!">".equals(c.path("op").asText(""))) {
-            fail("only op '>' is supported");
+        String ind = c.path("indicator").asText("");
+        return switch (ind) {
+            case "VOLUME" -> volumeIndicator(c);
+            case "AMOUNT" -> amountIndicator(c);
+            case "PCT_RANGE" -> pctRangeIndicator(c);
+            case "COMPOSITE" -> compositeIndicator(c);
+            default -> fail("unsupported realtime indicator: " + ind);
+        };
+    }
+
+    private static ObjectNode volumeIndicator(JsonNode c) {
+        String op = c.path("op").asText("");
+        if (!">".equals(op) && !"<".equals(op)) {
+            fail("VOLUME only supports op '>' or '<'");
         }
         JsonNode v = c.get("value");
         if (v == null || !v.isNumber() || Double.isNaN(v.asDouble())
@@ -132,8 +148,107 @@ public final class RuleConditionValidator {
         }
         ObjectNode out = OM.createObjectNode();
         out.put("indicator", "VOLUME");
+        out.put("op", op);
+        out.put("value", v.asDouble());
+        return out;
+    }
+
+    private static ObjectNode amountIndicator(JsonNode c) {
+        if (!">".equals(c.path("op").asText(""))) {
+            fail("AMOUNT only supports op '>'");
+        }
+        JsonNode v = c.get("value");
+        if (v == null || !v.isNumber() || Double.isNaN(v.asDouble())
+                || v.asDouble() <= 0 || v.asDouble() > MAX_AMOUNT) {
+            fail("value must be a number in (0, " + MAX_AMOUNT + "]");
+        }
+        ObjectNode out = OM.createObjectNode();
+        out.put("indicator", "AMOUNT");
         out.put("op", ">");
         out.put("value", v.asDouble());
+        return out;
+    }
+
+    private static ObjectNode pctRangeIndicator(JsonNode c) {
+        ObjectNode out = pctRangeFields(c);
+        out.put("indicator", "PCT_RANGE");
+        return out;
+    }
+
+    private static ObjectNode pctRangeFields(JsonNode c) {
+        JsonNode lo = c.get("low_pct");
+        JsonNode hi = c.get("high_pct");
+        if (lo == null || hi == null || !lo.isNumber() || !hi.isNumber()
+                || Double.isNaN(lo.asDouble()) || Double.isNaN(hi.asDouble())
+                || lo.asDouble() < -MAX_PCT || hi.asDouble() > MAX_PCT
+                || lo.asDouble() >= hi.asDouble()) {
+            fail("pct_range must satisfy -100 <= low_pct < high_pct <= 100");
+        }
+        String direction = textOrNull(c, "direction", "up", "down", "both");
+        ObjectNode out = OM.createObjectNode();
+        out.put("low_pct", lo.asDouble());
+        out.put("high_pct", hi.asDouble());
+        if (direction != null) {
+            out.put("direction", direction);
+        }
+        return out;
+    }
+
+    private static ObjectNode compositeIndicator(JsonNode c) {
+        ObjectNode group = compositeGroup(c, 1);
+        ObjectNode out = OM.createObjectNode();
+        out.put("indicator", "COMPOSITE");
+        group.fields().forEachRemaining(e -> out.set(e.getKey(), e.getValue()));
+        return out;
+    }
+
+    private static ObjectNode compositeGroup(JsonNode node, int depth) {
+        if (depth > MAX_GROUP_DEPTH) {
+            fail("composite depth exceeds " + MAX_GROUP_DEPTH);
+        }
+        boolean hasAll = node.has("all");
+        boolean hasAny = node.has("any");
+        if (hasAll == hasAny) {
+            fail("composite group must have exactly one of 'all' or 'any'");
+        }
+        String key = hasAll ? "all" : "any";
+        JsonNode items = node.get(key);
+        if (items == null || !items.isArray() || items.isEmpty() || items.size() > MAX_GROUP_ITEMS) {
+            fail("composite group must have 1.." + MAX_GROUP_ITEMS + " items");
+        }
+        ArrayNode arr = OM.createArrayNode();
+        for (JsonNode child : items) {
+            if (child == null || !child.isObject()) {
+                fail("composite item must be a JSON object");
+            }
+            if (child.has("all") || child.has("any")) {
+                if (child.has("type")) {
+                    fail("composite subgroup must not carry 'type'");
+                }
+                arr.add(compositeGroup(child, depth + 1));
+            } else {
+                arr.add(compositeLeaf(child));
+            }
+        }
+        ObjectNode out = OM.createObjectNode();
+        out.set(key, arr);
+        return out;
+    }
+
+    private static ObjectNode compositeLeaf(JsonNode leaf) {
+        String type = leaf.path("type").asText("");
+        ObjectNode normalized = switch (type) {
+            case "PRICE_ABOVE", "PRICE_BELOW" -> positive(leaf, "threshold", MAX_PRICE);
+            case "PRICE_RANGE" -> range(leaf);
+            case "PCT_CHANGE" -> pct(leaf);
+            case "VOLUME_ABOVE", "VOLUME_BELOW" -> positive(leaf, "threshold", MAX_VOLUME);
+            case "AMOUNT_ABOVE" -> positive(leaf, "threshold", MAX_AMOUNT);
+            case "PCT_RANGE" -> pctRangeFields(leaf);
+            default -> fail("unsupported composite leaf type: " + type);
+        };
+        ObjectNode out = OM.createObjectNode();
+        out.put("type", type);
+        normalized.fields().forEachRemaining(e -> out.set(e.getKey(), e.getValue()));
         return out;
     }
 

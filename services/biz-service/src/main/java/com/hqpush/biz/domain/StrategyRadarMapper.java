@@ -1,0 +1,69 @@
+package com.hqpush.biz.domain;
+
+import org.apache.ibatis.annotations.*;
+
+import java.util.List;
+
+/** 策略雷达与触发日志 Mapper（V12；docs/14 P2-3）。 */
+@Mapper
+public interface StrategyRadarMapper {
+
+    String COLS = "id, user_id AS userId, name, market, condition_json AS conditionJson, "
+            + "filters_json AS filtersJson, sort_by AS sortBy, interval_sec AS intervalSec, "
+            + "channel_prefer AS channelPrefer, endpoint_ids_json AS endpointIdsJson, "
+            + "trading_hours_only AS tradingHoursOnly, cooldown_sec AS cooldownSec, status, "
+            + "last_run_at AS lastRunAt, last_hit_count AS lastHitCount, last_hits_json AS lastHitsJson, "
+            + "created_at AS createdAt, updated_at AS updatedAt";
+
+    @Select("SELECT " + COLS + " FROM strategy_radar WHERE user_id = #{userId} ORDER BY id DESC LIMIT 100")
+    List<StrategyRadar> listByUser(@Param("userId") long userId);
+
+    @Select("SELECT " + COLS + " FROM strategy_radar WHERE id = #{id}")
+    StrategyRadar findById(@Param("id") long id);
+
+    @Select("SELECT " + COLS + " FROM strategy_radar WHERE status = 1 ORDER BY id ASC LIMIT 500")
+    List<StrategyRadar> listActive();
+
+    @Select("SELECT COUNT(*) FROM strategy_radar WHERE user_id = #{userId}")
+    int countByUser(@Param("userId") long userId);
+
+    @Insert("INSERT INTO strategy_radar (user_id, name, market, condition_json, filters_json, sort_by, "
+            + "interval_sec, channel_prefer, endpoint_ids_json, trading_hours_only, cooldown_sec, status) "
+            + "VALUES (#{userId}, #{name}, #{market}, #{conditionJson}, #{filtersJson}, #{sortBy}, "
+            + "#{intervalSec}, #{channelPrefer}, #{endpointIdsJson}, #{tradingHoursOnly}, #{cooldownSec}, 1)")
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insert(StrategyRadar radar);
+
+    @Update("UPDATE strategy_radar SET status = #{status} WHERE id = #{id}")
+    int updateStatus(@Param("id") long id, @Param("status") int status);
+
+    @Update("UPDATE strategy_radar SET last_run_at = NOW(3), last_hit_count = #{hitCount}, "
+            + "last_hits_json = #{hitsJson} WHERE id = #{id}")
+    int updateRunState(@Param("id") long id, @Param("hitCount") int hitCount, @Param("hitsJson") String hitsJson);
+
+    @Delete("DELETE FROM strategy_radar WHERE id = #{id}")
+    int delete(@Param("id") long id);
+
+    @Insert("INSERT INTO radar_trigger_log (radar_id, user_id, event_type, symbols_json, hit_count, "
+            + "channel, endpoint_id, endpoint_name, delivered, status_code, latency_ms, error_msg) "
+            + "VALUES (#{radarId}, #{userId}, #{eventType}, #{symbolsJson}, #{hitCount}, "
+            + "#{channel}, #{endpointId}, #{endpointName}, #{delivered}, #{statusCode}, #{latencyMs}, #{errorMsg})")
+    @Options(useGeneratedKeys = true, keyProperty = "id")
+    int insertLog(RadarTriggerLog log);
+
+    @Select("SELECT id, radar_id AS radarId, user_id AS userId, event_type AS eventType, "
+            + "symbols_json AS symbolsJson, hit_count AS hitCount, channel, "
+            + "endpoint_id AS endpointId, endpoint_name AS endpointName, delivered, "
+            + "status_code AS statusCode, latency_ms AS latencyMs, error_msg AS errorMsg, "
+            + "triggered_at AS triggeredAt "
+            + "FROM radar_trigger_log WHERE radar_id = #{radarId} ORDER BY id DESC LIMIT 50")
+    List<RadarTriggerLog> listLogs(@Param("radarId") long radarId);
+
+    @Select("SELECT id, radar_id AS radarId, user_id AS userId, event_type AS eventType, "
+            + "symbols_json AS symbolsJson, hit_count AS hitCount, channel, "
+            + "endpoint_id AS endpointId, endpoint_name AS endpointName, delivered, "
+            + "status_code AS statusCode, latency_ms AS latencyMs, error_msg AS errorMsg, "
+            + "triggered_at AS triggeredAt "
+            + "FROM radar_trigger_log WHERE id = #{id}")
+    RadarTriggerLog findLogById(@Param("id") long id);
+}

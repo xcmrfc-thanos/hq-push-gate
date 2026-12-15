@@ -67,18 +67,29 @@ public class OpenApiController {
         return wrap(http, (dev, body) -> alertRules.listActiveBySource(dev.getUserId(), "api"));
     }
 
-    /** 订阅创建（AK/SK 签名；docs/10 §7，Step1 D10-2 补实现）。 */
+    /** 订阅创建（AK/SK 签名；支持结构化 ruleType+condition（含 COMPOSITE）与旧 riseThreshold/fallThreshold 糖衣）。 */
     @PostMapping("/alarm/subscribe")
     public ResponseEntity<Map<String, Object>> subscribe(HttpServletRequest http) {
         return wrap(http, (dev, body) -> {
             var req = parseJson(body);
-            String stockCode = req.path("stockCode").asText();
-            Double rise = req.path("riseThreshold").isNumber() ? req.path("riseThreshold").asDouble() : null;
-            Double fall = req.path("fallThreshold").isNumber() ? req.path("fallThreshold").asDouble() : null;
+            String stockCode = req.hasNonNull("stockCode") ? req.path("stockCode").asText() : req.path("symbol").asText();
             String prefer = req.path("channelPrefer").asText(null);
-            var rule = subscribeService.subscribe(dev.getUserId(), stockCode, rise, fall, prefer);
+            com.hqpush.biz.domain.AlertRule rule;
+            if (req.hasNonNull("ruleType") && req.hasNonNull("condition")) {
+                String market = req.path("market").asText("A_SHARE");
+                String condJson = req.get("condition").isTextual()
+                        ? req.get("condition").asText()
+                        : req.get("condition").toString();
+                Integer cooldown = req.path("cooldownSec").isInt() ? req.path("cooldownSec").asInt() : null;
+                rule = subscribeService.subscribeCondition(
+                        dev.getUserId(), market, stockCode, req.path("ruleType").asText(), condJson, cooldown, prefer);
+            } else {
+                Double rise = req.path("riseThreshold").isNumber() ? req.path("riseThreshold").asDouble() : null;
+                Double fall = req.path("fallThreshold").isNumber() ? req.path("fallThreshold").asDouble() : null;
+                rule = subscribeService.subscribe(dev.getUserId(), stockCode, rise, fall, prefer);
+            }
             return Map.of("subscribe_id", rule.getId(), "subscribe_key", rule.getSubscribeKey(),
-                    "symbol", rule.getSymbol());
+                    "symbol", rule.getSymbol(), "rule_type", rule.getRuleType());
         });
     }
 

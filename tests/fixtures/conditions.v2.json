@@ -453,6 +453,81 @@
         "op": ">",
         "value": 1000000
       }
+    },
+    {
+      "name": "rule_indicator_volume_below",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "VOLUME",
+        "op": "<",
+        "value": 500000
+      },
+      "canonical": {
+        "indicator": "VOLUME",
+        "op": "<",
+        "value": 500000
+      }
+    },
+    {
+      "name": "rule_indicator_amount_above",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "AMOUNT",
+        "op": ">",
+        "value": 100000000
+      },
+      "canonical": {
+        "indicator": "AMOUNT",
+        "op": ">",
+        "value": 100000000
+      }
+    },
+    {
+      "name": "rule_indicator_pct_range",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "PCT_RANGE",
+        "low_pct": 2,
+        "high_pct": 5,
+        "direction": "up"
+      },
+      "canonical": {
+        "indicator": "PCT_RANGE",
+        "low_pct": 2,
+        "high_pct": 5,
+        "direction": "up"
+      }
+    },
+    {
+      "name": "rule_indicator_composite_all",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "COMPOSITE",
+        "all": [
+          {
+            "type": "PCT_CHANGE",
+            "threshold": -3
+          },
+          {
+            "type": "AMOUNT_ABOVE",
+            "threshold": 100000000
+          }
+        ]
+      },
+      "canonical": {
+        "indicator": "COMPOSITE",
+        "all": [
+          {
+            "type": "PCT_CHANGE",
+            "threshold": 3,
+            "direction": "down"
+          },
+          {
+            "type": "AMOUNT_ABOVE",
+            "threshold": 100000000
+          }
+        ]
+      }
     }
   ],
   "invalid_rule": [
@@ -531,8 +606,37 @@
       "ruleType": "INDICATOR",
       "input": {
         "indicator": "VOLUME",
-        "op": "<",
+        "op": "==",
         "value": 100
+      }
+    },
+    {
+      "name": "rule_composite_empty",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "COMPOSITE",
+        "all": []
+      }
+    },
+    {
+      "name": "rule_composite_depth3",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "COMPOSITE",
+        "all": [
+          {
+            "any": [
+              {
+                "all": [
+                  {
+                    "type": "PRICE_ABOVE",
+                    "threshold": 10
+                  }
+                ]
+              }
+            ]
+          }
+        ]
       }
     },
     {

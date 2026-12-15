@@ -30,6 +30,11 @@ hq:
     password: ${HQ_CLICKHOUSE_PASSWORD:hqpush}
   gateway:
     url: ${HQ_GATEWAY_URL:http://127.0.0.1:23021}
+  ai:
+    url: ${HQ_AI_URL:http://127.0.0.1:23041}
+  radar:
+    enabled: ${HQ_RADAR_ENABLED:true}
+    poll-ms: ${HQ_RADAR_POLL_MS:30000}
   internal:
     token: ${HQ_INTERNAL_TOKEN:dev-internal-token}
   bench:

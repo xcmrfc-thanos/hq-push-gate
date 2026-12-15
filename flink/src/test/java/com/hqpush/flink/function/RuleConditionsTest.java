@@ -24,10 +24,14 @@ class RuleConditionsTest {
     }
 
     private static Tick tick(String symbol, double pre, double last, double volume) {
+        return tick(symbol, pre, last, volume, 0);
+    }
+
+    private static Tick tick(String symbol, double pre, double last, double volume, double amount) {
         return Tick.newBuilder()
                 .setMarket(Market.A_SHARE).setSymbol(symbol).setExchange("SSE")
                 .setTimestampMs(1788600000000L)
-                .setLastPrice(last).setPreClose(pre).setVolume(volume)
+                .setLastPrice(last).setPreClose(pre).setVolume(volume).setAmount(amount)
                 .build();
     }
 
@@ -89,6 +93,35 @@ class RuleConditionsTest {
     }
 
     @Test
+    void extendedIndicatorsAndCompositeRules() throws Exception {
+        // VOLUME <、AMOUNT >、PCT_RANGE
+        Tick t = tick("600000", 10, 10.4, 500, 2e8); // +4%
+        assertTrue(RuleConditions.match(rule("INDICATOR", "{\"indicator\":\"VOLUME\",\"op\":\"<\",\"value\":1000}"),
+                cond("{\"indicator\":\"VOLUME\",\"op\":\"<\",\"value\":1000}"), t));
+        assertTrue(RuleConditions.match(rule("INDICATOR", "{\"indicator\":\"AMOUNT\",\"op\":\">\",\"value\":100000000}"),
+                cond("{\"indicator\":\"AMOUNT\",\"op\":\">\",\"value\":100000000}"), t));
+        assertTrue(RuleConditions.match(
+                rule("INDICATOR", "{\"indicator\":\"PCT_RANGE\",\"low_pct\":2,\"high_pct\":5}"),
+                cond("{\"indicator\":\"PCT_RANGE\",\"low_pct\":2,\"high_pct\":5}"), t));
+        assertFalse(RuleConditions.match(
+                rule("INDICATOR", "{\"indicator\":\"PCT_RANGE\",\"low_pct\":5,\"high_pct\":8}"),
+                cond("{\"indicator\":\"PCT_RANGE\",\"low_pct\":5,\"high_pct\":8}"), t));
+
+        // COMPOSITE all / nested any
+        String compAll = "{\"indicator\":\"COMPOSITE\",\"all\":["
+                + "{\"type\":\"PCT_CHANGE\",\"threshold\":3,\"direction\":\"up\"},"
+                + "{\"type\":\"AMOUNT_ABOVE\",\"threshold\":100000000}]}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", compAll), cond(compAll), t));
+        assertFalse(RuleConditions.match(rule("INDICATOR", compAll), cond(compAll),
+                tick("600000", 10, 10.4, 500, 5e7)));
+
+        String compNested = "{\"indicator\":\"COMPOSITE\",\"any\":["
+                + "{\"type\":\"PRICE_BELOW\",\"threshold\":5},"
+                + "{\"all\":[{\"type\":\"PRICE_ABOVE\",\"threshold\":10},{\"type\":\"VOLUME_BELOW\",\"threshold\":1000}]}]}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", compNested), cond(compNested), t));
+    }
+
+    @Test
     void spikeTriggeredDirections() {
         assertTrue(RuleConditions.spikeTriggered("both", 2, 10, 10.3));   // +3%
         assertTrue(RuleConditions.spikeTriggered("both", 2, 10, 9.7));    // -3%
@@ -103,5 +136,29 @@ class RuleConditionsTest {
         assertEquals(20, RuleConditions.boardLimitPct("300750"), 0.001);
         assertEquals(20, RuleConditions.boardLimitPct("688981"), 0.001);
         assertEquals(30, RuleConditions.boardLimitPct("830799"), 0.001);
+    }
+
+    @Test
+    void overlayLifecycleOnceExpireAndSession() throws Exception {
+        long morningTs = java.time.ZonedDateTime.of(
+                2026, 12, 15, 10, 0, 0, 0, java.time.ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+        long closeTs = java.time.ZonedDateTime.of(
+                2026, 12, 15, 14, 45, 0, 0, java.time.ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli();
+
+        // once=true：未触发时放行，已触发过拦截
+        assertTrue(RuleConditions.withinOverlayLifecycle(cond("{\"once\":true}"), morningTs, false));
+        assertFalse(RuleConditions.withinOverlayLifecycle(cond("{\"once\":true}"), morningTs, true));
+
+        // expire_at：过期后拦截
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"expire_at\":" + (morningTs + 1000) + "}"), morningTs, false));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"expire_at\":" + (morningTs - 1000) + "}"), morningTs, false));
+
+        // session：open 仅早盘放行，close 仅尾盘放行
+        assertTrue(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"open\"}"), morningTs, false));
+        assertFalse(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"open\"}"), closeTs, false));
+        assertTrue(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"close\"}"), closeTs, false));
+        assertFalse(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"close\"}"), morningTs, false));
     }
 }

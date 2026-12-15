@@ -55,4 +55,43 @@ public class AlertProxyService {
                 .body(Map.class);
         return resp != null && resp.getOrDefault("code", -1).equals(0);
     }
+
+    /** 触发一次带 v2 签名的 Webhook 连通性测试（POST /internal/v1/hooks/test，docs/14 P1-4）。 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> testWebhook(long userId) {
+        return notify.post()
+                .uri("/internal/v1/hooks/test")
+                .header("Content-Type", "application/json")
+                .body(Map.of("user_id", userId))
+                .exchange((req, res) -> {
+                    Map<String, Object> body = res.bodyTo(Map.class);
+                    return body == null ? Map.of("code", 50312, "msg", "empty notify response") : body;
+                });
+    }
+
+    /** 策略雷达动态选股池 Hook 推送（POST /internal/v1/hooks/radar，docs/14 P2-3）。 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> pushRadarHook(Map<String, Object> payload) {
+        return notify.post()
+                .uri("/internal/v1/hooks/radar")
+                .header("Content-Type", "application/json")
+                .body(payload)
+                .exchange((req, res) -> {
+                    Map<String, Object> body = res.bodyTo(Map.class);
+                    return body == null ? Map.of("code", 50312, "msg", "empty notify response") : body;
+                });
+    }
+
+    /** 自定义多端点连通性测试（POST /internal/v1/hooks/endpoint-test，docs/14 P3-1）。 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> testEndpoint(Map<String, Object> payload) {
+        return notify.post()
+                .uri("/internal/v1/hooks/endpoint-test")
+                .header("Content-Type", "application/json")
+                .body(payload)
+                .exchange((req, res) -> {
+                    Map<String, Object> body = res.bodyTo(Map.class);
+                    return body == null ? Map.of("code", 50312, "msg", "empty notify response") : body;
+                });
+    }
 }

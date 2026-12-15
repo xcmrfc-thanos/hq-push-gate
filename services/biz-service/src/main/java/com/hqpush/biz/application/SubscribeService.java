@@ -123,13 +123,63 @@ public class SubscribeService {
         r.setCooldownSec(300); // 订阅类默认 5 分钟防抖（docs/10 §4.3）
         r.setStatus(1);
         r.setVersion(1);
-        r.setChannelPrefer("sms".equalsIgnoreCase(channelPrefer) ? "sms"
-                : "email".equalsIgnoreCase(channelPrefer) ? "email" : null);
+        r.setChannelPrefer(normalizeChannelPrefer(channelPrefer));
         r.setSource("api");
         r.setSubscribeKey(UUID.randomUUID().toString());
         rules.insertSubscribe(r);
         outboxUpsert(r);
         return r;
+    }
+
+    /** 结构化条件订阅（docs/14 P1-4）：开放面与前端共用全量条件 + COMPOSITE 组合条件，经 RuleConditionValidator 规范化。 */
+    @Transactional
+    public AlertRule subscribeCondition(long userId, String market, String stockCode, String ruleType,
+                                        String conditionJson, Integer cooldownSec, String channelPrefer) {
+        String mkt = (market == null || market.isBlank()) ? "A_SHARE" : market.trim().toUpperCase();
+        if (stockCode == null || stockCode.isBlank()) {
+            throw new BadRequestException("invalid stockCode");
+        }
+        if ("A_SHARE".equals(mkt)) {
+            if (!stockCode.matches("\\d{6}")) {
+                throw new BadRequestException("invalid stockCode");
+            }
+            checkSymbol(mkt, stockCode);
+        }
+        String canonical;
+        try {
+            canonical = RuleConditionValidator.canonicalize(ruleType, conditionJson);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("invalid condition: " + e.getMessage());
+        }
+        rules.lockUser(userId);
+        checkChannelPrefer(userId, channelPrefer);
+        checkQuota(userId, "api");
+
+        AlertRule r = new AlertRule();
+        r.setUserId(userId);
+        r.setMarket(mkt);
+        r.setSymbol(stockCode.trim());
+        r.setRuleType(ruleType);
+        r.setCondition(canonical);
+        r.setCooldownSec(cooldownSec != null && cooldownSec > 0 ? cooldownSec : 300);
+        r.setStatus(1);
+        r.setVersion(1);
+        r.setChannelPrefer(normalizeChannelPrefer(channelPrefer));
+        r.setSource("api");
+        r.setSubscribeKey(UUID.randomUUID().toString());
+        rules.insertSubscribe(r);
+        outboxUpsert(r);
+        return r;
+    }
+
+    private static String normalizeChannelPrefer(String channelPrefer) {
+        if (channelPrefer == null) {
+            return null;
+        }
+        return switch (channelPrefer.trim().toLowerCase()) {
+            case "sms", "email", "dd", "feishu", "webhook" -> channelPrefer.trim().toLowerCase();
+            default -> null;
+        };
     }
 
     /** 退订：按 subscribeKey 停用（规则保留审计，status=0 + bcast 撤销）。 */

@@ -1,0 +1,165 @@
+package com.hqpush.biz.application;
+
+import com.hqpush.biz.domain.WebhookEndpoint;
+import com.hqpush.biz.domain.WebhookEndpointMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+
+import java.util.*;
+
+/** 多端点 Hook 管理用例（docs/14 P3-1 / P3-2）：CRUD、密文存储/脱敏、一键连通性测试。 */
+@Service
+public class WebhookEndpointService {
+
+    private static final Logger log = LoggerFactory.getLogger(WebhookEndpointService.class);
+    private static final int MAX_ENDPOINTS_PER_USER = 20;
+    private static final Set<String> ALLOWED_TYPES = Set.of("webhook", "feishu", "dd", "wecom");
+
+    private final WebhookEndpointMapper mapper;
+    private final AlertProxyService alertProxy;
+
+    public WebhookEndpointService(WebhookEndpointMapper mapper, AlertProxyService alertProxy) {
+        this.mapper = mapper;
+        this.alertProxy = alertProxy;
+    }
+
+    public List<Map<String, Object>> listMasked(long userId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (WebhookEndpoint ep : mapper.listByUser(userId)) {
+            out.add(toView(ep));
+        }
+        return out;
+    }
+
+    public WebhookEndpoint getOwned(long userId, long id) {
+        WebhookEndpoint ep = mapper.findById(id);
+        if (ep == null || ep.getUserId() != userId) {
+            throw new RuleService.NotFoundException("webhook endpoint not found");
+        }
+        return ep;
+    }
+
+    public List<WebhookEndpoint> resolveOwnedEnabled(long userId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<WebhookEndpoint> out = new ArrayList<>();
+        for (Long id : ids) {
+            if (id == null) {
+                continue;
+            }
+            WebhookEndpoint ep = mapper.findById(id);
+            if (ep != null && ep.getUserId() == userId && ep.getEnabled() == 1) {
+                out.add(ep);
+            }
+        }
+        return out;
+    }
+
+    public Map<String, Object> create(long userId, String name, String endpointType, String url,
+                                      String secret, String templateBody, boolean tradingHoursOnly) {
+        if (mapper.countByUser(userId) >= MAX_ENDPOINTS_PER_USER) {
+            throw new RuleService.QuotaExceededException("最多创建 " + MAX_ENDPOINTS_PER_USER + " 个 Hook 端点");
+        }
+        WebhookEndpoint ep = new WebhookEndpoint();
+        ep.setUserId(userId);
+        applyFields(ep, name, endpointType, url, secret, templateBody, tradingHoursOnly, 1, true);
+        mapper.insert(ep);
+        return toView(ep);
+    }
+
+    public Map<String, Object> update(long userId, long id, String name, String endpointType, String url,
+                                      String secret, String templateBody, boolean tradingHoursOnly, int enabled) {
+        WebhookEndpoint cur = getOwned(userId, id);
+        boolean updateSecret = secret != null && !secret.isBlank() && !secret.contains("****");
+        applyFields(cur, name, endpointType, url, secret, templateBody, tradingHoursOnly,
+                enabled == 1 ? 1 : 0, updateSecret);
+        mapper.update(cur);
+        return toView(cur);
+    }
+
+    public void delete(long userId, long id) {
+        getOwned(userId, id);
+        mapper.delete(id);
+    }
+
+    public Map<String, Object> testEndpoint(long userId, long id) {
+        WebhookEndpoint ep = getOwned(userId, id);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("user_id", userId);
+        payload.put("name", ep.getName());
+        payload.put("endpoint_type", ep.getEndpointType());
+        payload.put("target_url", ep.getUrl());
+        payload.put("target_secret", decryptSecret(ep.getSecret()));
+        payload.put("template_body", ep.getTemplateBody() == null ? "" : ep.getTemplateBody());
+        return alertProxy.testEndpoint(payload);
+    }
+
+    public String decryptSecret(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return "";
+        }
+        if (!stored.startsWith("v1:")) {
+            return stored;
+        }
+        try {
+            return SecretBox.decrypt(stored);
+        } catch (Exception e) {
+            log.warn("decrypt endpoint secret failed: {}", e.getMessage());
+            return "";
+        }
+    }
+
+    private void applyFields(WebhookEndpoint ep, String name, String endpointType, String url, String secret,
+                             String templateBody, boolean tradingHoursOnly, int enabled, boolean updateSecret) {
+        if (name == null || name.isBlank() || name.trim().length() > 64) {
+            throw new RuleService.BadRequestException("endpoint name required (1..64 chars)");
+        }
+        String type = (endpointType == null || endpointType.isBlank()) ? "webhook" : endpointType.trim().toLowerCase();
+        if (!ALLOWED_TYPES.contains(type)) {
+            throw new RuleService.BadRequestException("endpointType must be webhook|feishu|dd|wecom");
+        }
+        if (url == null || !url.trim().startsWith("https://") || url.trim().length() > 512) {
+            throw new RuleService.BadRequestException("url must start with https:// (<=512 chars)");
+        }
+        if (templateBody != null && templateBody.length() > 4000) {
+            throw new RuleService.BadRequestException("templateBody exceeds 4000 chars");
+        }
+        ep.setName(name.trim());
+        ep.setEndpointType(type);
+        ep.setUrl(url.trim());
+        ep.setTemplateBody(templateBody == null || templateBody.isBlank() ? null : templateBody);
+        ep.setTradingHoursOnly(tradingHoursOnly ? 1 : 0);
+        ep.setEnabled(enabled);
+        if (updateSecret) {
+            ep.setSecret(encryptSecret(secret));
+        }
+    }
+
+    private String encryptSecret(String plain) {
+        if (plain == null || plain.isBlank()) {
+            return null;
+        }
+        try {
+            return SecretBox.encrypt(plain.trim());
+        } catch (IllegalStateException e) {
+            log.warn("HQ_MASTER_KEYS not configured; endpoint secret stored plaintext");
+            return plain.trim();
+        }
+    }
+
+    private static Map<String, Object> toView(WebhookEndpoint ep) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", ep.getId());
+        m.put("name", ep.getName());
+        m.put("endpointType", ep.getEndpointType());
+        m.put("url", ep.getUrl());
+        m.put("secretMasked", ep.getSecret() == null || ep.getSecret().isBlank() ? "" : SecretBox.mask(ep.getSecret()));
+        m.put("templateBody", ep.getTemplateBody() == null ? "" : ep.getTemplateBody());
+        m.put("tradingHoursOnly", ep.getTradingHoursOnly() == 1);
+        m.put("enabled", ep.getEnabled() == 1);
+        m.put("createdAt", ep.getCreatedAt());
+        return m;
+    }
+}
