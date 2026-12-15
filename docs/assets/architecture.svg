@@ -185,7 +185,7 @@
     <text x="1196" y="478" text-anchor="middle" font-size="10" fill="#FCD34D">Java 21 · SpringBoot 3</text>
     <line x1="1112" y1="490" x2="1280" y2="490" stroke="#223154"/>
     <text x="1196" y="510" text-anchor="middle" font-size="10.5" fill="#93A6C6">用户 / 规则 / 分组 / 告警</text>
-    <text x="1196" y="528" text-anchor="middle" font-size="10.5" fill="#93A6C6">MySQL + Outbox 事务</text>
+    <text x="1196" y="528" text-anchor="middle" font-size="10.5" fill="#93A6C6">PG 18 + Outbox 事务</text>
     <text x="1196" y="546" text-anchor="middle" font-size="10.5" fill="#93A6C6">bench 管理端点</text>
   </g>
   <!-- ai-query -->
@@ -344,11 +344,11 @@
     <text x="616" y="1050" font-size="10.5" fill="#93A6C6">热快照 · 订阅关系</text>
     <text x="616" y="1068" font-size="10.5" fill="#93A6C6">限流 · 冷却状态</text>
   </g>
-  <!-- MySQL -->
+  <!-- PostgreSQL 18 -->
   <g>
     <rect x="898" y="1002" width="300" height="84" rx="12" fill="#0E1930" stroke="#34D399" stroke-opacity="0.5"/>
     <rect x="898" y="1002" width="300" height="3" rx="1.5" fill="url(#gStore) #34D399"/>
-    <text x="926" y="1028" font-size="14" font-weight="600" fill="#EAF2FF">MySQL 8.0 主从</text>
+    <text x="926" y="1028" font-size="14" font-weight="600" fill="#EAF2FF">PostgreSQL 18 主从</text>
     <text x="1170" y="1028" text-anchor="end" font-size="9.5" fill="#6EE7B7">OLTP</text>
     <text x="926" y="1050" font-size="10.5" fill="#93A6C6">业务数据 · 规则 / 投递状态</text>
     <text x="926" y="1068" font-size="10.5" fill="#93A6C6">Outbox 事件 · CDC 对账（设计）</text>
