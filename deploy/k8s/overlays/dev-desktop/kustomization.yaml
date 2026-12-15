@@ -1,7 +1,7 @@
 # dev-desktop：Docker Desktop 单节点 K8s 实机回归 overlay。
 #
 # 定位：U1 加固/M3 实机回归/M4 降规模演练环境——无状态服务全量容器化，
-# 基础设施（MySQL/Kafka/CK/Redis）复用宿主机 docker compose（pod 经
+# 基础设施（PostgreSQL 18/Kafka/CK/Redis 8）复用宿主机 docker compose（pod 经
 # host.docker.internal 直连，compose 的 Kafka 广播地址即 host.docker.internal:23003）。
 # 有状态 Operator（40-stateful）与对账 CronJob（30-jobs）不在此 overlay：
 # 前者待独立资源池，后者依赖 ConfigMap 跨目录生成（kustomize --load-restrictor）。

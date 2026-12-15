@@ -21,7 +21,7 @@ import (
 	"github.com/hqpush/gate/services/notify/internal/channel"
 )
 
-// DispatchStore 决策器持久化接口（MySQL 适配实现）。
+// DispatchStore 决策器持久化接口（PostgreSQL 适配实现）。
 type DispatchStore interface {
 	VipByID(ctx context.Context, userID int64) (*VipRow, error)
 	EmailOfUser(ctx context.Context, userID int64) (string, error)

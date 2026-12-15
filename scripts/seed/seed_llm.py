@@ -21,7 +21,7 @@ providers.json 格式：
 ]
 
 环境：HQ_MASTER_KEYS（加密主密钥，docs/11 §7.2）；
-      MYSQL_HOST/PORT/USER/PASSWORD/DB（MYSQL_PASSWORD 必填，无默认字面量）。
+      HQ_PG_HOST/PORT/USER/PASSWORD/DB（或 PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE；密码必填，无默认字面量）。
 
 注：
 - 所有 SQL 均为"字面量语句 + 参数元组"形态，无任何动态拼接；
@@ -36,7 +36,7 @@ import os
 import sys
 from pathlib import Path
 
-import pymysql
+import psycopg
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "ai-query"))
@@ -56,15 +56,16 @@ ENV_USER_AGENT = _PFX + "USER_AGENT"
 ENV_THINKING = _PFX + "THINKING"
 
 
-def _conn() -> pymysql.connections.Connection:
-    host = os.environ.get("MYSQL_HOST", "127.0.0.1")
-    port = int(os.environ.get("MYSQL_PORT", "23001"))
-    user = os.environ.get("MYSQL_USER", "hqpush")
-    password = os.environ.get("MYSQL_PASSWORD", "")
+def _conn() -> psycopg.Connection:
+    host = os.environ.get("HQ_PG_HOST") or os.environ.get("PGHOST", "127.0.0.1")
+    port = int(os.environ.get("HQ_PG_PORT") or os.environ.get("PGPORT", "23001"))
+    user = os.environ.get("HQ_PG_USER") or os.environ.get("PGUSER", "hqpush")
+    password = os.environ.get("HQ_PG_PASSWORD") or os.environ.get("PGPASSWORD", "")
     if not password:
-        sys.exit("MYSQL_PASSWORD required (no default, docs/11 7.2)")
-    return pymysql.connect(host=host, port=port, user=user, password=password,
-                           database=os.environ.get("MYSQL_DB", "hqpush"), autocommit=True)
+        sys.exit("HQ_PG_PASSWORD (or PGPASSWORD) required (no default, docs/11 7.2)")
+    dbname = os.environ.get("HQ_PG_DB") or os.environ.get("PGDATABASE", "hqpush")
+    return psycopg.connect(host=host, port=port, user=user, password=password,
+                           dbname=dbname, autocommit=True)
 
 
 def _load_cfg(path: Path) -> dict[str, str]:
@@ -95,37 +96,23 @@ def seed_env_file(cur, path: Path) -> None:
     extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
     enc = encrypt(token)
 
-    cur.execute("SELECT id FROM llm_provider WHERE name = %s", (name,))
-    row = cur.fetchone()
-    if row:
-        pid = int(row[0])
-        cur.execute(
-            "UPDATE llm_provider SET base_url = %s, api_key_enc = %s, extra = %s, enabled = %s "
-            "WHERE id = %s",
-            (base_url, enc, extra_json, 1, pid))
-    else:
-        cur.execute("SELECT IFNULL(MAX(id), 0) + 1 FROM llm_provider")
-        pid = int(cur.fetchone()[0])
-        cur.execute(
-            "INSERT INTO llm_provider (id, name, base_url, api_key_enc, extra, enabled) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (pid, name, base_url, enc, extra_json, 1))
+    cur.execute(
+        "INSERT INTO llm_provider (name, base_url, api_key_enc, extra, enabled) "
+        "VALUES (%s, %s, %s, %s, %s) "
+        "ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, "
+        "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
+        "RETURNING id",
+        (name, base_url, enc, extra_json, 1))
+    pid = int(cur.fetchone()[0])
 
-    cur.execute("SELECT id FROM llm_model WHERE provider_id = %s AND model_id = %s", (pid, model_id))
-    mrow = cur.fetchone()
-    if mrow:
-        mid = int(mrow[0])
-        cur.execute(
-            "UPDATE llm_model SET model_name = %s, model_type = %s, weight = %s, max_tokens = %s, "
-            "enabled = %s WHERE id = %s",
-            (model_id, "chat", 1, 2048, 1, mid))
-    else:
-        cur.execute("SELECT IFNULL(MAX(id), 0) + 1 FROM llm_model")
-        mid = int(cur.fetchone()[0])
-        cur.execute(
-            "INSERT INTO llm_model (id, provider_id, model_id, model_name, model_type, weight, "
-            "max_tokens, enabled) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            (mid, pid, model_id, model_id, "chat", 1, 2048, 1))
+    cur.execute(
+        "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, weight, max_tokens, enabled) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (provider_id, model_id) DO UPDATE SET model_name = EXCLUDED.model_name, "
+        "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
+        "enabled = EXCLUDED.enabled RETURNING id",
+        (pid, model_id, model_id, "chat", 1, 2048, 1))
+    mid = int(cur.fetchone()[0])
     print("seeded provider id=%d name=%s; model id=%d model_id=%s" % (pid, name, mid, model_id))
 
 
@@ -141,21 +128,14 @@ def seed_providers_file(cur, path: Path) -> None:
         extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
         enabled = 1 if item.get("enabled", True) else 0
 
-        cur.execute("SELECT id FROM llm_provider WHERE name = %s", (name,))
-        row = cur.fetchone()
-        if row:
-            pid = int(row[0])
-            cur.execute(
-                "UPDATE llm_provider SET base_url = %s, api_key_enc = %s, extra = %s, enabled = %s "
-                "WHERE id = %s",
-                (base_url, enc, extra_json, enabled, pid))
-        else:
-            cur.execute("SELECT IFNULL(MAX(id), 0) + 1 FROM llm_provider")
-            pid = int(cur.fetchone()[0])
-            cur.execute(
-                "INSERT INTO llm_provider (id, name, base_url, api_key_enc, extra, enabled) "
-                "VALUES (%s, %s, %s, %s, %s, %s)",
-                (pid, name, base_url, enc, extra_json, enabled))
+        cur.execute(
+            "INSERT INTO llm_provider (name, base_url, api_key_enc, extra, enabled) "
+            "VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, "
+            "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
+            "RETURNING id",
+            (name, base_url, enc, extra_json, enabled))
+        pid = int(cur.fetchone()[0])
 
         for m in item.get("models", []):
             model_id = str(m["model_id"])
@@ -166,22 +146,14 @@ def seed_providers_file(cur, path: Path) -> None:
             max_tokens = int(m.get("max_tokens", 2048))
             model_name = str(m.get("model_name", model_id))
             menabled = 1 if m.get("enabled", True) else 0
-            cur.execute("SELECT id FROM llm_model WHERE provider_id = %s AND model_id = %s",
-                        (pid, model_id))
-            mrow = cur.fetchone()
-            if mrow:
-                mid = int(mrow[0])
-                cur.execute(
-                    "UPDATE llm_model SET model_name = %s, model_type = %s, weight = %s, "
-                    "max_tokens = %s, enabled = %s WHERE id = %s",
-                    (model_name, model_type, weight, max_tokens, menabled, mid))
-            else:
-                cur.execute("SELECT IFNULL(MAX(id), 0) + 1 FROM llm_model")
-                mid = int(cur.fetchone()[0])
-                cur.execute(
-                    "INSERT INTO llm_model (id, provider_id, model_id, model_name, model_type, "
-                    "weight, max_tokens, enabled) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                    (mid, pid, model_id, model_name, model_type, weight, max_tokens, menabled))
+            cur.execute(
+                "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, "
+                "weight, max_tokens, enabled) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (provider_id, model_id) DO UPDATE SET model_name = EXCLUDED.model_name, "
+                "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
+                "enabled = EXCLUDED.enabled RETURNING id",
+                (pid, model_id, model_name, model_type, weight, max_tokens, menabled))
+            mid = int(cur.fetchone()[0])
             print("seeded provider id=%d name=%s; model id=%d model_id=%s"
                   % (pid, name, mid, model_id))
 

@@ -1,5 +1,5 @@
 // 渠道配置热加载（docs/12 B16-B）：notify_channel 密文表 → MailConfig/SmsConfig。
-// 回退链：表空 / MySQL 不可达 / 主密钥未配 → env fallback（NOTIFY_MAIL_* / NOTIFY_SMS_*，config.Load）。
+// 回退链：表空 / PostgreSQL 不可达 / 主密钥未配 → env fallback（NOTIFY_MAIL_* / NOTIFY_SMS_*，config.Load）。
 // 加载失败保留上次成功值（宕机窗口内沿用旧配置，行为与"未配置即降级"兼容）。
 package channel
 

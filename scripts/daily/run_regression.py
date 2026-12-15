@@ -28,27 +28,28 @@ from app.infrastructure.secrets import load_keys  # noqa: E402
 MIN_ACCEPT = float(os.environ.get("LLM_MIN_ACCEPT", "0.85"))
 
 
-def _channels(use_env: bool) -> ChannelRepo:
+async def _open_channels(use_env: bool) -> tuple[ChannelRepo, object | None]:
     if use_env:
-        return ChannelRepo(pool=None, env=os.environ)
-    import aiomysql
-    from app.main import _mysql_pool_kwargs
-    pool = None
-    kwargs = _mysql_pool_kwargs()
-    if kwargs:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        pool = loop.run_until_complete(aiomysql.create_pool(minsize=1, maxsize=2, autocommit=True, **kwargs))
-        loop.close()
-    return ChannelRepo(pool)
+        return ChannelRepo(pool=None, env=os.environ), None
+    from psycopg_pool import AsyncConnectionPool
+    from app.main import _pg_conninfo
+    conninfo = _pg_conninfo()
+    if not conninfo:
+        return ChannelRepo(pool=None), None
+    pool = AsyncConnectionPool(
+        conninfo=conninfo, min_size=1, max_size=2, kwargs={"autocommit": True}, open=False
+    )
+    await pool.open(wait=True, timeout=5.0)
+    return ChannelRepo(pool), pool
 
 
 async def run(use_env: bool, verbose: bool) -> tuple[list, float]:
     data_path = _REPO_ROOT / "scripts" / "daily" / "regression_set.json"
     cases = json.loads(data_path.read_text(encoding="utf-8"))
 
+    repo, pool = await _open_channels(use_env)
     http = __import__("httpx").AsyncClient(timeout=30.0)
-    gw = LLMGateway(_channels(use_env), http, ChannelState(None), Quota(None, 0, 0),
+    gw = LLMGateway(repo, http, ChannelState(None), Quota(None, 0, 0),
                     GatewayConfig(max_attempts=3))
     results: list[dict] = []
     try:
@@ -70,6 +71,8 @@ async def run(use_env: bool, verbose: bool) -> tuple[list, float]:
                 print(("✅" if ok else "❌"), q, "->", got)
     finally:
         await http.aclose()
+        if pool is not None:
+            await pool.close()
     passed = sum(1 for r in results if r.get("ok"))
     rate = passed / len(results) if results else 0.0
     return results, rate

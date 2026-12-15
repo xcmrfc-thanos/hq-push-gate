@@ -16,9 +16,9 @@ public interface UserVipMapper {
 
     @Insert("INSERT INTO user_vip (user_id, plan_type, expire_time, h5_max_sub, api_max_sub, allow_sms, channel_default) " +
             "VALUES (#{userId}, #{planType}, #{expireTime}, #{h5MaxSub}, #{apiMaxSub}, #{allowSms}, #{channelDefault}) " +
-            "ON DUPLICATE KEY UPDATE plan_type = VALUES(plan_type), expire_time = VALUES(expire_time), " +
-            "h5_max_sub = VALUES(h5_max_sub), api_max_sub = VALUES(api_max_sub), " +
-            "allow_sms = VALUES(allow_sms), channel_default = VALUES(channel_default)")
+            "ON CONFLICT (user_id) DO UPDATE SET plan_type = EXCLUDED.plan_type, expire_time = EXCLUDED.expire_time, " +
+            "h5_max_sub = EXCLUDED.h5_max_sub, api_max_sub = EXCLUDED.api_max_sub, " +
+            "allow_sms = EXCLUDED.allow_sms, channel_default = EXCLUDED.channel_default")
     int upsert(UserVip v);
 
     @Update("UPDATE user_vip SET dingtalk_webhook = #{dingtalk}, feishu_webhook = #{feishu}, " +

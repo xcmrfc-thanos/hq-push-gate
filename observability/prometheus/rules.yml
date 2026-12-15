@@ -32,7 +32,7 @@ groups:
           severity: warning
         annotations:
           summary: "notify 重试量异常"
-          description: "10 分钟重试 {{ $value }} 次，下游投递可能受阻（MySQL/Redis/路由索引）。"
+          description: "10 分钟重试 {{ $value }} 次，下游投递可能受阻（PostgreSQL/Redis/路由索引）。"
 
       - alert: AlertOfflineBacklog
         expr: increase(notify_alert_offline_total[30m]) > 1000

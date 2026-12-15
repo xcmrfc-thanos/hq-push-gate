@@ -7,12 +7,12 @@ import org.apache.ibatis.annotations.*;
 public interface DeveloperMapper {
 
     @Select("SELECT user_id AS userId, access_key AS accessKey, app_secret AS appSecret, " +
-            "push_mode AS pushMode, IFNULL(hook_url,'') AS hookUrl, push_subscribe_changed AS pushSubscribeChanged " +
+            "push_mode AS pushMode, COALESCE(hook_url,'') AS hookUrl, push_subscribe_changed AS pushSubscribeChanged " +
             "FROM api_developer_config WHERE user_id = #{userId}")
     DeveloperConfig findByUser(@Param("userId") long userId);
 
     @Select("SELECT user_id AS userId, access_key AS accessKey, app_secret AS appSecret, " +
-            "push_mode AS pushMode, IFNULL(hook_url,'') AS hookUrl, push_subscribe_changed AS pushSubscribeChanged " +
+            "push_mode AS pushMode, COALESCE(hook_url,'') AS hookUrl, push_subscribe_changed AS pushSubscribeChanged " +
             "FROM api_developer_config WHERE access_key = #{accessKey}")
     DeveloperConfig findByAccessKey(@Param("accessKey") String accessKey);
 

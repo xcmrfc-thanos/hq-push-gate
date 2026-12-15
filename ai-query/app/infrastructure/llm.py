@@ -1,7 +1,7 @@
 """LLM 传输层：OpenAI 兼容 chat/completions 单发（docs/12 B16-A2）。
 
 上层 LLMGateway（llm_gateway.py）负责多渠道加权轮询/冷却熔断/日配额/预热；
-本模块只负责"对单个渠道发一次请求"，以及 MySQL 无渠道/不可达时的 env 单渠道回退。
+本模块只负责"对单个渠道发一次请求"，以及 PostgreSQL 无渠道/不可达时的 env 单渠道回退。
 保留仓库根 .env 的 LLM_* 键加载（os.environ 优先，K8s Secret 注入不经 .env）。
 """
 from __future__ import annotations

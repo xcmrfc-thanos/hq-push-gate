@@ -9,7 +9,7 @@ import (
 // Config outbox-publisher 配置（前缀 OUTBOX_PUB_）。
 type Config struct {
 	KafkaBrokers    []string
-	MySQLDSN        string
+	PGDSN           string
 	PollInterval    time.Duration
 	BatchSize       int
 	Retention       time.Duration // PUBLISHED 事件保留期（数据生命周期，docs/04 §6）
@@ -21,7 +21,7 @@ func Load() Config {
 	e := configx.New("OUTBOX_PUB")
 	return Config{
 		KafkaBrokers:    e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
-		MySQLDSN:        e.Str("MYSQL_DSN", "hqpush:hqpush@tcp(127.0.0.1:23001)/hqpush?parseTime=true&loc=Local"),
+		PGDSN:           e.Str("PG_DSN", "postgres://hqpush:hqpush@127.0.0.1:23001/hqpush?sslmode=disable"),
 		PollInterval:    e.Duration("POLL_INTERVAL", 500*time.Millisecond),
 		BatchSize:       e.Int("BATCH_SIZE", 100),
 		Retention:       e.Duration("RETENTION", 7*24*time.Hour),

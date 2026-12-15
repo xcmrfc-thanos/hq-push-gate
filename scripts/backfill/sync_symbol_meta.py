@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""全市场 A 股元数据与选股静态/基本面宽表同步 → MySQL symbol_meta（V2 + V12，docs/14 P2-1）。
+"""全市场 A 股元数据与选股静态/基本面宽表同步 → PostgreSQL symbol_meta（docs/14 P2-1 / ADR-043）。
 
 数据源：东财 clist 免费接口（AKShare stock_zh_a_spot_em 同源）。
-新增字段（V12）：is_st、market_board（MAIN/CHINEXT/STAR/BSE）、industry、market_cap、
+新增字段：is_st、market_board（MAIN/CHINEXT/STAR/BSE）、industry、market_cap、
 float_cap、pe_ttm、pb、turnover_rate、volume_ratio。
-SQL 全参数绑定（execute %s 占位符），幂等 upsert（8.0.19+ 行别名语法）。
+SQL 全参数绑定（execute %s 占位符），幂等 ON CONFLICT DO UPDATE upsert。
 
 用法：
-  py -3 scripts/backfill/sync_symbol_meta.py
-环境：HQ_MYSQL_HOST/PORT/USER/PASSWORD/DB（默认 localhost:23001 hqpush/hqpush/hqpush）
+  python3 scripts/backfill/sync_symbol_meta.py
+环境：HQ_PG_HOST/PORT/USER/PASSWORD/DB（默认 127.0.0.1:23001 hqpush/hqpush/hqpush）
 """
 import argparse
 import os
 import time
 import urllib.parse
 
-import pymysql
+import psycopg
 
 from netguard import external_get_json_multi
 
@@ -31,13 +31,21 @@ INSERT INTO symbol_meta (
   is_st, market_board, industry, market_cap, float_cap,
   pe_ttm, pb, turnover_rate, volume_ratio
 )
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) AS new
-ON DUPLICATE KEY UPDATE
-  name=new.name, board=new.board, list_date=new.list_date, status=new.status,
-  is_st=new.is_st, market_board=new.market_board, industry=new.industry,
-  market_cap=new.market_cap, float_cap=new.float_cap,
-  pe_ttm=new.pe_ttm, pb=new.pb,
-  turnover_rate=new.turnover_rate, volume_ratio=new.volume_ratio
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (market, symbol) DO UPDATE SET
+  name = EXCLUDED.name,
+  board = EXCLUDED.board,
+  list_date = EXCLUDED.list_date,
+  status = EXCLUDED.status,
+  is_st = EXCLUDED.is_st,
+  market_board = EXCLUDED.market_board,
+  industry = EXCLUDED.industry,
+  market_cap = EXCLUDED.market_cap,
+  float_cap = EXCLUDED.float_cap,
+  pe_ttm = EXCLUDED.pe_ttm,
+  pb = EXCLUDED.pb,
+  turnover_rate = EXCLUDED.turnover_rate,
+  volume_ratio = EXCLUDED.volume_ratio
 """
 
 
@@ -80,13 +88,12 @@ def main() -> None:
     ap.add_argument("--gap", type=float, default=0.5)
     args = ap.parse_args()
 
-    conn = pymysql.connect(
-        host=os.environ.get("HQ_MYSQL_HOST", "localhost"),
-        port=int(os.environ.get("HQ_MYSQL_PORT", "23001")),
-        user=os.environ.get("HQ_MYSQL_USER", "hqpush"),
-        password=os.environ.get("HQ_MYSQL_PASSWORD", "hqpush"),
-        database=os.environ.get("HQ_MYSQL_DB", "hqpush"),
-        charset="utf8mb4",
+    conn = psycopg.connect(
+        host=os.environ.get("HQ_PG_HOST", "127.0.0.1"),
+        port=int(os.environ.get("HQ_PG_PORT", "23001")),
+        user=os.environ.get("HQ_PG_USER", "hqpush"),
+        password=os.environ.get("HQ_PG_PASSWORD", "hqpush"),
+        dbname=os.environ.get("HQ_PG_DB", "hqpush"),
     )
     total, page = 0, 1
     try:

@@ -23,7 +23,7 @@ spec:
             - { containerPort: 23041, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
-            - secretRef: { name: llm-credentials } # LLM_API_KEY（env 回退渠道）/ HQ_MASTER_KEYS（v1 密文主密钥）/ HQ_MYSQL_PASSWORD（DB 渠道源），流水线注入（不入库）
+            - secretRef: { name: llm-credentials } # LLM_API_KEY（env 回退渠道）/ HQ_MASTER_KEYS（v1 密文主密钥）/ HQ_PG_PASSWORD（DB 渠道源），流水线注入（不入库）
           readinessProbe:
             httpGet: { path: /healthz, port: 23041 }
             initialDelaySeconds: 3

@@ -21,7 +21,7 @@ type RuleBcastPublisher interface {
 }
 
 // RegisterHooks 挂载 /internal/hooks/* 到 Gin 路由器。
-func RegisterHooks(r *gin.Engine, store *repository.MySQLStore, bcast RuleBcastPublisher,
+func RegisterHooks(r *gin.Engine, store *repository.PGStore, bcast RuleBcastPublisher,
 	internalToken, hookSecret string, log interface {
 		Error(msg string, args ...any)
 	}) {

@@ -169,7 +169,26 @@ spec:
                 requests: { cpu: "2", memory: 8Gi }
                 limits: { cpu: "4", memory: 16Gi }
 ---
-# Redis：3 主 3 从（Redis Operator）
+# PostgreSQL 18：CloudNativePG Operator，1 主 2 从（服务名 pg-hq-rw / pg-hq-ro，ADR-043）
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-hq
+  namespace: ns-infra
+spec:
+  instances: 3
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  bootstrap:
+    initdb:
+      database: hqpush
+      owner: hqpush
+  storage:
+    size: 100Gi
+  resources:
+    requests: { cpu: "1", memory: 2Gi }
+    limits: { cpu: "4", memory: 8Gi }
+---
+# Redis 8：3 主 3 从（Redis Operator，ADR-043）
 apiVersion: redis.redis.opstreelabs.in/v1beta2
 kind: RedisCluster
 metadata:
@@ -178,7 +197,7 @@ metadata:
 spec:
   clusterSize: 3
   kubernetesConfig:
-    image: quay.io/opstree/redis:v7.4.0
+    image: redis:8-alpine
   storage:
     volumeClaimTemplate:
       spec:

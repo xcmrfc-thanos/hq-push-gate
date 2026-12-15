@@ -37,7 +37,7 @@ class SymbolMetaRepo:
             f"FROM symbol_meta WHERE market=%s AND symbol IN ({placeholders})"
         )
         try:
-            async with self._pool.acquire() as conn, conn.cursor() as cur:
+            async with self._pool.connection() as conn, conn.cursor() as cur:
                 try:
                     await cur.execute(sql_v12, (market, *unique))
                     rows = await cur.fetchall()
@@ -82,7 +82,7 @@ class SymbolMetaRepo:
         if filters.industries:
             like_parts = []
             for ind in filters.industries:
-                like_parts.append("(industry LIKE %s OR board LIKE %s)")
+                like_parts.append("(industry ILIKE %s OR board ILIKE %s)")
                 pat = f"%{ind}%"
                 args.extend([pat, pat])
             clauses.append("(" + " OR ".join(like_parts) + ")")
@@ -110,7 +110,7 @@ class SymbolMetaRepo:
 
         sql = f"SELECT symbol FROM symbol_meta WHERE {' AND '.join(clauses)} LIMIT 6000"
         try:
-            async with self._pool.acquire() as conn, conn.cursor() as cur:
+            async with self._pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(sql, tuple(args))
                 rows = await cur.fetchall()
             return [str(r[0]) for r in rows]

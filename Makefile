@@ -91,7 +91,7 @@ test:
 ## 本地提交前最低门槛：契约 lint + 格式 + go.mod 整洁 + Go vet/test（Java/Python/Web 全量门禁在 CI）
 check: proto-lint fmt-check tidy-check vet test
 
-## U0 开发环境（MySQL/Redis/Kafka/CK；flink、obs 用 profile 开启）
+## U0 开发环境（PostgreSQL 18/Redis 8/Kafka/CK；flink、obs 用 profile 开启）
 up:
 	docker compose -f deploy/docker-compose.yml up -d
 down:

@@ -14,11 +14,12 @@ data:
   WS_GATEWAY_NOTIFY_URL: http://notify.ns-push.svc:23023
   NOTIFY_KAFKA_BROKERS: host.docker.internal:23003
   NOTIFY_REDIS_ADDR: host.docker.internal:23002
-  NOTIFY_MYSQL_DSN: "hqpush:hqpush@tcp(host.docker.internal:23001)/hqpush?parseTime=true&loc=Local"
+  NOTIFY_PG_DSN: "postgres://hqpush:hqpush@host.docker.internal:23001/hqpush?sslmode=disable"
   NOTIFY_NOTIFY_ADDR: http://notify.ns-push.svc:23023
   HQ_CLICKHOUSE_URL: http://host.docker.internal:23004
-  HQ_MYSQL_HOST: host.docker.internal
-  HQ_MYSQL_PORT: "23001"
+  HQ_PG_HOST: host.docker.internal
+  HQ_PG_PORT: "23001"
+  HQ_PG_DB: hqpush
   HQ_REDIS_HOST: host.docker.internal
   HQ_REDIS_PORT: "23002"
   HQ_GATEWAY_URL: http://hq-gateway.ns-realtime.svc:23021
@@ -27,5 +28,5 @@ data:
   INGEST_KAFKA_BROKERS: host.docker.internal:23003
   INGEST_CLICKHOUSE_DSN: "clickhouse://host.docker.internal:23005/default?username=hqpush&password=hqpush"
   OUTBOX_PUB_KAFKA_BROKERS: host.docker.internal:23003
-  OUTBOX_PUB_MYSQL_DSN: "hqpush:hqpush@tcp(host.docker.internal:23001)/hqpush?parseTime=true&loc=Local"
+  OUTBOX_PUB_PG_DSN: "postgres://hqpush:hqpush@host.docker.internal:23001/hqpush?sslmode=disable"
   HQ_REDIS_URL: redis://host.docker.internal:23002/0

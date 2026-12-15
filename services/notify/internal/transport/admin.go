@@ -147,21 +147,13 @@ func putChannelConfigGin(c *gin.Context, d ChannelAdminDeps, ch string,
 	ctx := context.Background()
 	var id int64
 	if err := d.DB.QueryRowContext(ctx,
-		`SELECT id FROM notify_channel WHERE channel = ? AND name = ?`, ch, name).Scan(&id); err != nil {
-		if err := d.DB.QueryRowContext(ctx,
-			`SELECT IFNULL(MAX(id), 0) + 1 FROM notify_channel`).Scan(&id); err != nil {
-			httpx.GinErr(c, http.StatusServiceUnavailable, 50313, "query failed")
-			return
-		}
-		if _, err := d.DB.ExecContext(ctx,
-			`INSERT INTO notify_channel (id, channel, name, config_enc, enabled) VALUES (?,?,?,?,?)`,
-			id, ch, name, enc, enabled); err != nil {
-			httpx.GinErr(c, http.StatusServiceUnavailable, 50313, "insert failed")
-			return
-		}
-	} else if _, err := d.DB.ExecContext(ctx,
-		`UPDATE notify_channel SET config_enc = ?, enabled = ? WHERE id = ?`, enc, enabled, id); err != nil {
-		httpx.GinErr(c, http.StatusServiceUnavailable, 50313, "update failed")
+		`INSERT INTO notify_channel (channel, name, config_enc, enabled)
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT (channel, name) DO UPDATE
+		 SET config_enc = EXCLUDED.config_enc, enabled = EXCLUDED.enabled
+		 RETURNING id`,
+		ch, name, enc, enabled).Scan(&id); err != nil {
+		httpx.GinErr(c, http.StatusServiceUnavailable, 50313, "upsert failed")
 		return
 	}
 	d.Prov.Reload()

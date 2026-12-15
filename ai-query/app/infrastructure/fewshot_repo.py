@@ -10,7 +10,8 @@ import asyncio
 import time
 from typing import Any
 
-import aiomysql
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 LIST_TTL_SECONDS = 30.0
 _VALID_STATUS = ("ACTIVE", "PENDING", "REJECTED")
@@ -45,7 +46,7 @@ def select_top(question: str, samples: list[dict[str, Any]], k: int = 3) -> list
 class FewshotRepo:
     """fewshot_sample 访问 + 进程内 30s 列表缓存；pool=None（DB 未配）即整仓降级。"""
 
-    def __init__(self, pool: aiomysql.Pool | None = None, ttl: float = LIST_TTL_SECONDS) -> None:
+    def __init__(self, pool: AsyncConnectionPool | None = None, ttl: float = LIST_TTL_SECONDS) -> None:
         self._pool = pool
         self._ttl = ttl
         self._cache: tuple[float, list[dict[str, Any]]] | None = None
@@ -61,10 +62,11 @@ class FewshotRepo:
             rows: list[dict[str, Any]] = []
             if self._pool is not None:
                 try:
-                    async with self._pool.acquire() as conn:
-                        async with conn.cursor(aiomysql.DictCursor) as cur:
+                    async with self._pool.connection() as conn:
+                        async with conn.cursor(row_factory=dict_row) as cur:
                             await cur.execute(
-                                "SELECT id, question, condition_json, hit_count FROM fewshot_sample "
+                                "SELECT id, question, condition_json::text AS condition_json, hit_count "
+                                "FROM fewshot_sample "
                                 "WHERE status = 'ACTIVE' AND condition_json IS NOT NULL "
                                 "ORDER BY hit_count DESC, id LIMIT 500")
                             rows = [dict(r) for r in await cur.fetchall()]
@@ -89,7 +91,7 @@ class FewshotRepo:
         if self._pool is None:
             return
         try:
-            async with self._pool.acquire() as conn:
+            async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT id FROM fewshot_sample WHERE question = %s ORDER BY id LIMIT 1",
@@ -102,7 +104,7 @@ class FewshotRepo:
                     else:
                         await cur.execute(
                             "INSERT INTO fewshot_sample (question, condition_json, source, status, hit_count) "
-                            "VALUES (%s, %s, %s, %s, 1)",
+                            "VALUES (%s, %s::jsonb, %s, %s, 1)",
                             (question, condition_json, source, status_new))
         except Exception:  # noqa: BLE001 best-effort，飞轮写入失败不影响主流程
             return
@@ -111,7 +113,7 @@ class FewshotRepo:
         if self._pool is None or status not in _VALID_STATUS:
             return False
         try:
-            async with self._pool.acquire() as conn:
+            async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute("UPDATE fewshot_sample SET status = %s WHERE id = %s",
                                       (status, sample_id))
@@ -124,10 +126,10 @@ class FewshotRepo:
         if self._pool is None:
             return False
         try:
-            async with self._pool.acquire() as conn:
+            async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "UPDATE fewshot_sample SET condition_json = %s, status = 'PENDING' WHERE id = %s",
+                        "UPDATE fewshot_sample SET condition_json = %s::jsonb, status = 'PENDING' WHERE id = %s",
                         (condition_json, sample_id))
                     self.invalidate()
                     return True
@@ -138,16 +140,18 @@ class FewshotRepo:
         if self._pool is None:
             return []
         try:
-            async with self._pool.acquire() as conn:
-                async with conn.cursor(aiomysql.DictCursor) as cur:
+            async with self._pool.connection() as conn:
+                async with conn.cursor(row_factory=dict_row) as cur:
                     if status:
                         await cur.execute(
-                            "SELECT id, question, condition_json, source, status, hit_count, created_at "
+                            "SELECT id, question, condition_json::text AS condition_json, source, status, "
+                            "hit_count, created_at "
                             "FROM fewshot_sample WHERE status = %s ORDER BY id DESC LIMIT %s",
                             (status, int(limit)))
                     else:
                         await cur.execute(
-                            "SELECT id, question, condition_json, source, status, hit_count, created_at "
+                            "SELECT id, question, condition_json::text AS condition_json, source, status, "
+                            "hit_count, created_at "
                             "FROM fewshot_sample ORDER BY id DESC LIMIT %s", (int(limit),))
                     return [dict(r) for r in await cur.fetchall()]
         except Exception:  # noqa: BLE001
@@ -157,7 +161,7 @@ class FewshotRepo:
         if self._pool is None:
             return {}
         try:
-            async with self._pool.acquire() as conn:
+            async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "SELECT status, source, COUNT(*) FROM fewshot_sample "

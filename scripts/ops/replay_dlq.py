@@ -2,7 +2,7 @@
 """死信与失败投递重放工具（收口 docs/12 死信重放尾项 & docs/14 P3-3）。
 
 支持两类受控重放（默认 --dry-run 仅预览，需显式 --apply 才落库）：
-1. outbox：将 MySQL outbox_event 中 FAILED/DEAD 记录重置为 PENDING + retry_count=0，交 outbox-publisher 重推 rule_bcast；
+1. outbox：将 PostgreSQL outbox_event 中 FAILED/DEAD 记录重置为 PENDING + retry_count=0，交 outbox-publisher 重推 rule_bcast；
 2. radar：扫描 radar_trigger_log 中 delivered=0 的记录并打印详情（重放可走 REST POST /api/v1/radars/{id}/logs/{logId}/replay）。
 
 用法：
@@ -15,17 +15,16 @@ import argparse
 import os
 import sys
 
-import pymysql
+import psycopg
 
 
-def connect_mysql():
-    return pymysql.connect(
-        host=os.environ.get("HQ_MYSQL_HOST", "127.0.0.1"),
-        port=int(os.environ.get("HQ_MYSQL_PORT", "23001")),
-        user=os.environ.get("HQ_MYSQL_USER", "hqpush"),
-        password=os.environ.get("HQ_MYSQL_PASSWORD", "hqpush"),
-        database=os.environ.get("HQ_MYSQL_DB", "hqpush"),
-        charset="utf8mb4",
+def connect_pg():
+    return psycopg.connect(
+        host=os.environ.get("HQ_PG_HOST", "127.0.0.1"),
+        port=int(os.environ.get("HQ_PG_PORT", "23001")),
+        user=os.environ.get("HQ_PG_USER", "hqpush"),
+        password=os.environ.get("HQ_PG_PASSWORD", "hqpush"),
+        dbname=os.environ.get("HQ_PG_DB", "hqpush"),
     )
 
 
@@ -45,7 +44,7 @@ def replay_outbox(conn, limit: int, apply: bool) -> int:
         ids = [r[0] for r in rows]
         ph = ",".join(["%s"] * len(ids))
         cur.execute(
-            f"UPDATE outbox_event SET status='PENDING', retry_count=0, next_retry_at=NOW(3) WHERE id IN ({ph})",
+            f"UPDATE outbox_event SET status='PENDING', retry_count=0, next_retry_at=NOW() WHERE id IN ({ph})",
             tuple(ids),
         )
         conn.commit()
@@ -74,7 +73,7 @@ def main() -> int:
     ap.add_argument("--apply", action="store_true", help="真正执行状态重置（默认仅 dry-run 预览）")
     args = ap.parse_args()
 
-    conn = connect_mysql()
+    conn = connect_pg()
     try:
         if args.mode == "outbox":
             replay_outbox(conn, max(1, min(args.limit, 1000)), args.apply)

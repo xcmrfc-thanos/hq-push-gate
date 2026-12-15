@@ -29,7 +29,7 @@ public class CommerceService {
     }
 
     /** 套餐读取（无记录按 free 默认值，docs/10 §3.1）。B22：优先 Redis 缓存（VipCache），
-     *  未命中回源 MySQL 并回填（配额按 tier() 推导，与落库值一致——档位硬编码于业务层）。 */
+     *  未命中回源 PostgreSQL 并回填（配额按 tier() 推导，与落库值一致——档位硬编码于业务层）。 */
     public UserVip planOf(long userId) {
         String pt = cache.planType(userId);
         if (pt != null) {

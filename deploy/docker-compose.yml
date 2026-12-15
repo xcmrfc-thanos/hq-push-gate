@@ -1,8 +1,8 @@
-# U0 开发环境（docs/08 §3.1）：MySQL/Redis/Kafka/ClickHouse 单实例 + Flink 单 JM/TM。
+# U0 开发环境（docs/08 §3.1 / ADR-043）：PostgreSQL 18 / Redis 8 / Kafka / ClickHouse 单实例 + Flink 单 JM/TM。
 # Doris、Debezium、AI 关闭。生产拓扑见 docs/06。
 #
 # 宿主机端口统一规划（从 23001 起，避开系统常用端口）：
-#   23001 MySQL | 23002 Redis | 23003 Kafka | 23004 CK HTTP | 23005 CK native
+#   23001 PostgreSQL 18 | 23002 Redis 8 | 23003 Kafka | 23004 CK HTTP | 23005 CK native
 #   23006 Flink UI | 23007 Prometheus | 23008 Grafana | 23009 Alertmanager
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
 #   23013+ 预留（Doris/Debezium）
@@ -10,28 +10,27 @@
 name: hq-push-gate
 
 services:
-  mysql:
-    image: mysql:8.4
+  postgres:
+    image: postgres:18-alpine
     environment:
-      TZ: Asia/Shanghai # 与宿主机 Go 进程时区对齐：outbox next_retry_at 用本地时间写，NOW() 必须
-                        # 同口径否则重试永不触发（2026-09-07 联调实测修复）
-      MYSQL_ROOT_PASSWORD: rootpw
-      MYSQL_DATABASE: hqpush
-      MYSQL_USER: hqpush
-      MYSQL_PASSWORD: hqpush
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
-    ports: ["127.0.0.1:23001:3306"]
+      TZ: Asia/Shanghai # 与宿主机进程时区对齐，TIMESTAMPTZ 统一 Asia/Shanghai
+      PGTZ: Asia/Shanghai
+      POSTGRES_DB: hqpush
+      POSTGRES_USER: hqpush
+      POSTGRES_PASSWORD: hqpush
+    ports: ["127.0.0.1:23001:5432"]
     volumes:
-      - mysql_data:/var/lib/mysql
-      - ../migrations/mysql:/docker-entrypoint-initdb.d:ro
+      # PostgreSQL 18 官方镜像规范：卷挂载至 /var/lib/postgresql（数据目录为 /var/lib/postgresql/18/docker）
+      - postgres_data:/var/lib/postgresql
+      - ../migrations/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uhqpush", "-phqpush"]
+      test: ["CMD-SHELL", "pg_isready -U hqpush -d hqpush"]
       interval: 5s
       timeout: 3s
       retries: 20
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:8-alpine
     ports: ["127.0.0.1:23002:6379"]
     volumes: [redis_data:/data]
     command: ["redis-server", "--appendonly", "yes"]
@@ -198,7 +197,7 @@ services:
       - doris_be:/opt/apache-doris/be/storage
 
 volumes:
-  mysql_data:
+  postgres_data:
   redis_data:
   kafka_data:
   clickhouse_data:

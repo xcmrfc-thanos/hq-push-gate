@@ -39,12 +39,12 @@ func main() {
 	log := obs.NewLogger("notify")
 	metrics := obs.NewMetrics()
 
-	mysql, err := repository.NewMySQLStore(cfg.MySQLDSN)
+	pgStore, err := repository.NewPGStore(cfg.PGDSN)
 	if err != nil {
-		log.Error("open mysql failed", "err", err)
+		log.Error("open postgres failed", "err", err)
 		return
 	}
-	defer mysql.Close()
+	defer pgStore.Close()
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
 	defer rdb.Close()
@@ -53,12 +53,12 @@ func main() {
 	defer writer.Close()
 
 	inbox := application.NewInboxService(
-		repository.NewAlertStore(mysql),
+		repository.NewAlertStore(pgStore),
 		repository.NewRedisRoute(rdb),
 		repository.NewKafkaPublisher(writer),
 		log, metrics, contract.AlertWindowSec*time.Second,
 	)
-	pull := application.NewPullService(mysql, contract.AlertWindowSec*time.Second)
+	pull := application.NewPullService(pgStore, contract.AlertWindowSec*time.Second)
 
 	// 渠道通知（docs/10 §4；B16-B 渠道配置化）：DB 密文配置 30s 热加载，env 兜底；
 	// 未配置的通道自动降级。主密钥未配 → 全 env 兜底（兼容现网）。
@@ -66,9 +66,9 @@ func main() {
 	if err != nil {
 		log.Warn("master keys not configured; channel configs fall back to env", "err", err)
 	} else {
-		mysql.SetRing(ring) // api_developer_config app_secret v1: 密文解密（B18）
+		pgStore.SetRing(ring) // api_developer_config app_secret v1: 密文解密（B18）
 	}
-	prov := channel.NewConfigProvider(mysql.DB(), ring, 30*time.Second)
+	prov := channel.NewConfigProvider(pgStore.DB(), ring, 30*time.Second)
 	mailSender := channel.NewDynamicMailSender(prov, channel.MailConfig{
 		Host: cfg.Mail.Host, Port: cfg.Mail.Port, TLSMode: cfg.Mail.TLSMode,
 		Username: cfg.Mail.Username, Password: cfg.Mail.Password, Sender: cfg.Mail.Sender,
@@ -84,7 +84,7 @@ func main() {
 		SmsUserDaily:  cfg.SmsUserDailyLimit,
 		MailUserDaily: cfg.MailUserDailyLimit,
 	})
-	dispatcher := application.NewDispatcher(mysql, mailSender, smsSender,
+	dispatcher := application.NewDispatcher(pgStore, mailSender, smsSender,
 		channel.NewIMSender("dd"), channel.NewIMSender("feishu"), breaker,
 		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics)
 	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID int64, prefer string) {
@@ -188,7 +188,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				n, err := mysql.ExpireStale(ctx, time.Now(), contract.AlertWindowSec*time.Second)
+				n, err := pgStore.ExpireStale(ctx, time.Now(), contract.AlertWindowSec*time.Second)
 				if err != nil {
 					log.Error("expire stale failed", "err", err)
 					continue
@@ -212,7 +212,7 @@ func main() {
 				before := time.Now().Add(-cfg.SendLogRetention)
 				var total int64
 				for {
-					n, err := mysql.CleanupSendLogsBefore(ctx, before, cfg.CleanupBatchLimit)
+					n, err := pgStore.CleanupSendLogsBefore(ctx, before, cfg.CleanupBatchLimit)
 					if err != nil {
 						log.Error("cleanup send_log failed", "err", err)
 						break
@@ -231,15 +231,14 @@ func main() {
 	}()
 
 	// 内部 API：补拉/ACK + 服务商回调 + 渠道配置管理 + 投递统计（B28）+ 健康检查 + 指标
-	mux := transport.NewInternalMux(pull, mysql, cfg.InternalToken)
-	transport.RegisterHookTest(mux, mysql, cfg.InternalToken)
-	transport.RegisterRadarHook(mux, mysql, mailSender, cfg.InternalToken)
-	transport.RegisterHooks(mux, mysql, repository.NewRuleBcastPublisher(writer), cfg.InternalToken, cfg.HookSecret, log)
+	mux := transport.NewInternalMux(pull, pgStore, cfg.InternalToken)
+	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
+	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken)
+	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer), cfg.InternalToken, cfg.HookSecret, log)
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{
-		DB: mysql.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
+		DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
 	})
-	mysqlStore := mysql
-	metrics.RegisterGin(mux, func(ctx context.Context) bool { return mysqlStore.Ping(ctx) == nil })
+	metrics.RegisterGin(mux, func(ctx context.Context) bool { return pgStore.Ping(ctx) == nil })
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second} // trace/recovery 中间件已在 Gin 链内
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

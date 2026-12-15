@@ -33,9 +33,9 @@ spec:
             - name: HQ_MASTER_KEYS
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_MASTER_KEYS }
-            - name: HQ_MYSQL_PASSWORD
+            - name: HQ_PG_PASSWORD
               valueFrom:
-                secretKeyRef: { name: app-secrets, key: HQ_MYSQL_PASSWORD }
+                secretKeyRef: { name: app-secrets, key: HQ_PG_PASSWORD }
             - name: HQ_CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_CLICKHOUSE_PASSWORD }

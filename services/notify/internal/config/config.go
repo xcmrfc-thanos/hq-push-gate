@@ -32,7 +32,7 @@ type Config struct {
 	KafkaBrokers   []string
 	RedisAddr      string
 	RedisPass      string
-	MySQLDSN       string
+	PGDSN          string
 	GroupID        string
 	RetryGroupID   string
 	MaxRetry       int
@@ -62,7 +62,7 @@ func Load() Config {
 		KafkaBrokers:   e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
 		RedisAddr:      e.Str("REDIS_ADDR", "127.0.0.1:23002"),
 		RedisPass:      e.Str("REDIS_PASSWORD", ""),
-		MySQLDSN:       e.Str("MYSQL_DSN", "hqpush:hqpush@tcp(127.0.0.1:23001)/hqpush?parseTime=true&loc=Local"),
+		PGDSN:          e.Str("PG_DSN", "postgres://hqpush:hqpush@127.0.0.1:23001/hqpush?sslmode=disable"),
 		GroupID:        e.Str("GROUP_ID", "notify"),
 		RetryGroupID:   e.Str("RETRY_GROUP_ID", "notify-retry"),
 		MaxRetry:       e.Int("MAX_RETRY", 5),

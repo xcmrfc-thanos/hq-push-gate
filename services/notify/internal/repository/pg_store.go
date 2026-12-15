@@ -1,4 +1,4 @@
-// Package repository 基础设施适配器：MySQL alert-inbox、Redis 路由索引。
+// Package repository 基础设施适配器：PostgreSQL alert-inbox、Redis 路由索引。
 package repository
 
 import (
@@ -9,36 +9,36 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/hqpush/gate/packages/secretx"
 	"github.com/hqpush/gate/services/notify/internal/application"
 	"github.com/hqpush/gate/services/notify/internal/domain"
 )
 
-// MySQLStore alert-inbox 持久化。ring 可选：配置后 DeveloperByUser 自动解密 v1: 密文。
-type MySQLStore struct {
+// PGStore alert-inbox 持久化（PostgreSQL 18）。ring 可选：配置后 DeveloperByUser 自动解密 v1: 密文。
+type PGStore struct {
 	db   *sql.DB
 	ring *secretx.KeyRing
 }
 
 // SetRing 注入主密钥环（app_secret 密文解密；在 secretx.LoadKeys 成功后调用）。
-func (s *MySQLStore) SetRing(r *secretx.KeyRing) { s.ring = r }
+func (s *PGStore) SetRing(r *secretx.KeyRing) { s.ring = r }
 
-func NewMySQLStore(dsn string) (*MySQLStore, error) {
-	db, err := sql.Open("mysql", dsn)
+func NewPGStore(dsn string) (*PGStore, error) {
+	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(20)
 	db.SetMaxIdleConns(10)
 	db.SetConnMaxLifetime(5 * time.Minute)
-	return &MySQLStore{db: db}, nil
+	return &PGStore{db: db}, nil
 }
 
-func (s *MySQLStore) Close() error { return s.db.Close() }
+func (s *PGStore) Close() error { return s.db.Close() }
 
-func (s *MySQLStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+func (s *PGStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 // Rule alert_rule 行。
 type Rule struct {
@@ -55,9 +55,9 @@ type Rule struct {
 }
 
 // RuleByID 查询规则（无论启停，只要存在即可投递；规则删除后触发的事件仍投递其归属用户）。
-func (s *MySQLStore) RuleByID(ctx context.Context, id int64) (*Rule, error) {
-	const q = `SELECT id, user_id, market, symbol, status, version, IFNULL(channel_prefer,'')
-	           FROM alert_rule WHERE id = ?`
+func (s *PGStore) RuleByID(ctx context.Context, id int64) (*Rule, error) {
+	const q = `SELECT id, user_id, market, symbol, status, version, COALESCE(channel_prefer, '')
+	           FROM alert_rule WHERE id = $1`
 	r := &Rule{}
 	err := s.db.QueryRowContext(ctx, q, id).
 		Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer)
@@ -67,10 +67,10 @@ func (s *MySQLStore) RuleByID(ctx context.Context, id int64) (*Rule, error) {
 	return r, err
 }
 
-// InsertAlertRecords 幂等批量落库：delivery_id 唯一键 + INSERT IGNORE；
+// InsertAlertRecords 幂等批量落库：delivery_id 唯一键 + ON CONFLICT DO NOTHING；
 // cursor_id 由 alert_cursor_seq 单调分配（行锁保证全局单调，即补拉游标）。
 // 返回实际新插入的条数。
-func (s *MySQLStore) InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error) {
+func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error) {
 	if len(records) == 0 {
 		return 0, nil
 	}
@@ -88,9 +88,10 @@ func (s *MySQLStore) InsertAlertRecords(ctx context.Context, records []*domain.A
 	inserted := int64(0)
 	for _, rec := range records {
 		res, err := tx.ExecContext(ctx,
-			`INSERT IGNORE INTO alert_record
+			`INSERT INTO alert_record
 			 (delivery_id, event_id, rule_id, user_id, market, symbol, title, trigger_at, status, cursor_id)
-			 VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+			 ON CONFLICT (delivery_id) DO NOTHING`,
 			rec.DeliveryID, rec.EventID, rec.RuleID, rec.UserID, rec.Market, rec.Symbol,
 			rec.Title, rec.TriggerAt, domain.StatusPending, next)
 		if err != nil {
@@ -105,18 +106,18 @@ func (s *MySQLStore) InsertAlertRecords(ctx context.Context, records []*domain.A
 		}
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE alert_cursor_seq SET next_cursor_id = ? WHERE id = 1`, next); err != nil {
+		`UPDATE alert_cursor_seq SET next_cursor_id = $1 WHERE id = 1`, next); err != nil {
 		return 0, err
 	}
 	return inserted, tx.Commit()
 }
 
 // VipByID 查用户套餐与 IM 绑定（docs/10 §8 user_vip）；无记录返回 nil（免费口径）。
-func (s *MySQLStore) VipByID(ctx context.Context, userID int64) (*application.VipRow, error) {
+func (s *PGStore) VipByID(ctx context.Context, userID int64) (*application.VipRow, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT plan_type, allow_sms, channel_default,
-		        IFNULL(dingtalk_webhook,''), IFNULL(feishu_webhook,'')
-		 FROM user_vip WHERE user_id = ?`, userID)
+		        COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, '')
+		 FROM user_vip WHERE user_id = $1`, userID)
 	v := &application.VipRow{}
 	var allowSMS int
 	if err := row.Scan(&v.PlanType, &allowSMS, &v.ChannelDefault, &v.DingtalkWebhook, &v.FeishuWebhook); err != nil {
@@ -130,14 +131,14 @@ func (s *MySQLStore) VipByID(ctx context.Context, userID int64) (*application.Vi
 }
 
 // DB 暴露底层连接（渠道配置 ConfigProvider / 管理端复用同一连接池）。
-func (s *MySQLStore) DB() *sql.DB { return s.db }
+func (s *PGStore) DB() *sql.DB { return s.db }
 
 // DeveloperByUser 查开发者推送配置（api_developer_config，docs/10 §6）；无记录返回 nil。
 // app_secret 兼容两种形态：v1: 密文（ring 可用时解密）与旧明文（V4 legacy）。
-func (s *MySQLStore) DeveloperByUser(ctx context.Context, userID int64) (*application.DeveloperRow, error) {
+func (s *PGStore) DeveloperByUser(ctx context.Context, userID int64) (*application.DeveloperRow, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT IFNULL(push_mode,''), IFNULL(hook_url,''), IFNULL(app_secret,'')
-		 FROM api_developer_config WHERE user_id = ?`, userID)
+		`SELECT COALESCE(push_mode, ''), COALESCE(hook_url, ''), COALESCE(app_secret, '')
+		 FROM api_developer_config WHERE user_id = $1`, userID)
 	d := &application.DeveloperRow{}
 	if err := row.Scan(&d.PushMode, &d.HookURL, &d.AppSecret); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -158,11 +159,11 @@ func (s *MySQLStore) DeveloperByUser(ctx context.Context, userID int64) (*applic
 	return d, nil
 }
 
-// EmailOfUser 查用户邮箱（user.email，退订按 email 反查用户的唯一键）。
-func (s *MySQLStore) EmailOfUser(ctx context.Context, userID int64) (string, error) {
+// EmailOfUser 查用户邮箱（"user".email，退订按 email 反查用户的唯一键）。
+func (s *PGStore) EmailOfUser(ctx context.Context, userID int64) (string, error) {
 	var email string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT IFNULL(email,'') FROM user WHERE id = ?`, userID).Scan(&email)
+		`SELECT COALESCE(email, '') FROM "user" WHERE id = $1`, userID).Scan(&email)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
@@ -170,7 +171,7 @@ func (s *MySQLStore) EmailOfUser(ctx context.Context, userID int64) (string, err
 }
 
 // InsertSendLogs 批量写通知发送记录（notify_send_log，docs/10 §8）。
-func (s *MySQLStore) InsertSendLogs(ctx context.Context, logs []*application.SendLogRow) error {
+func (s *PGStore) InsertSendLogs(ctx context.Context, logs []*application.SendLogRow) error {
 	if len(logs) == 0 {
 		return nil
 	}
@@ -183,7 +184,7 @@ func (s *MySQLStore) InsertSendLogs(ctx context.Context, logs []*application.Sen
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO notify_send_log
 			 (user_id, rule_id, event_id, channel, provider, recipient, provider_msg_id, status, error)
-			 VALUES (?,?,?,?,?,?,?,?,?)`,
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 			l.UserID, l.RuleID, l.EventID, l.Channel, l.Provider, l.Recipient,
 			l.ProviderMsgID, l.Status, l.Error); err != nil {
 			return err
@@ -192,7 +193,7 @@ func (s *MySQLStore) InsertSendLogs(ctx context.Context, logs []*application.Sen
 	return tx.Commit()
 }
 
-// UnsubscribeResult 邮件退订结果：用户 ID + 被停用的规则快照。
+// UnsubResult 邮件退订结果：用户 ID + 被停用的规则快照。
 // 调用方必须据此向 rule_bcast 发 DELETE（否则 Flink 广播状态里的规则仍会触发）。
 type UnsubResult struct {
 	UserID int64
@@ -200,10 +201,10 @@ type UnsubResult struct {
 }
 
 // UnsubscribeByEmail 邮件退订：按收件邮箱停用该用户全部告警规则（docs/10 §4.4）。
-func (s *MySQLStore) UnsubscribeByEmail(ctx context.Context, email string) (*UnsubResult, error) {
+func (s *PGStore) UnsubscribeByEmail(ctx context.Context, email string) (*UnsubResult, error) {
 	var uid int64
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT id FROM user WHERE email = ?`, email).Scan(&uid); err != nil {
+		`SELECT id FROM "user" WHERE email = $1`, email).Scan(&uid); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &UnsubResult{UserID: 0}, nil
 		}
@@ -212,8 +213,8 @@ func (s *MySQLStore) UnsubscribeByEmail(ctx context.Context, email string) (*Uns
 	out := &UnsubResult{UserID: uid}
 	rs, err := s.db.QueryContext(ctx,
 		`SELECT id, user_id, market, symbol, status, version,
-		        IFNULL(rule_type,''), IFNULL(`+"`condition`"+`,''), IFNULL(cooldown_sec,60)
-		 FROM alert_rule WHERE user_id = ? AND status = 1`, uid)
+		        COALESCE(rule_type, ''), COALESCE("condition"::text, ''), COALESCE(cooldown_sec, 60)
+		 FROM alert_rule WHERE user_id = $1 AND status = 1`, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -227,22 +228,22 @@ func (s *MySQLStore) UnsubscribeByEmail(ctx context.Context, email string) (*Uns
 		out.Rules = append(out.Rules, r)
 	}
 	if _, err = s.db.ExecContext(ctx,
-		`UPDATE alert_rule SET status = 0 WHERE user_id = ? AND status = 1`, uid); err != nil {
+		`UPDATE alert_rule SET status = 0 WHERE user_id = $1 AND status = 1`, uid); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// RecordDeliveryReceipt 投递回执落库：按收件地址更新最近一条 mail 记录状态（docs/10 §5.2）。
-func (s *MySQLStore) RecordDeliveryReceipt(ctx context.Context, email, status string) error {
+// RecordDeliveryReceipt 投递回执落库：按收件地址更新 mail 记录状态（docs/10 §5.2）。
+func (s *PGStore) RecordDeliveryReceipt(ctx context.Context, email, status string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE notify_send_log SET status = ? WHERE channel = 'mail' AND recipient = ?`,
+		`UPDATE notify_send_log SET status = $1 WHERE channel = 'mail' AND recipient = $2`,
 		status, email)
 	return err
 }
 
 // MarkSent 批量推进 PENDING -> SENT（幂等，已 ACK 不回退）。
-func (s *MySQLStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
+func (s *PGStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 	if len(deliveryIDs) == 0 {
 		return nil
 	}
@@ -253,7 +254,7 @@ func (s *MySQLStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, id := range deliveryIDs {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE alert_record SET status = 'SENT' WHERE delivery_id = ? AND status = 'PENDING'`, id); err != nil {
+			`UPDATE alert_record SET status = 'SENT' WHERE delivery_id = $1 AND status = 'PENDING'`, id); err != nil {
 			return err
 		}
 	}
@@ -261,9 +262,9 @@ func (s *MySQLStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 }
 
 // Ack 客户端 ACK：PENDING/SENT -> ACKED（幂等）。
-func (s *MySQLStore) Ack(ctx context.Context, deliveryID string) (bool, error) {
+func (s *PGStore) Ack(ctx context.Context, deliveryID string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE alert_record SET status = 'ACKED' WHERE delivery_id = ? AND status IN ('PENDING','SENT')`,
+		`UPDATE alert_record SET status = 'ACKED' WHERE delivery_id = $1 AND status IN ('PENDING','SENT')`,
 		deliveryID)
 	if err != nil {
 		return false, err
@@ -272,15 +273,14 @@ func (s *MySQLStore) Ack(ctx context.Context, deliveryID string) (bool, error) {
 	return n > 0, nil
 }
 
-// DeliveryStats 按规则聚合投递状态（B28 条件质量报表；数据源 alert_record，
-// Doris alert_event_detail 按需启用后可切换聚合源）。
-func (s *MySQLStore) DeliveryStats(ctx context.Context) ([]domain.RuleStat, error) {
+// DeliveryStats 按规则聚合投递状态（B28 条件质量报表；数据源 alert_record）。
+func (s *PGStore) DeliveryStats(ctx context.Context) ([]domain.RuleStat, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT rule_id, market, symbol,
-		        SUM(status = 'PENDING')  AS pending,
-		        SUM(status = 'SENT')     AS sent,
-		        SUM(status = 'ACKED')    AS acked,
-		        SUM(status = 'EXPIRED')  AS expired
+		        COUNT(*) FILTER (WHERE status = 'PENDING') AS pending,
+		        COUNT(*) FILTER (WHERE status = 'SENT')    AS sent,
+		        COUNT(*) FILTER (WHERE status = 'ACKED')   AS acked,
+		        COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired
 		 FROM alert_record
 		 GROUP BY rule_id, market, symbol
 		 ORDER BY acked DESC, sent DESC
@@ -301,14 +301,14 @@ func (s *MySQLStore) DeliveryStats(ctx context.Context) ([]domain.RuleStat, erro
 }
 
 // PullPending 补拉：cursor_id > cursor、未 ACK 未过期、按 cursor_id 升序。
-func (s *MySQLStore) PullPending(ctx context.Context, userID, cursor int64, limit int, now time.Time, window time.Duration) ([]*domain.AlertRecord, error) {
+func (s *PGStore) PullPending(ctx context.Context, userID, cursor int64, limit int, now time.Time, window time.Duration) ([]*domain.AlertRecord, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
 	const q = `SELECT delivery_id, event_id, rule_id, user_id, market, symbol, title, trigger_at, status, cursor_id
 	           FROM alert_record
-	           WHERE user_id = ? AND cursor_id > ? AND status IN ('PENDING','SENT') AND trigger_at >= ?
-	           ORDER BY cursor_id LIMIT ?`
+	           WHERE user_id = $1 AND cursor_id > $2 AND status IN ('PENDING','SENT') AND trigger_at >= $3
+	           ORDER BY cursor_id LIMIT $4`
 	rows, err := s.db.QueryContext(ctx, q, userID, cursor, now.Add(-window), limit)
 	if err != nil {
 		return nil, err
@@ -327,9 +327,9 @@ func (s *MySQLStore) PullPending(ctx context.Context, userID, cursor int64, limi
 }
 
 // ExpireStale 超窗未 ACK 置 EXPIRED（保留窗口 72h）。
-func (s *MySQLStore) ExpireStale(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
+func (s *PGStore) ExpireStale(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE alert_record SET status = 'EXPIRED' WHERE status IN ('PENDING','SENT') AND trigger_at < ?`,
+		`UPDATE alert_record SET status = 'EXPIRED' WHERE status IN ('PENDING','SENT') AND trigger_at < $1`,
 		now.Add(-window))
 	if err != nil {
 		return 0, err
@@ -339,10 +339,12 @@ func (s *MySQLStore) ExpireStale(ctx context.Context, now time.Time, window time
 }
 
 // CleanupSendLogsBefore 批量清理早于保留期的发送记录（数据生命周期，docs/04 §6）。
-// 单批 LIMIT 控制锁窗口；高频追加表依赖 idx_cleanup（V9）索引。
-func (s *MySQLStore) CleanupSendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+// PostgreSQL 通过子查询 LIMIT 控制单批删除规模与锁窗口。
+func (s *PGStore) CleanupSendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM notify_send_log WHERE created_at < ? LIMIT ?`, before, limit)
+		`DELETE FROM notify_send_log
+		 WHERE id IN (SELECT id FROM notify_send_log WHERE created_at < $1 LIMIT $2)`,
+		before, limit)
 	if err != nil {
 		return 0, err
 	}

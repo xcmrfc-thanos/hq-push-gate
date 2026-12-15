@@ -1,4 +1,4 @@
-"""internal admin 单测：guard fail-closed / 恒时比较路径 / pool 缺失降级（不依赖真实 MySQL）。"""
+"""internal admin 单测：guard fail-closed / 恒时比较路径 / pool 缺失降级（不依赖真实 PostgreSQL）。"""
 from __future__ import annotations
 
 import sys
@@ -15,7 +15,7 @@ from app.api import internal
 def _client(token: str | None) -> TestClient:
     app = FastAPI()
     app.include_router(internal.router)
-    app.state.pool = None  # 不依赖 MySQL：通过 guard 的请求会得到 50310
+    app.state.pool = None  # 不依赖 PostgreSQL：通过 guard 的请求会得到 50310
     if token is not None:
         import os
         os.environ["INTERNAL_TOKEN"] = token

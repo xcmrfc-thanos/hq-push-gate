@@ -30,9 +30,9 @@ func main() {
 	log := obs.NewLogger("outbox-publisher")
 	metrics := obs.NewMetrics()
 
-	store, err := repository.NewStore(cfg.MySQLDSN)
+	store, err := repository.NewStore(cfg.PGDSN)
 	if err != nil {
-		log.Error("open mysql failed", "err", err)
+		log.Error("open postgres failed", "err", err)
 		return
 	}
 	defer store.Close()

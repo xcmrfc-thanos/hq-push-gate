@@ -3,7 +3,7 @@
 启动：py -3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041（工作目录 ai-query/）
 
 装配链（全部可降级，见各模块回退链）：
-- MySQL（HQ_MYSQL_* 配齐才建池）：llm_provider/llm_model 渠道源；未配或不可达 → LLM_* env 单渠道
+- PostgreSQL（HQ_PG_* 配齐才建池）：llm_provider/llm_model/fewshot_sample/symbol_meta 数据源；未配或不可达 → LLM_* env 单渠道
 - Redis（HQ_REDIS_URL）：熔断态/日配额/条件缓存；不可用 → 进程内兜底
 - LLM 预热：启动 + 每 60s GET {base_url}/models 建 TLS 连接入池
 """
@@ -14,12 +14,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-import aiomysql
 import httpx
 import redis.asyncio as aioredis
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from psycopg.conninfo import make_conninfo
+from psycopg_pool import AsyncConnectionPool
 
 from .api.internal import router as internal_router
 from .api.internal import fewshot_router
@@ -67,22 +68,22 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
-def _mysql_pool_kwargs() -> dict | None:
-    """HQ_MYSQL_HOST 配齐才启用 DB 渠道源；密码无默认值（docs/11 §7.2 零字面量）。"""
-    host = _env("HQ_MYSQL_HOST")
+def _pg_conninfo() -> str | None:
+    """HQ_PG_HOST 配齐才启用 DB 渠道源；密码无默认值（docs/11 §7.2 零字面量）。"""
+    host = _env("HQ_PG_HOST")
     if not host:
         return None
-    password = os.environ.get("HQ_MYSQL_PASSWORD", "")
+    password = os.environ.get("HQ_PG_PASSWORD", "")
     if not password:
-        log.warning("HQ_MYSQL_HOST set but HQ_MYSQL_PASSWORD empty; DB channel source disabled")
+        log.warning("HQ_PG_HOST set but HQ_PG_PASSWORD empty; DB channel source disabled")
         return None
-    return {
-        "host": host,
-        "port": int(_env("HQ_MYSQL_PORT", "23001")),
-        "user": _env("HQ_MYSQL_USER", "hqpush"),
-        "password": password,
-        "db": _env("HQ_MYSQL_DB", "hqpush"),
-    }
+    return make_conninfo(
+        host=host,
+        port=int(_env("HQ_PG_PORT", "23001")),
+        user=_env("HQ_PG_USER", "hqpush"),
+        password=password,
+        dbname=_env("HQ_PG_DB", "hqpush"),
+    )
 
 
 @asynccontextmanager
@@ -98,12 +99,22 @@ async def lifespan(app: FastAPI):
             raise RuntimeError(f"prod profile missing credentials: {'; '.join(missing)}")
 
     pool = None
-    kwargs = _mysql_pool_kwargs()
-    if kwargs:
+    conninfo = _pg_conninfo()
+    if conninfo:
         try:
-            pool = await aiomysql.create_pool(minsize=1, maxsize=5, autocommit=True, **kwargs)
+            pool = AsyncConnectionPool(
+                conninfo=conninfo,
+                min_size=1,
+                max_size=5,
+                kwargs={"autocommit": True},
+                open=False,
+            )
+            await pool.open(wait=True, timeout=5.0)
         except Exception as exc:  # noqa: BLE001 DB 不可达 → env 回退，服务照常起
-            log.warning("mysql pool disabled: %s", exc)
+            log.warning("postgres pool disabled: %s", exc)
+            if pool is not None:
+                await pool.close()
+            pool = None
 
     redis_url = _env("HQ_REDIS_URL", "redis://127.0.0.1:23002/0")
     try:
@@ -145,8 +156,7 @@ async def lifespan(app: FastAPI):
         prewarm_task.cancel()
         await http.aclose()
         if pool is not None:
-            pool.close()
-            await pool.wait_closed()
+            await pool.close()
         if rdb is not None:
             await rdb.aclose()
 

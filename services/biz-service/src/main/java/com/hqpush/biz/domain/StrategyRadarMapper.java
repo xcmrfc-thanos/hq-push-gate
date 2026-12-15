@@ -29,16 +29,16 @@ public interface StrategyRadarMapper {
 
     @Insert("INSERT INTO strategy_radar (user_id, name, market, condition_json, filters_json, sort_by, "
             + "interval_sec, channel_prefer, endpoint_ids_json, trading_hours_only, cooldown_sec, status) "
-            + "VALUES (#{userId}, #{name}, #{market}, #{conditionJson}, #{filtersJson}, #{sortBy}, "
-            + "#{intervalSec}, #{channelPrefer}, #{endpointIdsJson}, #{tradingHoursOnly}, #{cooldownSec}, 1)")
-    @Options(useGeneratedKeys = true, keyProperty = "id")
+            + "VALUES (#{userId}, #{name}, #{market}, CAST(#{conditionJson} AS jsonb), CAST(#{filtersJson} AS jsonb), #{sortBy}, "
+            + "#{intervalSec}, #{channelPrefer}, CAST(#{endpointIdsJson} AS jsonb), #{tradingHoursOnly}, #{cooldownSec}, 1)")
+    @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insert(StrategyRadar radar);
 
     @Update("UPDATE strategy_radar SET status = #{status} WHERE id = #{id}")
     int updateStatus(@Param("id") long id, @Param("status") int status);
 
-    @Update("UPDATE strategy_radar SET last_run_at = NOW(3), last_hit_count = #{hitCount}, "
-            + "last_hits_json = #{hitsJson} WHERE id = #{id}")
+    @Update("UPDATE strategy_radar SET last_run_at = NOW(), last_hit_count = #{hitCount}, "
+            + "last_hits_json = CAST(#{hitsJson} AS jsonb) WHERE id = #{id}")
     int updateRunState(@Param("id") long id, @Param("hitCount") int hitCount, @Param("hitsJson") String hitsJson);
 
     @Delete("DELETE FROM strategy_radar WHERE id = #{id}")
@@ -46,9 +46,9 @@ public interface StrategyRadarMapper {
 
     @Insert("INSERT INTO radar_trigger_log (radar_id, user_id, event_type, symbols_json, hit_count, "
             + "channel, endpoint_id, endpoint_name, delivered, status_code, latency_ms, error_msg) "
-            + "VALUES (#{radarId}, #{userId}, #{eventType}, #{symbolsJson}, #{hitCount}, "
+            + "VALUES (#{radarId}, #{userId}, #{eventType}, CAST(#{symbolsJson} AS jsonb), #{hitCount}, "
             + "#{channel}, #{endpointId}, #{endpointName}, #{delivered}, #{statusCode}, #{latencyMs}, #{errorMsg})")
-    @Options(useGeneratedKeys = true, keyProperty = "id")
+    @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insertLog(RadarTriggerLog log);
 
     @Select("SELECT id, radar_id AS radarId, user_id AS userId, event_type AS eventType, "

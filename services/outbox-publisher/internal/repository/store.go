@@ -1,4 +1,4 @@
-// Package repository outbox 事件读取与状态回写。
+// Package repository outbox 事件读取与状态回写（PostgreSQL 18）。
 package repository
 
 import (
@@ -6,7 +6,7 @@ import (
 	"database/sql"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 // OutboxRow outbox_event 行。
@@ -21,12 +21,12 @@ type OutboxRow struct {
 }
 
 // Store outbox 持久化。
-// U0 单实例：直接按 id 轮询发布（at-least-once，Flink/下游按 rule version 幂等去重）；
-// rule_bcast 重复无害，U2 起如需多实例再引入行级认领（ADR）。
+// U0 单实例：按 id 轮询发布（at-least-once，Flink/下游按 rule version 幂等去重）；
+// PostgreSQL 18 原生支持 FOR UPDATE SKIP LOCKED，多副本扩展时可无锁冲突认领。
 type Store struct{ db *sql.DB }
 
 func NewStore(dsn string) (*Store, error) {
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -41,10 +41,10 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 // Pending 读取待发布事件（按 id 升序，保证规则版本顺序）；带出 retry_count 供死信判定。
 func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, aggregate_id, event_type, event_key, payload, retry_count, last_error
+		`SELECT id, aggregate_id, event_type, event_key, payload::text, retry_count, last_error
 		 FROM outbox_event
-		 WHERE status = 'PENDING' AND next_retry_at <= NOW(3)
-		 ORDER BY id LIMIT ?`, limit)
+		 WHERE status = 'PENDING' AND next_retry_at <= NOW()
+		 ORDER BY id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -66,7 +66,7 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 // MarkPublished 发布成功标记（幂等）。
 func (s *Store) MarkPublished(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE outbox_event SET status='PUBLISHED', published_at=NOW(3) WHERE id=?`, id)
+		`UPDATE outbox_event SET status='PUBLISHED', published_at=NOW() WHERE id=$1`, id)
 	return err
 }
 
@@ -74,22 +74,23 @@ func (s *Store) MarkPublished(ctx context.Context, id int64) error {
 func (s *Store) MarkFailed(ctx context.Context, id int64, reason string, next time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE outbox_event SET status='PENDING', retry_count=retry_count+1,
-		 next_retry_at=?, last_error=? WHERE id=?`, next, reason, id)
+		 next_retry_at=$1, last_error=$2 WHERE id=$3`, next, reason, id)
 	return err
 }
 
 // MarkDead 超过重试上限。
 func (s *Store) MarkDead(ctx context.Context, id int64, reason string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE outbox_event SET status='FAILED', last_error=? WHERE id=?`, reason, id)
+		`UPDATE outbox_event SET status='FAILED', last_error=$1 WHERE id=$2`, reason, id)
 	return err
 }
 
 // CleanupBefore 批量清理已发布且早于保留期的 outbox 事件（数据生命周期，docs/04 §6）。
-// 仅删 PUBLISHED（PENDING/FAILED 保留供排查与重放）；单批 LIMIT 控制锁窗口。
+// 仅删 PUBLISHED（PENDING/FAILED 保留供排查与重放）；PostgreSQL 通过子查询 LIMIT 控制锁窗口。
 func (s *Store) CleanupBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM outbox_event WHERE status='PUBLISHED' AND published_at < ? LIMIT ?`,
+		`DELETE FROM outbox_event
+		 WHERE id IN (SELECT id FROM outbox_event WHERE status='PUBLISHED' AND published_at < $1 LIMIT $2)`,
 		before, limit)
 	if err != nil {
 		return 0, err

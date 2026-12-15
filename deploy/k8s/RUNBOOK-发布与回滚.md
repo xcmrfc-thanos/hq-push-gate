@@ -7,9 +7,9 @@
 
 ## 2. 数据库迁移顺序（向前兼容原则）
 
-1. **先扩后缩（Expand & Contract）**：所有 MySQL（`migrations/mysql/V*.sql`）与 ClickHouse（`migrations/clickhouse/V*.sql`）增量迁移必须在应用上线前执行，仅允许向后兼容的新增列/新表，严禁在同一次发布中删除仍在读取的旧列。
-2. 执行前先备份：`bash scripts/backup/backup.sh`。
-3. 执行增量迁移：`MYSQL_PASSWORD=... bash scripts/migrate/apply.sh`（脚本按版本号数值升序幂等应用并登记 `schema_migrations`）。
+1. **先扩后缩（Expand & Contract）**：所有 PostgreSQL（`migrations/postgres/V*.sql`）与 ClickHouse（`migrations/clickhouse/V*.sql`）增量迁移必须在应用上线前执行，仅允许向后兼容的新增列/新表，严禁在同一次发布中删除仍在读取的旧列。
+2. 执行前先备份：`PGPASSWORD=... bash scripts/backup/backup.sh`。
+3. 执行增量迁移：`PGPASSWORD=... bash scripts/migrate/apply.sh`（脚本按版本号数值升序幂等应用并登记 `schema_migrations`）。
 
 ## 3. 标准发布流程（Staging → Prod）
 

@@ -53,8 +53,8 @@ async def list_providers(request: Request):
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
     pool = _pool(request)
     if pool is None:
-        return _err(50310, "mysql pool disabled", 503)
-    async with pool.acquire() as conn:
+        return _err(50310, "postgres pool disabled", 503)
+    async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
                 "SELECT id, name, base_url, api_key_enc, extra, enabled FROM llm_provider ORDER BY id")
@@ -91,25 +91,24 @@ async def create_provider(req: ProviderReq, request: Request):
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
     pool = _pool(request)
     if pool is None:
-        return _err(50310, "mysql pool disabled", 503)
+        return _err(50310, "postgres pool disabled", 503)
     try:
         base_url = validate_base_url(req.base_url, allow_private=True)
         enc = encrypt(req.api_key)
     except SecretError as exc:
         return _err(40010, str(exc), 400)
     extra_json = json.dumps(req.extra, ensure_ascii=False) if req.extra else None
-    async with pool.acquire() as conn:
+    async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute("SELECT id FROM llm_provider WHERE name=%s", (req.name,))
             row = await cur.fetchone()
             if row:
                 return _err(40902, f"provider exists: {req.name}", 409)
-            await cur.execute("SELECT IFNULL(MAX(id),0)+1 FROM llm_provider")
-            next_id = (await cur.fetchone())[0]
             await cur.execute(
-                "INSERT INTO llm_provider (id, name, base_url, api_key_enc, extra, enabled) "
-                "VALUES (%s,%s,%s,%s,%s,%s)",
-                (next_id, req.name, base_url, enc, extra_json, 1 if req.enabled else 0))
+                "INSERT INTO llm_provider (name, base_url, api_key_enc, extra, enabled) "
+                "VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                (req.name, base_url, enc, extra_json, 1 if req.enabled else 0))
+            next_id = (await cur.fetchone())[0]
     _repo(request).invalidate()
     return {"code": 0, "msg": "ok", "data": {"id": next_id, "name": req.name}}
 
@@ -128,7 +127,7 @@ async def update_provider(provider_id: int, req: ProviderPatch, request: Request
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
     pool = _pool(request)
     if pool is None:
-        return _err(50310, "mysql pool disabled", 503)
+        return _err(50310, "postgres pool disabled", 503)
     sets: list[str] = []
     args: list = []
     try:
@@ -149,9 +148,10 @@ async def update_provider(provider_id: int, req: ProviderPatch, request: Request
     if not sets:
         return _err(40010, "nothing to update", 400)
     args.append(provider_id)
-    async with pool.acquire() as conn:
+    async with pool.connection() as conn:
         async with conn.cursor() as cur:
-            n = await cur.execute(f"UPDATE llm_provider SET {', '.join(sets)} WHERE id=%s", args)
+            await cur.execute(f"UPDATE llm_provider SET {', '.join(sets)} WHERE id=%s", args)
+            n = cur.rowcount
     if n == 0:
         return _err(40401, "provider not found", 404)
     _repo(request).invalidate()
@@ -175,21 +175,20 @@ async def create_model(req: ModelReq, request: Request):
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
     pool = _pool(request)
     if pool is None:
-        return _err(50310, "mysql pool disabled", 503)
+        return _err(50310, "postgres pool disabled", 503)
     if req.model_type not in _MODEL_TYPES:
         return _err(40010, f"model_type must be one of {_MODEL_TYPES}", 400)
-    async with pool.acquire() as conn:
+    async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute("SELECT 1 FROM llm_provider WHERE id=%s", (req.provider_id,))
             if not await cur.fetchone():
                 return _err(40401, "provider not found", 404)
-            await cur.execute("SELECT IFNULL(MAX(id),0)+1 FROM llm_model")
-            next_id = (await cur.fetchone())[0]
             await cur.execute(
-                "INSERT INTO llm_model (id, provider_id, model_id, model_name, model_type, "
-                "weight, max_tokens, enabled) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
-                (next_id, req.provider_id, req.model_id, req.model_name, req.model_type,
+                "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, "
+                "weight, max_tokens, enabled) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                (req.provider_id, req.model_id, req.model_name, req.model_type,
                  req.weight, req.max_tokens, 1 if req.enabled else 0))
+            next_id = (await cur.fetchone())[0]
     _repo(request).invalidate()
     return {"code": 0, "msg": "ok", "data": {"id": next_id}}
 
@@ -207,7 +206,7 @@ async def update_model(model_id: int, req: ModelPatch, request: Request):
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
     pool = _pool(request)
     if pool is None:
-        return _err(50310, "mysql pool disabled", 503)
+        return _err(50310, "postgres pool disabled", 503)
     sets: list[str] = []
     args: list = []
     if req.model_name is not None:
@@ -222,9 +221,10 @@ async def update_model(model_id: int, req: ModelPatch, request: Request):
     if not sets:
         return _err(40010, "nothing to update", 400)
     args.append(model_id)
-    async with pool.acquire() as conn:
+    async with pool.connection() as conn:
         async with conn.cursor() as cur:
-            n = await cur.execute(f"UPDATE llm_model SET {', '.join(sets)} WHERE id=%s", args)
+            await cur.execute(f"UPDATE llm_model SET {', '.join(sets)} WHERE id=%s", args)
+            n = cur.rowcount
     if n == 0:
         return _err(40401, "model not found", 404)
     _repo(request).invalidate()
@@ -242,7 +242,7 @@ def _guarded_pool(request: Request):
     if not ok:
         return None, _err(code, "unauthorized", 401 if code == 40103 else 403)
     if _pool(request) is None:
-        return None, _err(50310, "mysql pool disabled", 503)
+        return None, _err(50310, "postgres pool disabled", 503)
     return _fs(request), None
 
 

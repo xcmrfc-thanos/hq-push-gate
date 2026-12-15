@@ -11,15 +11,16 @@
 [![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev)
 [![Java](https://img.shields.io/badge/Java_17%2F21-Flink_1.20.5-E6526F?style=for-the-badge&logo=apacheflink&logoColor=white)](https://flink.apache.org)
 [![Kafka](https://img.shields.io/badge/Kafka-流总线-231F20?style=for-the-badge&logo=apachekafka&logoColor=white)](https://kafka.apache.org)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![ClickHouse](https://img.shields.io/badge/ClickHouse-OLAP-FFCC01?style=for-the-badge&logo=clickhouse&logoColor=black)](https://clickhouse.com)
-[![Redis](https://img.shields.io/badge/Redis-Cluster-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io)
+[![Redis](https://img.shields.io/badge/Redis-8-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![Kubernetes](https://img.shields.io/badge/K8s-生产拓扑-326CE5?style=for-the-badge&logo=kubernetes&logoColor=white)](https://kubernetes.io)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue?style=for-the-badge&logo=apache&logoColor=white)](LICENSE)
 
 [![B16–B24](https://img.shields.io/badge/主干-B16~B24_全合入-10B981?style=flat-square)](docs/12-商业产品路线图.md)
 [![U0–U2](https://img.shields.io/badge/U0~U2-功能全量落地-10B981?style=flat-square)](docs/07-设计基线与验收口径.md)
-[![ADR](https://img.shields.io/badge/ADR-42_项决策-8B5CF6?style=flat-square)](docs/03-架构决策记录-ADR.md)
+[![ADR](https://img.shields.io/badge/ADR-43_项决策-8B5CF6?style=flat-square)](docs/03-架构决策记录-ADR.md)
 [![E2E](https://img.shields.io/badge/E2E-29_quotes_+_2_alerts_闭环-10B981?style=flat-square)](docs/12-商业产品路线图.md)
 
 `≥ 100K tick/s` · `预警 P99 < 2s` · `WS 百万连接` · `查询 ≥ 1 万 QPS`
@@ -47,8 +48,8 @@
 - 🛡️ **开放平台** — AK/SK 接入 + 防重放签名；应用 CRUD + WS ticket 换取；边缘 JWT 门控；`/open/v1` 独立告警订阅面向第三方开放。
 - 💳 **商业化闭环** — 套餐/配额/计量/`user_vip` 写路径（grant、到期降级、planOf 回填）全链路实现；管理端可视化运营。
 - 🤖 **AI 智能选股** — LLM 网关多渠道配置化；NL2Condition 白名单条件模型（防幻觉、数值有界）→ 参数化 SQL 查 ClickHouse；支持价格/涨跌幅/成交量/成交额/涨跌幅区间五类条件自然语言解析；few-shot 数据飞轮越用越准；结果缓存 30 分钟。
-- 🔒 **安全加固** — BCrypt(cost=12) 口令哈希；JWT access/refresh 双 token + jti 吊销（access 黑名单 + refresh uid→hash 白名单）；WS ticket GETDEL 原子防重放；outbox 幂等投递；数据库主键全面改 AUTO_INCREMENT 防并发撞键。
-- 🧪 **工程质量** — CI 四门禁（Go/Java/Python/Web）；buf/Protobuf 契约冻结 + ADR 治理；MySQL/CK 版本化迁移；Prometheus + Grafana 指标与告警。
+- 🔒 **安全加固** — BCrypt(cost=12) 口令哈希；JWT access/refresh 双 token + jti 吊销（access 黑名单 + refresh uid→hash 白名单）；WS ticket GETDEL 原子防重放；outbox 幂等投递；PostgreSQL 18 IDENTITY 自增主键防并发撞键。
+- 🧪 **工程质量** — CI 四门禁（Go/Java/Python/Web）；buf/Protobuf 契约冻结 + ADR 治理；PostgreSQL 18 / ClickHouse 版本化迁移；Prometheus + Grafana 指标与告警。
 
 ## 🏗️ 总体架构
 
@@ -137,7 +138,7 @@ WS 行情通道按 `user_vip.plan_type` 差频（per-conn 合并帧，丢旧保�
 | `apps/` | pc-web（React 19 + AntD + KLineCharts）、h5（React 19 + AntD Mobile）、admin（管理端） |
 | `bench/` | tick 模拟源、WS 压测客户端 |
 | `deploy/` | docker-compose（U0）、k8s、APISIX、初始化脚本 |
-| `migrations/` | MySQL / ClickHouse 版本化迁移 |
+| `migrations/` | PostgreSQL 18 / ClickHouse 版本化迁移 |
 | `observability/` | Prometheus / Grafana 配置 |
 | `scripts/` | K 线回填、对账、迁移 apply、备份/恢复、契约同步 |
 | `ai-query/` | AI 智能选股（NL2Condition + runner + 回归集，FastAPI） |
@@ -158,7 +159,7 @@ WS 行情通道按 `user_vip.plan_type` 差频（per-conn 合并帧，丢旧保�
 ### 行情最小链路（无需 Flink / biz-service）
 
 ```bash
-# 1. 启动基础设施（MySQL、Redis、Kafka、ClickHouse + Topic 初始化）
+# 1. 启动基础设施（PostgreSQL 18、Redis 8、Kafka、ClickHouse + Topic 初始化）
 docker compose -f deploy/docker-compose.yml up -d
 
 # 2. 生成契约代码（首次）
@@ -226,7 +227,7 @@ C→S {"type":"ack","deliveryId":"..."}              # 断线后 GET /api/v1/ale
 
 | 段 | 分配 |
 |---|---|
-| 23001–23020 | 基础设施：MySQL 23001 · Redis 23002 · Kafka 23003 · CK 23004/23005 · Flink UI 23006 · Prometheus 23007 · Grafana 23008 · Alertmanager 23009 · APISIX 23010/23011/23012 |
+| 23001–23020 | 基础设施：PostgreSQL 18 23001 · Redis 8 23002 · Kafka 23003 · CK 23004/23005 · Flink UI 23006 · Prometheus 23007 · Grafana 23008 · Alertmanager 23009 · APISIX 23010/23011/23012 |
 | 23021–23026 | 业务服务：hq-gateway 23021 · quote-push 23022 · notify 23023 · ws-gateway 23024 · outbox-publisher 23025 · biz-service 23026 |
 | 23031–23032 | 前端 dev：pc-web 23031 · h5 23032 |
 | 23041 | ai-query（NL2Condition，FastAPI） |
@@ -321,8 +322,8 @@ HQ_GATEWAY_KAFKA_BROKERS=localhost:23003 HQ_GATEWAY_SOURCE=eastmoney \
 | [00-总览](docs/00-总览.md) | 项目定位、技术指标、业务边界、文档导航 |
 | [01-需求规格说明书](docs/01-需求规格说明书.md) | 功能/非功能需求、PC/H5 功能矩阵、量化指标 |
 | [02-总体架构设计](docs/02-总体架构设计.md) | 分层架构、数据流、高可用/高性能/高并发专项 |
-| [03-架构决策记录-ADR](docs/03-架构决策记录-ADR.md) | 42 项关键决策及取舍理由 |
-| [04-数据模型与接口契约](docs/04-数据模型与接口契约.md) | Protobuf、Kafka Topic、MySQL/CK DDL、REST API、WS 协议 |
+| [03-架构决策记录-ADR](docs/03-架构决策记录-ADR.md) | 43 项关键决策及取舍理由 |
+| [04-数据模型与接口契约](docs/04-数据模型与接口契约.md) | Protobuf、Kafka Topic、PostgreSQL/CK DDL、REST API、WS 协议 |
 | [05-容量规划与性能压测方案](docs/05-容量规划与性能压测方案.md) | 容量推算、集群规格、6 类压测场景 |
 | [06-部署方案与演进路线](docs/06-部署方案与演进路线.md) | Compose 开发环境 → K8s 生产拓扑、里程碑 |
 | [07-设计基线与验收口径](docs/07-设计基线与验收口径.md) | 冻结架构、资源档位、协议语义与验收边界 |

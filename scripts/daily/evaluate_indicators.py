@@ -11,7 +11,7 @@ MA_REL(cross_up|cross_down)/CONSEC_UP/CONSEC_DOWN/BOLL(upper|lower)/RSI/MACD。
   py -3 scripts/daily/evaluate_indicators.py --rules 901,902
 环境：
   HQ_CLICKHOUSE_URL（默认 http://127.0.0.1:23004）、HQ_CLICKHOUSE_USER/PASSWORD、
-  EVAL_KAFKA（默认 127.0.0.1:23003）、EVAL_MYSQL_DSN
+  EVAL_KAFKA（默认 127.0.0.1:23003）、EVAL_PG_DSN
 """
 import argparse
 import json
@@ -22,9 +22,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daily"))
 from netguard import local_ck_query  # noqa: E402
 
-import pymysql  # noqa: E402
+import psycopg  # noqa: E402
 
-RULES_SQL = ("SELECT id, version, market, symbol, `condition` FROM alert_rule"
+RULES_SQL = ('SELECT id, version, market, symbol, "condition"::text FROM alert_rule'
              " WHERE rule_type = 'INDICATOR' AND status = 1")
 
 BARS_SQL = ("SELECT date, open, high, low, close, pre_close, pct_chg, volume, amount"

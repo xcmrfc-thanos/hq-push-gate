@@ -16,7 +16,7 @@ import (
 	"github.com/hqpush/gate/services/notify/internal/domain"
 )
 
-// Store alert-inbox 持久化接口（MySQL 适配实现）。
+// Store alert-inbox 持久化接口（PostgreSQL 适配实现）。
 type Store interface {
 	RuleByID(ctx context.Context, id int64) (*RuleRow, error)
 	InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error)

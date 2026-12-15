@@ -66,7 +66,7 @@
 
 | 编号 | 模块 | 交付内容 | 验收标准 |
 |---|---|---|---|
-| **P1-1** | `ai-query` | ① 新增 `POST /api/v1/ai/parse`（仅解析条件不查 CK，消除双查）；② `/ai/query`、`/ai/screen` 支持 `market` 与 `sort_by`（`pct_desc`/`pct_asc`/`amount_desc`/`volume_desc`/`last_desc`/`last_asc`，默认 `pct_desc`）；③ `clickhouse.py` 增加时间窗口分区裁剪（默认近 7 天），返回 `hit_reason`，并按 `symbol_meta`（MySQL 可降级）回填 `name` 与 `industry`；④ FastAPI 422 校验错误统一收口为 `{code:40001,msg,data}` 信封（销 `docs/12` 尾项）；⑤ `HQ_PROFILE=prod` 下关闭 `/docs` `/redoc` `/openapi.json` | `pytest` 全绿；覆盖 `parse`、`sort_by`、`hit_reason`、422 信封与 prod 关闭 docs |
+| **P1-1** | `ai-query` | ① 新增 `POST /api/v1/ai/parse`（仅解析条件不查 CK，消除双查）；② `/ai/query`、`/ai/screen` 支持 `market` 与 `sort_by`（`pct_desc`/`pct_asc`/`amount_desc`/`volume_desc`/`last_desc`/`last_asc`，默认 `pct_desc`）；③ `clickhouse.py` 增加时间窗口分区裁剪（默认近 7 天），返回 `hit_reason`，并按 `symbol_meta`（PostgreSQL 可降级）回填 `name` 与 `industry`；④ FastAPI 422 校验错误统一收口为 `{code:40001,msg,data}` 信封（销 `docs/12` 尾项）；⑤ `HQ_PROFILE=prod` 下关闭 `/docs` `/redoc` `/openapi.json` | `pytest` 全绿；覆盖 `parse`、`sort_by`、`hit_reason`、422 信封与 prod 关闭 docs |
 | **P1-2** | `biz-service` / `flink` / `shared` | 在不修改冻结 Protobuf `RuleType` 枚举的前提下，基于 `RuleType.INDICATOR` 扩展规则校验与 Flink 实时匹配：① `VOLUME` 支持 `>` 与 `<`；② `AMOUNT` 支持 `>`；③ `PCT_RANGE`（`low_pct`/`high_pct`/`direction`）；④ `COMPOSITE`（`all`/`any` 组合树，最大深度 2、单组 ≤10 项，递归匹配所有实时叶子）。同步更新 `tests/fixtures/conditions.v2.json` 单一事实源 | JUnit（biz-service + flink）、pytest、vitest 共享 fixture 全部通过 |
 | **P1-3** | `pc-web` / `h5` / `api-client` | ① `ScreenerPage` 支持渲染 `UnknownResult`（`explain`/`unsupported`/`off_topic` 提示卡片）；② AI 生成改走 `aiParse` + 单次 `aiScreen`；③ 新增排序选择器；④ 结果表补齐 **股票名称、成交额、命中原因**；⑤ `conditionToRuleInput` 与 `describeCondition` 支持全部 8 种条件及组合条件，解除订阅按钮禁用 | `biome ci`、`tsc --noEmit`、`vitest` 全绿 |
 | **P1-4** | `notify` / `biz-service` / `APISIX` / `K8s` | ① `SubscribeService` 放开 `channelPrefer` 支持 `dd`/`feishu`/`webhook`（校验绑定态）；② `OpenApiController` 订阅接口支持结构化 `ruleType` + `condition`（向下兼容旧 `riseThreshold`/`fallThreshold`）；③ `notify` 新增 `POST /internal/v1/hooks/test`（SSRF 校验 + 禁用 HTTP 自动重定向，返回对端状态码与耗时），`DeveloperController` 新增 `POST /api/v1/developer/config/test`；④ APISIX（compose + K8s）补 `/open/v1/*` 与 `/internal/hooks/*` 路由，并显式 **403 阻断公网 `/api/v1/admin/*`**；⑤ K8s 部署清单补齐 `HQ_INTERNAL_TOKEN` Secret 注入与 `HQ_PROFILE=prod`（销 `docs/13` P0-1） | Go `test`/`vet` 绿；Java 单测绿；网关配置校验无冲突 |
@@ -109,7 +109,7 @@
 | **P0-5** | 备份仅手动本机，缺定时/异地/PITR/恢复演练 | ❌ 待集群落地 | 排入 **U3 上线前基础设施批**（K8s 备份 CronJob + 对象存储归档） |
 | **P0-6** | 无 CD、无 staging/prod overlay、镜像固定 `0.1.0`、Gitee 无流水线 | ◐ **`staging`/`prod` overlay 与 `RUNBOOK-发布与回滚.md` 已落地（2026-12-15）** | Gitee CD 流水线按托管环境配置 |
 | **P0-7** | 附录 1~4 数据正确性缺陷（outbox 死信、notify 重投丢消息、主键撞键、配额并发） | ✅ **已于 12-01 `4edcd50` 全部修复**（含附录 5~6 与 Token 吊销；附录 7 于 `7f5b49d` 修复） | 已清零 |
-| **P0-8** | Spring Boot 3.4.2 EOL + 中间件镜像 EOL | ✅ **已升级（`5ca0357` + 2026-12-15）**：Spring Boot `3.5.16` LTS、Go `1.27.4`、MySQL `8.4` LTS | 已清零 |
+| **P0-8** | Spring Boot 3.4.2 EOL + 中间件镜像升级 | ✅ **已升级（`5ca0357` + ADR-043）**：Spring Boot `3.5.16` LTS、Go `1.27.4`、OLTP 全量迁移 **PostgreSQL 18**、缓存升级 **Redis 8** | 已清零 |
 | **P0-9** | TLS 自动签发监控 + 状态页/维护页 | ❌ 待修复 | 排入 **U3 上线前基础设施批**（cert-manager Issuer/Certificate 清单 + 网关维护开关） |
 
 ### 5.2 `docs/12` 历史功能尾项与环境验证项归口

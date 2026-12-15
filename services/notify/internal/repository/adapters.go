@@ -14,10 +14,10 @@ import (
 
 func formatSlot(slot uint32) string { return strconv.FormatUint(uint64(slot), 10) }
 
-// alertStore 适配 MySQLStore -> application.Store。
-type alertStore struct{ m *MySQLStore }
+// alertStore 适配 PGStore -> application.Store。
+type alertStore struct{ m *PGStore }
 
-func NewAlertStore(m *MySQLStore) application.Store { return &alertStore{m: m} }
+func NewAlertStore(m *PGStore) application.Store { return &alertStore{m: m} }
 
 func (a *alertStore) RuleByID(ctx context.Context, id int64) (*application.RuleRow, error) {
 	r, err := a.m.RuleByID(ctx, id)

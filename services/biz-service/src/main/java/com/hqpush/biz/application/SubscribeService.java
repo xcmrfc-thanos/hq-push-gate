@@ -43,7 +43,7 @@ public class SubscribeService {
     }
 
     /** 套餐读取：无 user_vip 记录按 free 默认（docs/10 §3.1）。B22：优先 Redis 缓存（VipCache），
-     *  未命中回源 MySQL 并回填。 */
+     *  未命中回源 PostgreSQL 并回填。 */
     public UserVip planOf(long userId) {
         String pt = cache.planType(userId);
         if (pt != null) {

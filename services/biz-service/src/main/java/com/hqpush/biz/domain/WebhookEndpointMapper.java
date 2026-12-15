@@ -25,7 +25,7 @@ public interface WebhookEndpointMapper {
             + "template_body, trading_hours_only, enabled) "
             + "VALUES (#{userId}, #{name}, #{endpointType}, #{url}, #{secret}, "
             + "#{templateBody}, #{tradingHoursOnly}, 1)")
-    @Options(useGeneratedKeys = true, keyProperty = "id")
+    @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insert(WebhookEndpoint ep);
 
     @Update("UPDATE user_webhook_endpoint SET name = #{name}, endpoint_type = #{endpointType}, "

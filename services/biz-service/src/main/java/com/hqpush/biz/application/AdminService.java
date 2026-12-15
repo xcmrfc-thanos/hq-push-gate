@@ -57,7 +57,7 @@ public class AdminService {
                 .body(Map.class);
     }
 
-    /** 批量造压测用户：用 AUTO_INCREMENT，不再用 MAX+1 顺延（修复并发撞键）。 */
+    /** 批量造压测用户：用 IDENTITY 自增，不再用 MAX+1 顺延（修复并发撞键）。 */
     public List<Long> createUsers(int count) {
         String password = "Bx-" + UUID.randomUUID();
         String hash = BCryptHash.of(password);
@@ -67,10 +67,10 @@ public class AdminService {
             rows.add(new Object[]{"bench_" + batchId + "_" + i, hash, "USER", 1});
         }
         int[] results = jdbc.batchUpdate(
-                "INSERT INTO `user` (username, password_hash, role, status) VALUES (?, ?, ?, ?)",
+                "INSERT INTO \"user\" (username, password_hash, role, status) VALUES (?, ?, ?, ?)",
                 rows);
-        // 回查 AUTO_INCREMENT 插入的 id（批量时取插后 MAX）
-        long maxId = jdbc.queryForObject("SELECT IFNULL(MAX(id),0) FROM `user` WHERE username LIKE ?",
+        // 回查自增插入的 id（批量时取插后 MAX）
+        long maxId = jdbc.queryForObject("SELECT COALESCE(MAX(id),0) FROM \"user\" WHERE username LIKE ?",
                 Long.class, "bench_" + batchId + "_%");
         List<Long> ids = new ArrayList<>(count);
         for (long v = maxId - results.length + 1; v <= maxId; v++) {
@@ -90,20 +90,20 @@ public class AdminService {
                     String.format(cond, threshold), 60, 1, 1L});
         }
         jdbc.batchUpdate(
-                "INSERT INTO alert_rule (user_id, market, symbol, rule_type, `condition`,"
-                        + " cooldown_sec, status, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO alert_rule (user_id, market, symbol, rule_type, \"condition\","
+                        + " cooldown_sec, status, version) VALUES (?, ?, ?, ?, CAST(? AS jsonb), ?, ?, ?)",
                 rows);
         return count;
     }
 
-    /** 链路观测汇总：CK 近 60s tick / 24h K线 + MySQL 用户与规则数。 */
+    /** 链路观测汇总：CK 近 60s tick / 24h K线 + PostgreSQL 用户与规则数。 */
     public Map<String, Object> metricsOverview() throws Exception {
         long ticks1m = ckCount("SELECT count() AS c FROM tick_local WHERE ts_ms >= {lo:Int64} FORMAT JSON",
                 Map.of("lo", System.currentTimeMillis() - 60_000));
         long klines24h = ckCount(
                 "SELECT count() AS c FROM kline_local WHERE begin_ts >= {lo:Int64} FORMAT JSON",
                 Map.of("lo", System.currentTimeMillis() - 24 * 3600_000L));
-        Long users = jdbc.queryForObject("SELECT COUNT(*) FROM user", Long.class);
+        Long users = jdbc.queryForObject("SELECT COUNT(*) FROM \"user\"", Long.class);
         Long rules = jdbc.queryForObject("SELECT COUNT(*) FROM alert_rule WHERE status = 1", Long.class);
         return Map.of(
                 "ticks_per_min", ticks1m,

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 数据备份（docs/12 §1.1 #16；docs/07 U0 验收项"数据备份"落地）。
-#   MySQL:      mysqldump --single-transaction 一致性快照 + gzip
+# 数据备份（docs/12 §1.1 #16 / ADR-043 PostgreSQL 18）。
+#   PostgreSQL: pg_dump -Fc 自定义压缩格式（一致性快照，支持并行 pg_restore）
 #   ClickHouse: ALTER TABLE ... FREEZE（本地硬链接快照，落盘在 CK 数据目录 shadow/ 下）
 # 恢复演练（每周，docs/08 §3.2）：
-#   MySQL: gunzip -c mysql_<db>.sql.gz | mysql -h<host> -P<port> -u<user> -p <db>
-#   CK:    freeze 产生的 shadow/bk_<stamp>/ 即分区硬链接，可 rsync 至 <table>/detached/ 后
-#          ALTER TABLE <t> ATTACH PARTITION（按 backup_name 元数据恢复）；演练需在本机试跑并记录耗时。
-# 用法：MYSQL_PASSWORD=... [BACKUP_DIR=...] [CH_PASSWORD=...] scripts/backup/backup.sh
+#   PG: PGPASSWORD=... pg_restore -h<host> -p<port> -U<user> -d<db> --clean --if-exists pg_<db>.dump
+#   CK: freeze 产生的 shadow/bk_<stamp>/ 即分区硬链接，可 rsync 至 <table>/detached/ 后
+#       ALTER TABLE <t> ATTACH PARTITION（按 backup_name 元数据恢复）。
+# 用法：PGPASSWORD=... [BACKUP_DIR=...] [CH_PASSWORD=...] scripts/backup/backup.sh
 # 凭据只从环境变量读取，脚本零默认密码字面量。
 set -euo pipefail
 
@@ -14,23 +14,25 @@ STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="${BACKUP_DIR:-./backups/$STAMP}"
 mkdir -p "$OUT_DIR"
 
-# ---- MySQL ----
-MYSQL_HOST="${MYSQL_HOST:-127.0.0.1}"
-MYSQL_PORT="${MYSQL_PORT:-23001}"
-MYSQL_USER="${MYSQL_USER:-hqpush}"
-MYSQL_PASSWORD="${MYSQL_PASSWORD:?MYSQL_PASSWORD required}"
-MYSQL_DB="${MYSQL_DB:-hqpush}"
-DUMP_BIN="${DUMP_BIN:-mysqldump}"
+# ---- PostgreSQL 18 ----
+PGHOST="${PGHOST:-${HQ_PG_HOST:-127.0.0.1}}"
+PGPORT="${PGPORT:-${HQ_PG_PORT:-23001}}"
+PGUSER="${PGUSER:-${HQ_PG_USER:-hqpush}}"
+PGPASSWORD="${PGPASSWORD:-${HQ_PG_PASSWORD:-}}"
+: "${PGPASSWORD:?PGPASSWORD (or HQ_PG_PASSWORD) required}"
+PGDATABASE="${PGDATABASE:-${HQ_PG_DB:-hqpush}}"
+DUMP_BIN="${DUMP_BIN:-pg_dump}"
 
-echo "[1/2] mysqldump $MYSQL_DB -> $OUT_DIR/mysql_${MYSQL_DB}.sql.gz"
-"$DUMP_BIN" -h"$MYSQL_HOST" -P"$MYSQL_PORT" -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" \
-  --single-transaction --routines --triggers "$MYSQL_DB" | gzip > "$OUT_DIR/mysql_${MYSQL_DB}.sql.gz"
+export PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE
+
+echo "[1/2] pg_dump $PGDATABASE -> $OUT_DIR/pg_${PGDATABASE}.dump"
+"$DUMP_BIN" -Fc --no-owner --no-privileges -f "$OUT_DIR/pg_${PGDATABASE}.dump" "$PGDATABASE"
 
 # ---- ClickHouse ----
 CH_URL="${CH_URL:-http://127.0.0.1:23004}"
 CH_USER="${CH_USER:-hqpush}"
 CH_PASSWORD="${CH_PASSWORD:-}"   # 空则匿名（dev 口径）
-CH_TABLES="${CH_TABLES:-tick_local kline_local}"
+CH_TABLES="${CH_TABLES:-tick_local kline_local stock_daily}"
 
 freeze() {
   local t="$1"

@@ -1,8 +1,8 @@
-"""llm_provider/llm_model 渠道仓库（aiomysql；docs/12 B16-A2）。
+"""llm_provider/llm_model 渠道仓库（psycopg 异步连接池；docs/12 B16-A2）。
 
 - list_channels(type)：JOIN 两表取 enabled 渠道，解密 api_key（v1:<kid>: 密文）；
 - 进程内 30s TTL 缓存（按 model_type 分桶），admin 写库后 invalidate() 即时生效；
-- 回退链：MySQL 无行/不可达/密钥未配 → env 单渠道（LLM_*，兼容现网）→ 空列表。
+- 回退链：PostgreSQL 无行/不可达/密钥未配 → env 单渠道（LLM_*，兼容现网）→ 空列表。
 安全口径：全部参数化查询（%s 占位，禁拼接）；base_url 读取时二次过 SSRF 校验。
 """
 from __future__ import annotations
@@ -12,7 +12,8 @@ import json
 import time
 from typing import Any
 
-import aiomysql
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from .llm import DEFAULT_USER_AGENT, Channel, channel_from_env, load_env
 from .secrets import SecretError, decrypt, validate_base_url
@@ -21,7 +22,7 @@ CACHE_TTL_SECONDS = 30.0
 
 
 class ChannelRepo:
-    def __init__(self, pool: aiomysql.Pool | None = None, env: dict[str, str] | None = None,
+    def __init__(self, pool: AsyncConnectionPool | None = None, env: dict[str, str] | None = None,
                  ttl: float = CACHE_TTL_SECONDS) -> None:
         self._pool = pool
         self._env = env if env is not None else load_env()
@@ -47,8 +48,8 @@ class ChannelRepo:
         if self._pool is None:
             return self._env_fallback()
         try:
-            async with self._pool.acquire() as conn:
-                async with conn.cursor(aiomysql.DictCursor) as cur:
+            async with self._pool.connection() as conn:
+                async with conn.cursor(row_factory=dict_row) as cur:
                     await cur.execute(
                         """
 SELECT m.id AS model_db_id, p.name AS provider_name, p.base_url,
@@ -61,7 +62,7 @@ ORDER BY m.weight DESC, m.id
                         (model_type,),
                     )
                     rows: list[dict[str, Any]] = list(await cur.fetchall())
-        except Exception:  # noqa: BLE001 MySQL 不可达/表未建 → env 回退，服务不中断
+        except Exception:  # noqa: BLE001 PostgreSQL 不可达/表未建 → env 回退，服务不中断
             return self._env_fallback()
         if not rows:
             return self._env_fallback()

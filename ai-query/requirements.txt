@@ -2,7 +2,8 @@ fastapi==0.128.8
 uvicorn[standard]==0.39.0
 httpx==0.28.1
 redis==7.0.1
-aiomysql==0.3.2
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
 cryptography==50.0.2
 prometheus-client==0.26.0
 pydantic==2.13.5

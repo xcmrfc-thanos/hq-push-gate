@@ -1,5 +1,5 @@
 # 生产网络隔离基线（docs/13 P0-3 收口）：
-# 1. ns-infra（MySQL/Redis/Kafka/ClickHouse）默认拒绝所有入站，仅放行集群内业务命名空间；
+# 1. ns-infra（PostgreSQL 18/Redis 8/Kafka/ClickHouse）默认拒绝所有入站，仅放行集群内业务命名空间；
 # 2. ns-push（notify/ws-gateway）出站显式屏蔽 169.254.169.254/32（云元数据）与 RFC1918 私网段，
 #    从基础设施出口层彻底兜底用户自定义 Webhook 的 DNS 重绑定 SSRF。
 ---
@@ -35,7 +35,7 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
-    # 放行访问集群内基础设施（MySQL/Redis/Kafka）
+    # 放行访问集群内基础设施（PostgreSQL/Redis/Kafka）
     - to:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: ns-infra }

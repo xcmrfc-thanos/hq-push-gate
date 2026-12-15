@@ -4,7 +4,7 @@
 
 1. `kubectl apply -k 00-platform/` —— 命名空间、ResourceQuota、PriorityClass（realtime 最高）
 2. 前置 Operator（外部安装，见下方清单）
-3. `kubectl apply -k 40-stateful/` —— 有状态组件 CR（Kafka/CK/Flink/Redis；MySQL 走云托管）
+3. `kubectl apply -k 40-stateful/` —— 有状态组件 CR（PostgreSQL 18 / Redis 8 / Kafka / CK / Flink）
 4. `kubectl apply -k 10-config/ && kubectl apply -k 20-workloads/ && kubectl apply -k 30-jobs/`
 5. 边缘：`50-edge/` APISIX Ingress Controller Helm values（外置安装，values 对齐 docs/07 §2 冻结语义）
 
@@ -17,7 +17,7 @@
 | Flink | Flink Kubernetes Operator | helm install flink-kubernetes-operator |
 | Redis | Redis Operator（OT-Container-Kit） | helm install redis-operator |
 | Doris | Doris Operator | U2 启用归档时安装（docs/09） |
-| MySQL | 云托管（或 mysql-operator + Orchestrator） | 半同步主从，业务侧仅 DSN |
+| PostgreSQL 18 | CloudNativePG（或云托管 RDS PG 18） | `kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.26/releases/cnpg-1.26.0.yaml` |
 
 ## 镜像
 
