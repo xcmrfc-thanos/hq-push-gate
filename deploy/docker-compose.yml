@@ -11,7 +11,7 @@ name: hq-push-gate
 
 services:
   mysql:
-    image: mysql:8.0
+    image: mysql:8.4
     environment:
       TZ: Asia/Shanghai # 与宿主机 Go 进程时区对齐：outbox next_retry_at 用本地时间写，NOW() 必须
                         # 同口径否则重试永不触发（2026-09-07 联调实测修复）
@@ -20,7 +20,7 @@ services:
       MYSQL_USER: hqpush
       MYSQL_PASSWORD: hqpush
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
-    ports: ["23001:3306"]
+    ports: ["127.0.0.1:23001:3306"]
     volumes:
       - mysql_data:/var/lib/mysql
       - ../migrations/mysql:/docker-entrypoint-initdb.d:ro
@@ -32,7 +32,7 @@ services:
 
   redis:
     image: redis:7.4-alpine
-    ports: ["23002:6379"]
+    ports: ["127.0.0.1:23002:6379"]
     volumes: [redis_data:/data]
     command: ["redis-server", "--appendonly", "yes"]
     healthcheck:
@@ -43,7 +43,7 @@ services:
 
   kafka:
     image: apache/kafka:4.1.0
-    ports: ["23003:9092"]
+    ports: ["127.0.0.1:23003:9092"]
     extra_hosts: ["host.docker.internal:host-gateway"] # 容器内管理工具解析广播地址
     environment:
       KAFKA_NODE_ID: 1
@@ -115,7 +115,7 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:26.3
-    ports: ["23004:8123", "23005:9000"]
+    ports: ["127.0.0.1:23004:8123", "127.0.0.1:23005:9000"]
     environment:
       CLICKHOUSE_USER: hqpush
       CLICKHOUSE_PASSWORD: hqpush

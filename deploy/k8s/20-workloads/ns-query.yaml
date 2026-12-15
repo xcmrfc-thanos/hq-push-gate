@@ -1,4 +1,4 @@
-# ns-query：业务 API（biz-service，Spring Boot 3.4）
+# ns-query：业务 API（biz-service，Spring Boot 3.5）
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -27,6 +27,12 @@ spec:
             - name: HQ_JWT_SECRET
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_JWT_SECRET }
+            - name: HQ_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_INTERNAL_TOKEN }
+            - name: HQ_MASTER_KEYS
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_MASTER_KEYS }
             - name: HQ_MYSQL_PASSWORD
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_MYSQL_PASSWORD }

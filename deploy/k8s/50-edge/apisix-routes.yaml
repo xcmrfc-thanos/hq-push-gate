@@ -34,6 +34,63 @@ spec:
         type: jwtAuth
         jwtAuth: { key: hqweb-key }
 ---
+# 运维管理面：公网网关显式 403 阻断（P0-1 收口，仅内网访问）
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: admin-deny
+  namespace: ns-query
+spec:
+  http:
+    - name: admin-deny
+      match: { paths: ["/api/v1/admin/*"] }
+      backends:
+        - serviceName: biz-service
+          servicePort: 23026
+      plugins:
+        - name: fault-injection
+          enable: true
+          config:
+            abort:
+              http_status: 403
+              body: "forbidden"
+---
+# 开放平台：/open/v1/* 由 biz-service 执行 AK/SK + timestamp/nonce 防重放验签与 per-AK 限流
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: open-api
+  namespace: ns-query
+spec:
+  http:
+    - name: open-api
+      match: { paths: ["/open/v1/*"] }
+      backends:
+        - serviceName: biz-service
+          servicePort: 23026
+      plugins:
+        - name: limit-count
+          enable: true
+          config: { count: 120, time_window: 60, rejected_code: 429, key: remote_addr }
+---
+# 服务商回调：/internal/hooks/* 独立开路由，由 notify 校验 X-Hook-Sign（其余 /internal/* 不暴露公网）
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: notify-provider-hooks
+  namespace: ns-push
+spec:
+  http:
+    - name: notify-provider-hooks
+      match: { paths: ["/internal/hooks/*"] }
+      backends:
+        - serviceName: notify
+          servicePort: 23023
+      plugins:
+        - name: limit-count
+          enable: true
+          config: { count: 60, time_window: 60, rejected_code: 429, key: remote_addr }
+---
 # AI 选股：浏览器请求 /api/v1/ai/*（比 /api/* 更深的前缀优先命中），转 ai-query
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute

@@ -43,6 +43,32 @@ routes:
     plugins:
       jwt-auth: {}
 
+  # ---- 运维管理面：严禁经公网暴露，显式 403（P0-1 收口，仅内网直连或内网网关访问）----
+  - uri: /api/v1/admin/*
+    name: admin-deny
+    upstream:
+      nodes:
+        "127.0.0.1:1": 1
+    plugins:
+      fault-injection:
+        abort:
+          http_status: 403
+          body: "forbidden"
+
+  # ---- 开放平台 /open/v1/*：AK/SK 防重放签名由 biz-service 校验，边缘仅做 IP 限流（docs/11 §4 & docs/14 P1-4）----
+  - uri: /open/v1/*
+    name: open-api
+    upstream:
+      nodes:
+        "biz-service:23026": 1
+      type: roundrobin
+    plugins:
+      limit-count:
+        count: 120
+        time_window: 60
+        rejected_code: 429
+        key: remote_addr
+
   # ---- AI 选股：浏览器请求 /api/v1/ai/*（与 vite dev 代理同口径），比 /api/* 更深的前缀优先命中，转 ai-query ----
   - uri: /api/v1/ai/*
     name: ai-query-api
@@ -94,6 +120,20 @@ routes:
       limit-req:
         rate: 5
         burst: 2
+        rejected_code: 429
+        key: remote_addr
+
+  # ---- 服务商回调 /internal/hooks/*：优先于 /internal/* 命中，由 notify 校验 X-Hook-Sign（docs/11 §4）----
+  - uri: /internal/hooks/*
+    name: notify-provider-hooks
+    upstream:
+      nodes:
+        "host.docker.internal:23023": 1
+      type: roundrobin
+    plugins:
+      limit-count:
+        count: 60
+        time_window: 60
         rejected_code: 429
         key: remote_addr
 

@@ -1,4 +1,4 @@
-# ns-offline：归档与离线任务（无 HTTP 服务的批处理型工作负载）
+# ns-offline：归档与离线任务（暴露 /healthz /readyz /metrics 探针与指标端口）
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -19,11 +19,18 @@ spec:
       containers:
         - name: app
           image: ghcr.io/hqpush/ingest-worker:0.1.0
+          ports:
+            - { containerPort: 23027, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
-          env:
-            - name: INGEST_CLICKHOUSE_DSN
-              value: clickhouse://clickhouse-hq.ns-infra.svc:9000/default?username=hqpush&password=hqpush
+          readinessProbe:
+            httpGet: { path: /readyz, port: 23027 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 23027 }
+            initialDelaySeconds: 10
+            periodSeconds: 15
           resources:
             requests: { cpu: 250m, memory: 256Mi }
             limits: { cpu: 500m, memory: 512Mi }
@@ -57,8 +64,18 @@ spec:
       containers:
         - name: app
           image: ghcr.io/hqpush/outbox-publisher:0.1.0
+          ports:
+            - { containerPort: 23025, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 23025 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 23025 }
+            initialDelaySeconds: 10
+            periodSeconds: 15
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: 250m, memory: 256Mi }

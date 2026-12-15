@@ -4,10 +4,12 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
@@ -60,6 +62,18 @@ func main() {
 	if ck != nil {
 		go runKlineArchive(ctx, cfg, ck, log)
 	}
+
+	// 暴露 /healthz /readyz /metrics（docs/13 P0-4 & 探针补齐）
+	r := gin.New()
+	r.Use(gin.Recovery())
+	metrics.RegisterGin(r, func(context.Context) bool { return ck != nil || cfg.ClickHouseDSN == "" })
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Error("metrics server failed", "addr", cfg.HTTPAddr, "err", err)
+		}
+	}()
+	defer func() { _ = srv.Close() }()
 
 	// tick 批量缓冲
 	batch := make([]repository.TickRow, 0, cfg.BatchSize)

@@ -6,6 +6,7 @@ import (
 
 // Config ingest-worker 配置（前缀 INGEST_）。
 type Config struct {
+	HTTPAddr      string // 健康检查与 Prometheus 指标监听端口（默认 :23027）
 	KafkaBrokers  []string
 	GroupID       string
 	ClickHouseDSN string // 为空则跳过 CK 写入（纯实时演示模式，docs/08 §3.1）
@@ -17,6 +18,7 @@ type Config struct {
 func Load() Config {
 	e := configx.New("INGEST")
 	return Config{
+		HTTPAddr:      e.Str("HTTP_ADDR", ":23027"),
 		KafkaBrokers:  e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
 		GroupID:       e.Str("GROUP_ID", "ingest-worker"),
 		ClickHouseDSN: e.Str("CLICKHOUSE_DSN", "clickhouse://127.0.0.1:23005/default?username=hqpush&password=hqpush"),

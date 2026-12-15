@@ -5,7 +5,7 @@ groups:
   - name: hq-availability
     rules:
       - alert: ServiceDown
-        expr: up{job=~"hq-gateway|quote-push|notify|ws-gateway"} == 0
+        expr: up{job=~"hq-gateway|quote-push|notify|ws-gateway|outbox-publisher|biz-service|ingest-worker|ai-query"} == 0
         for: 1m
         labels:
           severity: critical

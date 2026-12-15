@@ -1,0 +1,74 @@
+# 生产网络隔离基线（docs/13 P0-3 收口）：
+# 1. ns-infra（MySQL/Redis/Kafka/ClickHouse）默认拒绝所有入站，仅放行集群内业务命名空间；
+# 2. ns-push（notify/ws-gateway）出站显式屏蔽 169.254.169.254/32（云元数据）与 RFC1918 私网段，
+#    从基础设施出口层彻底兜底用户自定义 Webhook 的 DNS 重绑定 SSRF。
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: infra-allow-internal-only
+  namespace: ns-infra
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { hq-tier: app }
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: notify-egress-ssrf-guard
+  namespace: ns-push
+spec:
+  podSelector:
+    matchLabels: { app: notify }
+  policyTypes: [Egress]
+  egress:
+    # 放行集群 DNS
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # 放行访问集群内基础设施（MySQL/Redis/Kafka）
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-infra }
+    # 放行出站公网 HTTPS（443）与 SMTP（465/587），排除私网与云元数据地址（防 DNS 重绑定）
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+      ports:
+        - { protocol: TCP, port: 443 }
+        - { protocol: TCP, port: 465 }
+        - { protocol: TCP, port: 587 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: query-default-ingress
+  namespace: ns-query
+spec:
+  podSelector:
+    matchLabels: { app: biz-service }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-push }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-ai }
+        - podSelector: {}
+      ports:
+        - { protocol: TCP, port: 23026 }

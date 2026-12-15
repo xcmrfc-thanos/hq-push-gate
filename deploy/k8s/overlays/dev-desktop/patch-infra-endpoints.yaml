@@ -5,6 +5,7 @@ kind: ConfigMap
 metadata:
   name: infra-endpoints
 data:
+  HQ_PROFILE: "dev"
   HQ_GATEWAY_KAFKA_BROKERS: host.docker.internal:23003
   QUOTE_PUSH_KAFKA_BROKERS: host.docker.internal:23003
   QUOTE_PUSH_REDIS_ADDR: host.docker.internal:23002
@@ -22,6 +23,7 @@ data:
   HQ_REDIS_PORT: "23002"
   HQ_GATEWAY_URL: http://hq-gateway.ns-realtime.svc:23021
   HQ_NOTIFY_URL: http://notify.ns-push.svc:23023
+  HQ_AI_URL: http://host.docker.internal:23041
   INGEST_KAFKA_BROKERS: host.docker.internal:23003
   INGEST_CLICKHOUSE_DSN: "clickhouse://host.docker.internal:23005/default?username=hqpush&password=hqpush"
   OUTBOX_PUB_KAFKA_BROKERS: host.docker.internal:23003

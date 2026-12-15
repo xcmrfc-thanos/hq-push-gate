@@ -4,26 +4,31 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: ns-realtime
+  labels: { hq-tier: app }
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ns-push
+  labels: { hq-tier: app }
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ns-query
+  labels: { hq-tier: app }
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ns-ai
+  labels: { hq-tier: app }
 ---
 apiVersion: v1
 kind: Namespace
 metadata:
   name: ns-offline
+  labels: { hq-tier: app }
 ---
 apiVersion: v1
 kind: Namespace
