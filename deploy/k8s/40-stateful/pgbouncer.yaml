@@ -1,0 +1,44 @@
+# 可选：CloudNativePG Pooler（PgBouncer）连接池（docs/13 二「连接池」/ docs/ops/terraform.md）
+# 默认不纳入 40-stateful/kustomization.yaml，由集成发布时确认后加入 resources。
+# 前置：CNPG Operator >= 1.20（Pooler CRD 已含于 cnpg-1.26.0 清单）；pg-hq 集群已就绪。
+# 连接预算（初始）：notify 20 + outbox 10 + ai-query 5 + biz Hikari 10 ≈ 45；pooler 提供
+# pg-hq-pooler.ns-infra.svc:5432 (type=rw, transaction pooling)，target PG max_connections=300。
+# 注意：transaction pooling 不支持会话级状态（SET/LISTEN/advisory session lock 等），
+# biz-service/notify/outbox 如使用 session 特性需切 session 模式或直连 pg-hq-rw；apply.sh 迁移
+# 使用 pg_advisory_xact_lock（事务级，兼容 transaction pooling），但仍建议迁移直连 pg-hq-rw。
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Pooler
+metadata:
+  name: pg-hq-pooler
+  namespace: ns-infra
+  labels: { app: pg-hq-pooler }
+spec:
+  cluster:
+    name: pg-hq
+  instances: 2
+  type: rw # rw 路由到主库；只读池可另建 type: ro 指向 pg-hq-ro
+  pgbouncer:
+    poolMode: transaction
+    parameters:
+      max_client_conn: "1000"
+      default_pool_size: "50"
+      reserve_pool_size: "10"
+      reserve_pool_timeout: "5"
+      max_db_connections: "200"
+      server_idle_timeout: "60"
+      server_lifetime: "3600"
+  template:
+    metadata:
+      labels: { app: pg-hq-pooler }
+    spec:
+      containers:
+        - name: pgbouncer
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+      terminationGracePeriodSeconds: 30
+---
+# 提示：CNPG Pooler 会自动创建 Service pg-hq-pooler（端口 5432）；应用连接串将
+# pg-hq-rw.ns-infra.svc 替换为 pg-hq-pooler.ns-infra.svc 即可（需先在预发验证
+# transaction pooling 兼容性，再滚动更新 10-config/infra.yaml）。

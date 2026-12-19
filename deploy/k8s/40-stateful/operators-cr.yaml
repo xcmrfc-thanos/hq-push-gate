@@ -202,6 +202,10 @@ spec:
         compression: gzip
   storage:
     size: 100Gi
+  # 连接预算：300 = 应用直连 + PgBouncer pool（见 40-stateful/pgbouncer.yaml 与 docs/ops/terraform.md）
+  postgresql:
+    parameters:
+      max_connections: "300"
   resources:
     requests: { cpu: "1", memory: 2Gi }
     limits: { cpu: "4", memory: 8Gi }
@@ -222,9 +226,61 @@ spec:
         accessModes: [ReadWriteOnce]
         resources: { requests: { storage: 20Gi } }
 ---
-# Flink：Kubernetes Operator，HA + 增量 checkpoint（docs/06 §3.2）
+# Flink：Kubernetes Operator，K8s HA + S3 状态（checkpoint/savepoint/HA metadata）（docs/06 §3.2）
 # 作业：TickRuleJob（规则）与 KlineJob（1m 聚合）；镜像由 CI 产出（flink-shaded jar 内置）
 # 归属 ns-realtime（docs/02 §8 资源隔离：Flink 属实时池；B24 由 ns-offline 迁入）
+# HA 存储目录：high-availability.type=kubernetes（leader 选举走 ConfigMap + storageDir 元数据），
+# state.checkpoints.dir / savepoints.dir 落 hq-flink-ckpt，HA 元数据落 hq-flink-ha（S3 桶见 infra/terraform）。
+# S3 凭据经 flink-s3-credentials Secret 注入（或 IRSA 注解替代，见 docs/ops/terraform.md）。
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: flink
+  namespace: ns-realtime
+  labels: { app: flink }
+---
+# Flink Kubernetes HA 需要 ConfigMap 进行 leader 选举与恢复元数据；含 Pod/Service/Lease 读写用于 operator 协作。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flink-ha
+  namespace: ns-realtime
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps", "pods", "services"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: flink-ha
+  namespace: ns-realtime
+subjects:
+  - kind: ServiceAccount
+    name: flink
+    namespace: ns-realtime
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: flink-ha
+---
+# S3 凭据骨架（30-jobs/backup 同理）：由流水线/External Secrets 注入，禁止入库；IRSA 模式可移除静态 Secret 引用。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: flink-s3-credentials
+  namespace: ns-realtime
+  labels: { app: flink }
+type: Opaque
+stringData:
+  access-key-id: ""
+  secret-access-key: ""
+  region: ""
+---
 apiVersion: flink.apache.org/v1beta1
 kind: FlinkDeployment
 metadata:
@@ -235,13 +291,44 @@ spec:
   flinkVersion: v1_20
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"
-    state.checkpoints.dir: s3://hq-flink-ckpt/tick-rule/checkpoints
+    # ---- HA：Kubernetes leader election + 独立 S3 HA 目录 ----
+    high-availability.type: kubernetes
+    high-availability.storageDir: s3://hq-flink-ha/tick-rule/ha
+    high-availability.cluster-id: /default/tick-rule
+    # ---- 状态与 checkpoint（EXACTLY_ONCE + 增量 RocksDB + 取消保留）----
+    state.backend.type: rocksdb
     state.backend.incremental: "true"
+    state.checkpoint-storage: filesystem
+    state.checkpoints.dir: s3://hq-flink-ckpt/tick-rule/checkpoints
+    state.savepoints.dir: s3://hq-flink-ckpt/tick-rule/savepoints
+    execution.checkpointing.mode: EXACTLY_ONCE
     execution.checkpointing.interval: "30s"
+    execution.checkpointing.min-pause: "10s"
+    execution.checkpointing.timeout: "10min"
+    execution.checkpointing.max-concurrent-checkpoints: "1"
+    execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+    kubernetes.jobmanager.service-account: flink
     metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
     metrics.reporter.prom.port: "9250"
     metrics.job.status.enable: "ALL"
   serviceAccount: flink
+  podTemplate:
+    spec:
+      containers:
+        - name: flink-main-container
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: access-key-id }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: secret-access-key }
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: region, optional: true }
+            - name: AWS_DEFAULT_REGION
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: region, optional: true }
   jobManager:
     resource: { memory: 2048m, cpu: 1 }
     highAvailabilityEnabled: true
@@ -263,13 +350,44 @@ spec:
   flinkVersion: v1_20
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"
-    state.checkpoints.dir: s3://hq-flink-ckpt/kline/checkpoints
+    # ---- HA：Kubernetes leader election + 独立 S3 HA 目录 ----
+    high-availability.type: kubernetes
+    high-availability.storageDir: s3://hq-flink-ha/kline/ha
+    high-availability.cluster-id: /default/kline
+    # ---- 状态与 checkpoint（EXACTLY_ONCE + 增量 RocksDB + 取消保留）----
+    state.backend.type: rocksdb
     state.backend.incremental: "true"
+    state.checkpoint-storage: filesystem
+    state.checkpoints.dir: s3://hq-flink-ckpt/kline/checkpoints
+    state.savepoints.dir: s3://hq-flink-ckpt/kline/savepoints
+    execution.checkpointing.mode: EXACTLY_ONCE
     execution.checkpointing.interval: "30s"
+    execution.checkpointing.min-pause: "10s"
+    execution.checkpointing.timeout: "10min"
+    execution.checkpointing.max-concurrent-checkpoints: "1"
+    execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+    kubernetes.jobmanager.service-account: flink
     metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
     metrics.reporter.prom.port: "9250"
     metrics.job.status.enable: "ALL"
   serviceAccount: flink
+  podTemplate:
+    spec:
+      containers:
+        - name: flink-main-container
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: access-key-id }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: secret-access-key }
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: region, optional: true }
+            - name: AWS_DEFAULT_REGION
+              valueFrom:
+                secretKeyRef: { name: flink-s3-credentials, key: region, optional: true }
   jobManager:
     resource: { memory: 2048m, cpu: 1 }
     highAvailabilityEnabled: true

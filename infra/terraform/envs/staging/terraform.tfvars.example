@@ -1,0 +1,48 @@
+# 预发环境变量示例（与 prod 拓扑一致，规模/保留期降低；禁止提交真实密钥）
+project     = "hq-push-gate"
+environment = "staging"
+aws_region  = "ap-northeast-1"
+
+vpc_cidr             = "10.30.0.0/16"
+availability_zones   = ["ap-northeast-1a", "ap-northeast-1c"]
+public_subnet_cidrs  = ["10.30.0.0/20", "10.30.16.0/20"]
+private_subnet_cidrs = ["10.30.48.0/20", "10.30.64.0/20"]
+enable_nat_gateway   = true
+
+domain_name        = "staging.hqpush.example.com"
+api_domain_name    = "api.staging.hqpush.example.com"
+status_domain_name = "status.staging.hqpush.example.com"
+ws_domain_name     = "ws.staging.hqpush.example.com"
+create_dns_zone    = true
+route53_zone_id    = ""
+apisix_lb_dns_name = "REPLACE_WITH_APISIX_LB_DNS_NAME"
+
+rds_identifier                 = "hq-pg-staging"
+rds_instance_class             = "db.t4g.medium"
+rds_engine_version             = "18"
+rds_parameter_group_family     = "postgres18"
+rds_allocated_storage          = 50
+rds_max_allocated_storage      = 200
+rds_multi_az                   = false
+rds_backup_retention_days      = 7
+rds_deletion_protection        = false
+rds_skip_final_snapshot        = true
+rds_kms_key_arn                = null
+rds_manage_master_user_password = true
+db_name                        = "hqpush"
+db_username                    = "hqpush"
+db_port                        = 5432
+
+s3_pg_backup_bucket_name   = "hq-pg-backup-staging"
+s3_db_backup_bucket_name   = "hq-db-backup-staging"
+s3_flink_ckpt_bucket_name  = "hq-flink-ckpt-staging"
+s3_flink_ha_bucket_name    = "hq-flink-ha-staging"
+backup_retention_days      = 7
+flink_ckpt_retention_days  = 14
+s3_kms_key_arn             = null
+s3_force_destroy           = true
+s3_allowed_principals      = []
+
+enable_s3_iam_roles = false
+oidc_provider_arn   = ""
+oidc_provider_url   = ""

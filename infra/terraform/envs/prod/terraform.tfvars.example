@@ -1,0 +1,53 @@
+# 生产环境变量示例（复制为 terraform.tfvars 后按账号/区域填写；禁止提交真实密钥/邮箱）
+project     = "hq-push-gate"
+environment = "prod"
+aws_region  = "ap-northeast-1"
+
+# 网络（按 EKS/节点实际规划调整；public/private 数量必须等于 availability_zones 数量）
+vpc_cidr             = "10.20.0.0/16"
+availability_zones   = ["ap-northeast-1a", "ap-northeast-1c", "ap-northeast-1d"]
+public_subnet_cidrs  = ["10.20.0.0/20", "10.20.16.0/20", "10.20.32.0/20"]
+private_subnet_cidrs = ["10.20.48.0/20", "10.20.64.0/20", "10.20.80.0/20"]
+enable_nat_gateway   = true
+
+# DNS（占位域名替换为真实域名；records 由 APISIX LoadBalancer DNS 驱动）
+domain_name        = "hqpush.example.com"
+api_domain_name    = "api.hqpush.example.com"
+status_domain_name = "status.hqpush.example.com"
+ws_domain_name     = "ws.hqpush.example.com"
+create_dns_zone    = true
+route53_zone_id    = ""
+apisix_lb_dns_name = "REPLACE_WITH_APISIX_LB_DNS_NAME"
+
+# RDS PostgreSQL 18（确认目标区域支持对应 engine_version/family；multi_az 生产必须 true）
+rds_identifier                 = "hq-pg-prod"
+rds_instance_class             = "db.m7g.large"
+rds_engine_version             = "18"
+rds_parameter_group_family     = "postgres18"
+rds_allocated_storage          = 200
+rds_max_allocated_storage      = 1000
+rds_multi_az                   = true
+rds_backup_retention_days      = 14
+rds_deletion_protection        = true
+rds_skip_final_snapshot        = false
+rds_kms_key_arn                = null
+rds_manage_master_user_password = true
+db_name                        = "hqpush"
+db_username                    = "hqpush"
+db_port                        = 5432
+
+# S3（桶名必须全局唯一；与 K8s 清单中的 bucket 名称保持一致或同步修改清单）
+s3_pg_backup_bucket_name   = "hq-pg-backup"
+s3_db_backup_bucket_name   = "hq-db-backup"
+s3_flink_ckpt_bucket_name  = "hq-flink-ckpt"
+s3_flink_ha_bucket_name    = "hq-flink-ha"
+backup_retention_days      = 14
+flink_ckpt_retention_days  = 0
+s3_kms_key_arn             = null
+s3_force_destroy           = false
+s3_allowed_principals      = []
+
+# IRSA（可选；EKS OIDC 就绪后开启，替代静态 S3 AK/SK 写入 K8s Secret）
+enable_s3_iam_roles = false
+oidc_provider_arn   = ""
+oidc_provider_url   = ""
