@@ -50,10 +50,11 @@ spec:
           env:
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
-            # 可信代理：APISIX/集群 Pod CIDR + 回环（按实际 CNI/Terraform VPC 调整；禁止 0.0.0.0/0，
+            # 可信代理：base 默认仅回环（与 runtime 默认一致）；staging/prod overlay 通过
+            # patch-ai-trusted-proxies.yaml 注入实际 APISIX/集群 Pod CIDR（禁止 0.0.0.0/0，
             # 否则直连客户端可伪造 XFF/X-User-Id 并使按用户 LLM 配额失效，见 docs/ops/apisix-gateway.md §7）
             - name: HQ_TRUSTED_PROXIES
-              value: "10.20.0.0/16,127.0.0.1,::1"
+              value: "127.0.0.1,::1"
             # OTLP span 导出（runtime OTel SDK；未注入时保持 trace_id/traceparent 透传日志）
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://otel-collector.ns-infra.svc:4317"

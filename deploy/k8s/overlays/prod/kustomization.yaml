@@ -48,3 +48,4 @@ patches:
     target:
       kind: ConfigMap
       name: infra-endpoints
+  - path: patch-ai-trusted-proxies.yaml

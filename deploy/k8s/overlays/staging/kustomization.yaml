@@ -50,3 +50,4 @@ patches:
       kind: ConfigMap
       name: infra-endpoints
   - path: patch-staging-scale.yaml
+  - path: patch-ai-trusted-proxies.yaml

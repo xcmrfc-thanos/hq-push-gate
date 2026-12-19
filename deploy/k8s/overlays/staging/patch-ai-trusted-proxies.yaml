@@ -1,0 +1,15 @@
+# ai-query 可信代理覆盖（按环境替换为实际 APISIX/集群 Pod CIDR + 回环；禁止 0.0.0.0/0）。
+# 例如集群 Pod CIDR 为 10.20.0.0/16；部署前由发布/运维按 CNI 或 Terraform VPC 输出调整本文件。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-query
+  namespace: ns-ai
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          env:
+            - name: HQ_TRUSTED_PROXIES
+              value: "10.20.0.0/16,127.0.0.1,::1"
