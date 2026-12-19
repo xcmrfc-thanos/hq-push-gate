@@ -46,6 +46,13 @@ spec:
             - { containerPort: 23027, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "ingest-worker"
           readinessProbe:
             httpGet: { path: /readyz, port: 23027 }
             initialDelaySeconds: 5
@@ -123,6 +130,13 @@ spec:
             - { containerPort: 23025, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "outbox-publisher"
           readinessProbe:
             httpGet: { path: /readyz, port: 23025 }
             initialDelaySeconds: 5

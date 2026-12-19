@@ -56,6 +56,12 @@ spec:
           env:
             - name: HQ_GATEWAY_SOURCE
               value: "off"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "hq-gateway"
           readinessProbe:
             httpGet: { path: /readyz, port: 23021 }
             initialDelaySeconds: 3
@@ -163,6 +169,13 @@ spec:
             - { containerPort: 23022, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "quote-push"
           readinessProbe:
             httpGet: { path: /readyz, port: 23022 }
             initialDelaySeconds: 3

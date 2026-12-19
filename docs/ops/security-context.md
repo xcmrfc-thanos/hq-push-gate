@@ -131,3 +131,12 @@ groups:
 
 - `deploy/k8s/30-jobs/kline-reconcile.yaml` CronJob 的 securityContext / 资源/标签加固由 @infra 负责（本包不越界修改）；建议复用本文 §1 口径（CronJob 容器同样需要 `runAsNonRoot`、`allowPrivilegeEscalation: false`、`drop: ALL`、`seccompProfile: RuntimeDefault`，若脚本需写临时文件则挂 `/tmp` emptyDir 或 `readOnlyRootFilesystem: false` 并说明原因）。
 - `deploy/k8s/40-stateful/` 中 `kafka-exporter`、`otel-collector`、`tempo` 等基础设施 Deployment 的 securityContext/资源加固由 @infra/@obs 在各自作用域补齐（本包 20-workloads 的 9 个业务 Deployment 已全部完成；prod overlay 渲染校验仅对业务工作负载断言）。
+
+## 7. runtime 部署侧注入（20-workloads）
+
+按 `docs/ops/apisix-gateway.md` §7 与 `docs/ops/observability-and-ai-quota.md`，本包已在 `20-workloads` 注入：
+
+- **ai-query**：`HQ_TRUSTED_PROXIES=10.20.0.0/16,127.0.0.1,::1`（**占位值，上线前必须按实际 APISIX/集群 Pod CIDR 调整，禁止 `0.0.0.0/0`**）、`OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector.ns-infra.svc:4317`、`OTEL_EXPORTER_OTLP_PROTOCOL=grpc`、`OTEL_SERVICE_NAME=ai-query`。
+- **6 个 Go 服务**（hq-gateway / quote-push / ws-gateway / notify / ingest-worker / outbox-publisher）：同样注入 `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_PROTOCOL` / `OTEL_SERVICE_NAME`（未注入时仅保持 trace_id/traceparent 日志与头透传）。
+- **ws-gateway**：`WS_GATEWAY_MAX_CONNS=200000`、`WS_GATEWAY_PING_INTERVAL=30s`、`WS_GATEWAY_READ_TIMEOUT=90s`、`WS_GATEWAY_DRAIN_GRACE=10s`；`terminationGracePeriodSeconds=60` 已满足 `>= DRAIN_GRACE+5s`，HPA 连接阈值 20000 低于 `MAX_CONNS`。
+- 节点级 `nofile`/sysctl（`nofile >= 524288` 对应 20 万连接）由集群节点 bootstrap/containerd 配置负责，见 `docs/ops/ws-gateway-capacity.md` §2。

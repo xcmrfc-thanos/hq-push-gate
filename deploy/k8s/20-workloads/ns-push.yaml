@@ -70,6 +70,22 @@ spec:
             - name: WS_GATEWAY_JWT_SECRET
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: WS_GATEWAY_JWT_SECRET }
+            # 连接上限/keepalive/优雅排空（runtime docs/ops/ws-gateway-capacity.md；
+            # HPA 连接阈值 20000 < MAX_CONNS，terminationGracePeriodSeconds 60s >= DRAIN_GRACE+5s）
+            - name: WS_GATEWAY_MAX_CONNS
+              value: "200000"
+            - name: WS_GATEWAY_PING_INTERVAL
+              value: "30s"
+            - name: WS_GATEWAY_READ_TIMEOUT
+              value: "90s"
+            - name: WS_GATEWAY_DRAIN_GRACE
+              value: "10s"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "ws-gateway"
           readinessProbe:
             httpGet: { path: /readyz, port: 23024 }
             initialDelaySeconds: 3
@@ -189,6 +205,12 @@ spec:
             - name: NOTIFY_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: INTERNAL_TOKEN }
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "notify"
           readinessProbe:
             httpGet: { path: /readyz, port: 23023 }
             initialDelaySeconds: 3
