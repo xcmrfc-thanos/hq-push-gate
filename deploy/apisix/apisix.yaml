@@ -4,6 +4,15 @@
 #   - 公网 TLS 在 APISIX 终止；边缘做基础 JWT 校验（与 biz-service/ws-gateway 共用 HS256 密钥）
 #   - ws-gateway 在 Upgrade 阶段仍做业务复核（短期 token + 用户/标的授权），网关校验不是替代
 #   - 内部 API（/internal/*）不创建公网路由，网关显式 403；notify(8083) 本身不在网关后
+#
+# 网关加固（docs/ops/apisix-gateway.md）：
+#   - 所有业务 upstream 启用主动/被动健康检查（http_path=/healthz）、connect/send/read 超时与有限重试；
+#     非幂等/防重放路由（auth-public、open-api、ai-query、ws、notify hooks）retries=0，避免重复提交；
+#   - limit-count 使用 policy: redis（共享计数，多副本不再按节点放大额度）；开发环境 Redis 地址为
+#     compose 服务名 `redis`，K8s 集群为 `redis-hq-master.ns-infra.svc`（见 deploy/k8s/50-edge/apisix-routes.yaml）；
+#     Redis 开启认证时由部署流水线注入 redis_password（禁止入库），allow_degradation=true 保证 Redis 短暂
+#     不可用时网关降级放行而不是全站 503。
+#   - ws 路由 limit-conn 为单节点连接计数（APISIX 连接级限制不支持共享），单实例连接上限由 ws-gateway 自身上限兜底。
 
 consumers:
   - username: hqweb
@@ -20,19 +29,37 @@ routes:
   # 因此下方 /api/v1/auth/*、/api/v1/ai/* 会先于 /api/* 命中，/* 仅兜底未匹配的路径。
 
   # ---- 匿名认证接口：登录/注册/换发必须免 JWT（否则会被 /api/* 的 jwt-auth 拦截，走网关无法登录）----
-  # 更严的 IP 限流防撞库；ws-token 需要 Bearer，单独精确路由保留 jwt-auth
+  # 更严的 IP 限流防撞库；retries=0 避免登录失败重试被放大
   - uri: /api/v1/auth/*
     name: auth-public
     upstream:
       nodes:
         "biz-service:23026": 1
       type: roundrobin
+      timeout: { connect: 3, send: 15, read: 30 }
+      retries: 0
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       limit-count:
         count: 20
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   - uri: /api/v1/auth/ws-token
     name: auth-ws-token
@@ -40,6 +67,19 @@ routes:
       nodes:
         "biz-service:23026": 1
       type: roundrobin
+      timeout: { connect: 3, send: 10, read: 20 }
+      retries: 1
+      retry_timeout: 2
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       jwt-auth: {}
 
@@ -56,26 +96,58 @@ routes:
           body: "forbidden"
 
   # ---- 开放平台 /open/v1/*：AK/SK 防重放签名由 biz-service 校验，边缘仅做 IP 限流（docs/11 §4 & docs/14 P1-4）----
+  # 防重放签名要求请求不可重放，retries=0
   - uri: /open/v1/*
     name: open-api
     upstream:
       nodes:
         "biz-service:23026": 1
       type: roundrobin
+      timeout: { connect: 3, send: 15, read: 30 }
+      retries: 0
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       limit-count:
         count: 120
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- AI 选股：浏览器请求 /api/v1/ai/*（与 vite dev 代理同口径），比 /api/* 更深的前缀优先命中，转 ai-query ----
+  # LLM 调用耗时长且非幂等：read 90s、retries=0，避免重复计费
   - uri: /api/v1/ai/*
     name: ai-query-api
     upstream:
       nodes:
         "host.docker.internal:23041": 1
       type: roundrobin
+      timeout: { connect: 3, send: 30, read: 90 }
+      retries: 0
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       jwt-auth: {}
       limit-count:
@@ -83,6 +155,12 @@ routes:
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- REST API：边缘 JWT + IP 限流（60s 窗口 120 次，超限 429）----
   # 上游为容器网络内服务端口（业务服务统一监听 23021~23026，宿主机映射同号段）
@@ -92,6 +170,19 @@ routes:
       nodes:
         "biz-service:23026": 1
       type: roundrobin
+      timeout: { connect: 3, send: 30, read: 60 }
+      retries: 1
+      retry_timeout: 2
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       jwt-auth: {}
       limit-count:
@@ -99,6 +190,12 @@ routes:
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- WebSocket：WSS Upgrade 代理 + 单 IP 并发连接限流 ----
   # token 走查询参数（?token=...），jwt-auth 从 query 校验；订阅上限/帧速率由 ws-gateway 复核
@@ -108,6 +205,18 @@ routes:
       nodes:
         "ws-gateway:23024": 1
       type: roundrobin
+      timeout: { connect: 3, send: 3600, read: 3600 } # 长连接，不能沿用短读超时
+      retries: 0 # 握手失败由客户端重连
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 5, successes: 2 }
+          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [101, 200], successes: 2 }
+          unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     enable_websocket: true
     plugins:
       jwt-auth:
@@ -124,18 +233,37 @@ routes:
         key: remote_addr
 
   # ---- 服务商回调 /internal/hooks/*：优先于 /internal/* 命中，由 notify 校验 X-Hook-Sign（docs/11 §4）----
+  # 回调重试由服务商驱动，网关 retries=0 防重复投递
   - uri: /internal/hooks/*
     name: notify-provider-hooks
     upstream:
       nodes:
         "host.docker.internal:23023": 1
       type: roundrobin
+      timeout: { connect: 3, send: 10, read: 30 }
+      retries: 0
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       limit-count:
         count: 60
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- 内部 API：显式拒绝，不出公网 ----
   - uri: /internal/*
@@ -156,6 +284,18 @@ routes:
       nodes:
         "host.docker.internal:23041": 1
       type: roundrobin
+      timeout: { connect: 3, send: 30, read: 90 }
+      retries: 0
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 2
+          healthy: { interval: 2, successes: 2 }
+          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
       jwt-auth: {}
       proxy-rewrite:
@@ -165,6 +305,12 @@ routes:
         time_window: 60
         rejected_code: 429
         key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- 状态页 / 维护页（匿名可达；docs/ops/status-page.md）----
   # 单机开发时在宿主机运行 deploy/status-page 镜像并映射 23040 端口（或把 upstream 改为服务名）。
@@ -174,6 +320,16 @@ routes:
       nodes:
         "host.docker.internal:23040": 1
       type: roundrobin
+      timeout: { connect: 2, send: 5, read: 10 }
+      retries: 1
+      retry_timeout: 1
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 1
+          healthy: { interval: 5, successes: 2 }
+          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
 
   - uri: /status/*
     name: status-page
@@ -181,6 +337,16 @@ routes:
       nodes:
         "host.docker.internal:23040": 1
       type: roundrobin
+      timeout: { connect: 2, send: 5, read: 10 }
+      retries: 1
+      retry_timeout: 1
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 1
+          healthy: { interval: 5, successes: 2 }
+          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
 
   # ---- Web 静态资源（pc 根路径、h5 在 /h5/；deploy/web/Caddyfile 负责 SPA 回退与缓存头）----
   # 兜底路由：所有未被上方 API/WS 路由命中的路径都交给 web，不做 JWT（登录页需匿名可达）
@@ -190,6 +356,19 @@ routes:
       nodes:
         "web:8080": 1
       type: roundrobin
+      timeout: { connect: 2, send: 5, read: 10 }
+      retries: 1
+      retry_timeout: 1
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 1
+          healthy: { interval: 5, successes: 2 }
+          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 204, 206, 304], successes: 2 }
+          unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
 
 # ---- TLS：自签开发证书 ----
 # 注意：standalone 模式下 ssls.cert/key 只接受 PEM 内容字符串（schema 要求 >=128 字符），

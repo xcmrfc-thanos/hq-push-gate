@@ -23,7 +23,18 @@ spec:
       plugins:
         - name: limit-count
           enable: true
-          config: { count: 20, time_window: 60, rejected_code: 429, key: remote_addr }
+          config:
+            count: 20
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
     - name: auth-ws-token
       match: { paths: ["/api/v1/auth/ws-token"] }
       backends:
@@ -71,7 +82,18 @@ spec:
       plugins:
         - name: limit-count
           enable: true
-          config: { count: 120, time_window: 60, rejected_code: 429, key: remote_addr }
+          config:
+            count: 120
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
 ---
 # 服务商回调：/internal/hooks/* 独立开路由，由 notify 校验 X-Hook-Sign（其余 /internal/* 不暴露公网）
 apiVersion: apisix.apache.org/v2
@@ -89,7 +111,18 @@ spec:
       plugins:
         - name: limit-count
           enable: true
-          config: { count: 60, time_window: 60, rejected_code: 429, key: remote_addr }
+          config:
+            count: 60
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
 ---
 # AI 选股：浏览器请求 /api/v1/ai/*（比 /api/* 更深的前缀优先命中），转 ai-query
 apiVersion: apisix.apache.org/v2
@@ -111,7 +144,18 @@ spec:
       plugins:
         - name: limit-count
           enable: true
-          config: { count: 30, time_window: 60, rejected_code: 429, key: remote_addr }
+          config:
+            count: 30
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
 ---
 ---
 # 状态页/维护页（匿名可达）：/status 与 /status/* 转发到 ns-web/status-page（Caddy 托管静态页）。
@@ -168,6 +212,13 @@ spec:
             time_window: 60
             rejected_code: 429
             key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
 ---
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute

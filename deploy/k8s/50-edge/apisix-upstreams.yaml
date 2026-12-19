@@ -1,0 +1,216 @@
+# APISIX 上游加固（docs/13 一「API 网关」/ docs/ops/apisix-gateway.md）：
+# 主动/被动健康检查（/healthz）、connect/send/read 超时、有限重试。
+# ApisixUpstream 按「服务所在 namespace + Service 名」关联到 ApisixRoute backends。
+# 与 deploy/apisix/apisix.yaml（standalone）保持同口径：
+#   - biz-service：connect 3s / send 30s / read 60s，retries=1（边缘登录/开放平台路由在 route 层关闭重试）
+#   - ai-query：read 90s（LLM 长耗时），retries=0（避免重复计费）
+#   - ws-gateway：read/send 3600s（长连接），retries=0
+#   - notify：回调由服务商重试，retries=0
+#   - web/status-page：短超时 + retries=1
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: biz-service
+  namespace: ns-query
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 3s
+    send: 30s
+    read: 60s
+  retries: 1
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 2s
+      healthy:
+        interval: 2s
+        successes: 2
+      unhealthy:
+        interval: 1s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 201, 204, 206]
+        successes: 2
+      unhealthy:
+        httpStatuses: [429, 500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: ai-query
+  namespace: ns-ai
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 3s
+    send: 30s
+    read: 90s
+  retries: 0
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 2s
+      healthy:
+        interval: 2s
+        successes: 2
+      unhealthy:
+        interval: 1s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 201, 204, 206]
+        successes: 2
+      unhealthy:
+        httpStatuses: [429, 500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: ws-gateway
+  namespace: ns-push
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 3s
+    send: 3600s
+    read: 3600s
+  retries: 0
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 2s
+      healthy:
+        interval: 5s
+        successes: 2
+      unhealthy:
+        interval: 2s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [101, 200]
+        successes: 2
+      unhealthy:
+        httpStatuses: [500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: notify
+  namespace: ns-push
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 3s
+    send: 10s
+    read: 30s
+  retries: 0
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 2s
+      healthy:
+        interval: 2s
+        successes: 2
+      unhealthy:
+        interval: 1s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 201, 204]
+        successes: 2
+      unhealthy:
+        httpStatuses: [429, 500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: web
+  namespace: ns-web
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 2s
+    send: 5s
+    read: 10s
+  retries: 1
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 1s
+      healthy:
+        interval: 5s
+        successes: 2
+      unhealthy:
+        interval: 2s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 204, 206, 304]
+        successes: 2
+      unhealthy:
+        httpStatuses: [500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: status-page
+  namespace: ns-web
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 2s
+    send: 5s
+    read: 10s
+  retries: 1
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 1s
+      healthy:
+        interval: 5s
+        successes: 2
+      unhealthy:
+        interval: 2s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3

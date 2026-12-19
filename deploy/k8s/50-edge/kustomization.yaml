@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - apisix-routes.yaml
+  - apisix-upstreams.yaml
   - cert-manager.yaml
   - status-page.yaml
 # 维护开关路由 maintenance-route.yaml 默认不启用（toggle-maintenance.sh 按需 apply/delete）。
