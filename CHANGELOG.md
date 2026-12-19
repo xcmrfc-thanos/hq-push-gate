@@ -25,6 +25,7 @@
 - **链路追踪（ADR-045）**：`Tick`/`Kline`/`AlertEvent`/`AlertDelivery`/`WsPushMsg` 增加 `trace_id`；Flink 读取 Kafka headers（`x-trace-id`/`traceparent`）注入 proto 与 MDC，JSON 日志输出 `trace_id`，sink 写回 headers；Go 消费侧兼容大小写与 traceparent 并支持 proto 兜底。
 - **通知渠道重试与幂等**：渠道发送失败进行 3 次指数退避重试（未配置通道不重试），新增 `notify_channel_retries_total` 指标；重复 `delivery_id` 不再触发外部渠道；`kafkax.Writer` 启用 `acks=all` + Snappy 压缩 + 批量参数。
 - **Kafka 消费 lag 监控**：Compose 增加 `kafka-exporter`（23033→9308）与 Kafka INTERNAL 监听，K8s 增加 `kafka-exporter` Deployment/Service，Prometheus 增加抓取 job 与消费 lag/副本不足/离线分区告警组。
+- **ws-gateway 消费侧 fencing（ADR-046）**：`SlotConsumer` 增加租约归属校验（每秒最多一次读取 Redis `gwslease:{slot}` 校验 `gateway_id` + `fencing_token`），旧实例消息丢弃并计入 stale 指标；`WsPushMsg` 契约保持冻结不加 token 字段。
 - **文档**：`docs/04` 补充 Tick 累计量额与 1m K 线差值口径；`docs/13` 更新已修复项与仍存缺口。
 
 ---

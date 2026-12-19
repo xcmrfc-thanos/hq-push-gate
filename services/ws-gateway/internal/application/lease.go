@@ -158,6 +158,21 @@ func (m *LeaseManager) tick(ctx context.Context) {
 	}
 }
 
+// ValidateOwnership 消费侧 fencing 校验：读取 Redis 当前槽位租约，确认仍由本实例
+// 持有且 fencing_token 未被继任者替换。WsPushMsg 契约未携带 token 字段（见 docs/13），
+// 因此以 gateway_id+slot 路由过滤 + 当前租约记录校验兜底，避免 OnLose 回调前的旧实例窗口。
+func (m *LeaseManager) ValidateOwnership(ctx context.Context, slot uint32) bool {
+	cur, err := m.r.Get(ctx, contract.RedisSlotLeasePfx+itoa64(int64(slot))).Result()
+	if err != nil {
+		return false
+	}
+	var rec LeaseRecord
+	if err := json.Unmarshal([]byte(cur), &rec); err != nil {
+		return false
+	}
+	return rec.GatewayID == m.gatewayID && rec.FencingToken == m.fencing
+}
+
 // Held 当前持有槽位（副本，已排序）。
 func (m *LeaseManager) Held() []uint32 {
 	m.mu.Lock()

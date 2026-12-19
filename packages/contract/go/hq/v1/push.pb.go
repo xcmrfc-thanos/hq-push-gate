@@ -397,7 +397,9 @@ func (x *AlertDelivery) GetTraceId() string {
 	return ""
 }
 
-// 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id
+// 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id。
+// fencing：契约以 gateway_id + gateway_slot 过滤旧实例；消费侧再校验 Redis 当前租约记录
+// （gateway_id + fencing_token，ADR-046），契约暂不携带独立 token 字段。
 type WsPushMsg struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	GatewayId   string                 `protobuf:"bytes,1,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`

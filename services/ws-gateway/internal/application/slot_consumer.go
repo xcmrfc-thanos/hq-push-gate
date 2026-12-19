@@ -37,6 +37,10 @@ type SlotConsumer struct {
 	quotesSent   func(n int)
 	alertsSent   func()
 	klinesSent   func(n int)
+
+	leaseGuard     func(ctx context.Context, slot uint32) bool
+	lastLeaseCheck time.Time
+	leaseValid     bool
 }
 
 // RedisOffsetStore 分区 offset 存取。
@@ -56,6 +60,25 @@ func (c *SlotConsumer) WithMetrics(staleSkipped func(), quotesSent func(int), al
 	klinesSent func(n int)) *SlotConsumer {
 	c.staleSkipped, c.quotesSent, c.alertsSent, c.klinesSent = staleSkipped, quotesSent, alertsSent, klinesSent
 	return c
+}
+
+// WithLeaseGuard 注入租约归属校验（消费侧 fencing）：每 1s 最多校验一次 Redis 当前租约，
+// 租约已迁移/过期时过滤消息，避免 OnLose 回调前旧实例继续投递。
+func (c *SlotConsumer) WithLeaseGuard(fn func(ctx context.Context, slot uint32) bool) *SlotConsumer {
+	c.leaseGuard = fn
+	return c
+}
+
+func (c *SlotConsumer) leaseStillValid(ctx context.Context) bool {
+	if c.leaseGuard == nil {
+		return true
+	}
+	if !c.lastLeaseCheck.IsZero() && time.Since(c.lastLeaseCheck) < time.Second {
+		return c.leaseValid
+	}
+	c.leaseValid = c.leaseGuard(ctx, c.slot)
+	c.lastLeaseCheck = time.Now()
+	return c.leaseValid
 }
 
 // commitEvery 行情/K线消息的 offset 提交节流阈值（条数）。
@@ -118,6 +141,12 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 
 // handle 处理单条 ws_push 消息；返回该消息是否为告警帧（offset 提交策略用）。
 func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
+	if !c.leaseStillValid(ctx) {
+		if c.staleSkipped != nil {
+			c.staleSkipped()
+		}
+		return false
+	}
 	var msg hqv1.WsPushMsg
 	if err := proto.Unmarshal(m.Value, &msg); err != nil {
 		// trace 贯穿：ws_push 消息头 x-trace-id 关联 notify/quote-push 链路日志

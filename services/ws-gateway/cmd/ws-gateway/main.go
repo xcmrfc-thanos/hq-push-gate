@@ -47,6 +47,8 @@ func main() {
 		WithMetrics(func() { acksOk.WithLabelValues().Inc() }, func() { acksFailed.WithLabelValues().Inc() })
 	offsets := repository.NewOffsetStore(rdb)
 
+	leaseMgr := application.NewLeaseManager(rdb, cfg.GatewayID, cfg.Slots, cfg.LeaseTTL, cfg.MaxSlots, log)
+
 	// 槽位消费者按租约状态启停（扩缩容只调整租约，不创建/删除 Topic）
 	var consumersMu sync.Mutex
 	consumers := make(map[uint32]context.CancelFunc)
@@ -59,6 +61,7 @@ func main() {
 		cctx, cancel := context.WithCancel(ctx)
 		consumers[slot] = cancel
 		c := application.NewSlotConsumer(cfg.KafkaBrokers, slot, cfg.GatewayID, offsets, hub, log).
+			WithLeaseGuard(leaseMgr.ValidateOwnership).
 			WithMetrics(func() { staleSkipped.WithLabelValues().Inc() },
 				func(int) { quoteFrames.WithLabelValues().Inc() },
 				func() { alertPushes.WithLabelValues().Inc() },
@@ -74,7 +77,6 @@ func main() {
 		}
 	}
 
-	leaseMgr := application.NewLeaseManager(rdb, cfg.GatewayID, cfg.Slots, cfg.LeaseTTL, cfg.MaxSlots, log)
 	leaseMgr.OnAcquire = func(_ context.Context, slot uint32) { startConsumer(slot) }
 	leaseMgr.OnLose = func(_ context.Context, slot uint32) { stopConsumer(slot) }
 	go leaseMgr.Run(ctx, cfg.LeaseRenew)

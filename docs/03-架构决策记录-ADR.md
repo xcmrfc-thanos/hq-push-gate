@@ -465,3 +465,16 @@
   4. Go 消费侧 `kafkax.ContextWithTrace` 大小写不敏感读取 `x-trace-id` 并支持 `traceparent` 回退；notify/ingest-worker/ws-gateway 在 header 缺失时使用 proto `trace_id` 兜底。
 - **代价/约束**：Kafka headers 与 proto 字段可能短暂不一致（以 header 优先）；`traceparent` 由 16 位自研 trace_id 补零为 32 位 hex，尚不包含完整 OTel span 语义；OTel Collector/Tempo 接入待后续基础设施补齐。
 
+
+---
+
+## ADR-046：ws-gateway 消费侧槽位租约 fencing 校验
+
+- **状态**：已采纳（2026-12-19）
+- **背景**：`WsPushMsg` 只携带 `gateway_id` + `gateway_slot`，没有独立 `fencing_token` 字段，生产端（quote-push/notify）路由时也只读取槽位集合、不感知租约 token；租约过期/迁移到新实例后，旧实例在租约生命周期回调（`OnLose`）触发前仍可能继续消费并投递少量消息。
+- **决策**：
+  1. 保持冻结契约不新增独立 token 字段：消费侧以 `gateway_id` + `gateway_slot` 做第一层旧实例过滤（`ws_stale_messages_total` 指标计数）；
+  2. 第二层消费侧租约校验：`LeaseManager.ValidateOwnership(ctx, slot)` 读取 Redis `gwslease:{slot}` 的 `{gateway_id, fencing_token}`，确认仍由本实例持有且 fencing token 未变化；`SlotConsumer` 每 1s 最多校验一次（避免高频 Redis 读放大），失效时丢弃消息并计入 stale 指标；
+  3. 租约续期继续沿用 `leaseScript`，释放使用 compare-and-delete Lua，`gwidslots` 集合 TTL=3×租约 TTL 兜底崩溃残留。
+- **代价/约束**：校验窗口最多 1 秒（`OnLose` 立即停止消费者前的兜底）；未新增生产端 token 透传，若后续需要严格零窗口 fencing，可在 proto 增加 `fencing_token` 并由路由层携带。
+

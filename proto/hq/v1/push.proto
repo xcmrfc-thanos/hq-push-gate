@@ -58,7 +58,9 @@ message AlertDelivery {
   string trace_id     = 9;   // 事件 trace_id（notify → ws_push）
 }
 
-// 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id
+// 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id。
+// fencing：契约以 gateway_id + gateway_slot 过滤旧实例；消费侧再校验 Redis 当前租约记录
+// （gateway_id + fencing_token，ADR-046），契约暂不携带独立 token 字段。
 message WsPushMsg {
   string gateway_id   = 1;
   uint32 gateway_slot = 2;
