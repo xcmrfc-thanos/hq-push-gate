@@ -30,9 +30,17 @@ spec:
         prometheus.io/port: "23043"
         prometheus.io/path: /metrics
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: rum-collector
           image: ghcr.io/hqpush/rum-collector:0.1.0 # prod overlay 需 pin 为不可变 release tag（见 docs/ops/rum.md）
+          imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 23043 }
           envFrom:
@@ -48,8 +56,11 @@ spec:
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
+            runAsGroup: 10001
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits: { cpu: 200m, memory: 128Mi }
