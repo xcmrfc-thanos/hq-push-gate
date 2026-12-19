@@ -1,7 +1,7 @@
 # 状态页/维护页镜像（K8s 50-edge/status-page.yaml 使用）
 # 构建上下文 = 仓库根：
 #   docker build -f deploy/status-page/Dockerfile -t ghcr.io/hqpush/status-page:0.1.0 .
-FROM caddy:2-alpine
+FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 
 COPY deploy/status-page/Caddyfile /etc/caddy/Caddyfile
 COPY deploy/status-page/index.html deploy/status-page/maintenance.html /srv/

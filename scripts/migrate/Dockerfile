@@ -2,7 +2,7 @@
 # 构建上下文 = 仓库根：
 #   docker build -f scripts/migrate/Dockerfile -t ghcr.io/hqpush/db-migrate:0.1.0 .
 # 镜像内含 migrations/ 全量 SQL 与 apply.sh/verify_migrations.py，不含任何凭据。
-FROM postgres:18-alpine
+FROM postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
 
 RUN apk add --no-cache bash curl python3 coreutils ca-certificates tzdata \
  && adduser -D -u 10002 -h /app migrate \
