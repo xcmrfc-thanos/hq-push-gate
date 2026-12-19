@@ -481,3 +481,108 @@ func (s *PGStore) CleanupAlertRecordsBefore(ctx context.Context, before time.Tim
 	})
 	return n, err
 }
+
+// ExportUserData 导出 notify 侧与用户关联的持久化数据（账号数据可携带权，biz-service 内部调用；
+// 内部令牌鉴权；单用户最多各 5000 行，避免大响应）。
+func (s *PGStore) ExportUserData(ctx context.Context, userID string) (map[string]any, error) {
+	var out map[string]any
+	err := s.do(ctx, func(cctx context.Context) error {
+		out = map[string]any{"user_id": userID}
+		logs := make([]map[string]any, 0, 16)
+		rows, err := s.db.QueryContext(cctx,
+			`SELECT id::text, rule_id::text, event_id, channel, provider, recipient,
+			        COALESCE(provider_msg_id,''), status, COALESCE(error,''), created_at
+			 FROM notify_send_log WHERE user_id = $1 ORDER BY created_at DESC LIMIT 5000`, userID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id, ruleID, eventID, channel, provider, recipient, providerMsgID, status, errMsg string
+			var createdAt time.Time
+			if err := rows.Scan(&id, &ruleID, &eventID, &channel, &provider, &recipient,
+				&providerMsgID, &status, &errMsg, &createdAt); err != nil {
+				rows.Close()
+				return err
+			}
+			logs = append(logs, map[string]any{
+				"id": id, "rule_id": ruleID, "event_id": eventID, "channel": channel,
+				"provider": provider, "recipient": recipient, "provider_msg_id": providerMsgID,
+				"status": status, "error": errMsg, "created_at": createdAt.UTC().Format(time.RFC3339Nano),
+			})
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		alerts := make([]map[string]any, 0, 16)
+		arows, err := s.db.QueryContext(cctx,
+			`SELECT delivery_id, event_id, rule_id::text, market, symbol, COALESCE(title,''),
+			        trigger_at, status, cursor_id
+			 FROM alert_record WHERE user_id = $1 ORDER BY trigger_at DESC LIMIT 5000`, userID)
+		if err != nil {
+			return err
+		}
+		for arows.Next() {
+			var deliveryID, eventID, ruleID, market, symbol, title, status string
+			var triggerAt time.Time
+			var cursorID int64
+			if err := arows.Scan(&deliveryID, &eventID, &ruleID, &market, &symbol, &title,
+				&triggerAt, &status, &cursorID); err != nil {
+				arows.Close()
+				return err
+			}
+			alerts = append(alerts, map[string]any{
+				"delivery_id": deliveryID, "event_id": eventID, "rule_id": ruleID,
+				"market": market, "symbol": symbol, "title": title,
+				"trigger_at": triggerAt.UTC().Format(time.RFC3339Nano),
+				"status":     status, "cursor_id": cursorID,
+			})
+		}
+		if err := arows.Err(); err != nil {
+			arows.Close()
+			return err
+		}
+		arows.Close()
+		out["notify_send_logs"] = logs
+		out["alert_records"] = alerts
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteUserData 账号注销时清理 notify 侧用户关联数据（notify_send_log / alert_record），
+// 返回各表删除行数；api_developer_config/user_vip 等归 biz-service 管理，由其事务内处理。
+func (s *PGStore) DeleteUserData(ctx context.Context, userID string) (map[string]int64, error) {
+	out := map[string]int64{}
+	err := s.do(ctx, func(cctx context.Context) error {
+		tx, err := s.db.BeginTx(cctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		res, err := tx.ExecContext(cctx, `DELETE FROM notify_send_log WHERE user_id = $1`, userID)
+		if err != nil {
+			return err
+		}
+		n1, _ := res.RowsAffected()
+		res, err = tx.ExecContext(cctx, `DELETE FROM alert_record WHERE user_id = $1`, userID)
+		if err != nil {
+			return err
+		}
+		n2, _ := res.RowsAffected()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		out["notify_send_log"] = n1
+		out["alert_record"] = n2
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}

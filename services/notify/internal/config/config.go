@@ -93,10 +93,11 @@ func Load() Config {
 			Endpoint:        e.Str("SMS_ENDPOINT", ""),
 		},
 
-		MailDailyLimit:     e.Int64("MAIL_DAILY_LIMIT", 0),
-		SmsDailyLimit:      e.Int64("SMS_DAILY_LIMIT", 0),
-		SmsUserDailyLimit:  e.Int64("SMS_USER_DAILY_LIMIT", 0),
-		MailUserDailyLimit: e.Int64("MAIL_USER_DAILY_LIMIT", 0),
+		// 防滥用安全默认值（docs/13 §四；docs/ops/anti-abuse.md）：非 0 限额，可按环境覆盖（<=0 才表示不限）
+		MailDailyLimit:     e.Int64("MAIL_DAILY_LIMIT", 5000),
+		SmsDailyLimit:      e.Int64("SMS_DAILY_LIMIT", 500),
+		SmsUserDailyLimit:  e.Int64("SMS_USER_DAILY_LIMIT", 20),
+		MailUserDailyLimit: e.Int64("MAIL_USER_DAILY_LIMIT", 50),
 		MajorPct:           e.Float64("MAJOR_PCT", 9.8),
 
 		SendLogRetention:     e.Duration("SEND_LOG_RETENTION", 90*24*time.Hour),

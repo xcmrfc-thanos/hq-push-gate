@@ -279,6 +279,7 @@ func main() {
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{
 		DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
 	})
+	transport.RegisterUserData(mux, pgStore, cfg.InternalToken)
 	metrics.RegisterGin(mux, func(ctx context.Context) bool { return pgStore.Ping(ctx) == nil })
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second} // trace/recovery 中间件已在 Gin 链内
 	go func() {
