@@ -18,6 +18,7 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 	"github.com/hqpush/gate/packages/contract"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
+	"github.com/hqpush/gate/packages/featureflags"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/packages/resilience"
@@ -91,9 +92,18 @@ func main() {
 		SmsUserDaily:  cfg.SmsUserDailyLimit,
 		MailUserDaily: cfg.MailUserDailyLimit,
 	})
+	// 灰度开关（docs/13 §三）：默认全量保持现网行为，可用 FF_NOTIFY_IM_DISPATCH/FF_NOTIFY_WEBHOOK_DISPATCH 按用户百分比灰度。
+	ff := featureflags.New("FF", map[string]int{
+		"notify_im_dispatch":      100,
+		"notify_webhook_dispatch": 100,
+	})
+	for _, flagErr := range ff.Errors() {
+		log.Warn("feature flag config ignored", "err", flagErr)
+	}
 	dispatcher := application.NewDispatcher(pgStore, mailSender, smsSender,
 		channel.NewIMSender("dd"), channel.NewIMSender("feishu"), breaker,
-		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics)
+		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics).
+		WithFeatureFlags(ff)
 	dispatcher.Start(ctx, cfg.DispatchWorkers, cfg.DispatchQueueSize)
 	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) {
 		dispatcher.DispatchAsync(ctx, d, ruleID, prefer)

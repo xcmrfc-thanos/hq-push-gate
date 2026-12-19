@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
+	"github.com/hqpush/gate/packages/featureflags"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/channel"
 )
@@ -232,5 +233,61 @@ func TestSendDoesNotRetryUnavailableChannel(t *testing.T) {
 	// unavailableSender.n 未计数；通过 send_log 验证只落库 FAIL 一次且未 panic（ErrChannelUnavailable 不重试）
 	if len(store.logs) != 1 || store.logs[0].Status != "FAIL" {
 		t.Fatalf("未配置通道应单次 FAIL 日志，got %+v", store.logs)
+	}
+}
+
+func flagSet(t *testing.T, values map[string]string) *featureflags.Set {
+	t.Helper()
+	return featureflags.NewWithLookup("FF", map[string]int{
+		"notify_im_dispatch":      100,
+		"notify_webhook_dispatch": 100,
+	}, func(k string) (string, bool) { v, ok := values[k]; return v, ok })
+}
+
+func TestFeatureFlagDisablesIMAndDegradesToMail(t *testing.T) {
+	dd, mail := &fakeChSender{name: "dd"}, &fakeChSender{name: "mail"}
+	d, store := newTestDispatcher(&VipRow{
+		PlanType: "vip1", ChannelDefault: "dd", DingtalkWebhook: "https://oapi.dingtalk.com/robot/send?access_token=x",
+	}, mail, nil, dd, nil)
+	d.WithFeatureFlags(flagSet(t, map[string]string{"FF_NOTIFY_IM_DISPATCH": "0"}))
+	d.Dispatch(context.Background(), delivery(), "", "")
+	if dd.n != 0 {
+		t.Fatalf("flag off should skip dd, got %d sends", dd.n)
+	}
+	if mail.n != 1 {
+		t.Fatalf("flag off should degrade to mail, got %d", mail.n)
+	}
+	if len(store.logs) != 1 || store.logs[0].Channel != "mail" {
+		t.Fatalf("unexpected send logs: %+v", store.logs)
+	}
+}
+
+func TestFeatureFlagDisablesDeveloperWebhook(t *testing.T) {
+	hook := &fakeChSender{name: "webhook"}
+	store := &fakeDispatchStore{vip: &VipRow{PlanType: "free", ChannelDefault: "email"},
+		email:     "dev@example.com",
+		developer: &DeveloperRow{PushMode: "webhook", HookURL: "https://dev.example.com/hook", AppSecret: "s3cr3t"}}
+	mail := &fakeChSender{name: "mail"}
+	d := NewDispatcher(store, mail, nil, nil, nil,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics()).
+		WithFeatureFlags(flagSet(t, map[string]string{"FF_NOTIFY_WEBHOOK_DISPATCH": "0"}))
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "")
+	for _, l := range store.logs {
+		if l.Channel == "webhook" {
+			t.Fatal("webhook flag off should skip developer webhook")
+		}
+	}
+	if mail.n != 1 {
+		t.Fatalf("mail should still deliver, got %d", mail.n)
+	}
+	_ = hook
+}
+
+func TestFeatureFlagPercentageRolloutDeterministicPerUser(t *testing.T) {
+	d, _ := newTestDispatcher(&VipRow{PlanType: "free", ChannelDefault: "email"}, &fakeChSender{name: "mail"}, nil, nil, nil)
+	d.WithFeatureFlags(flagSet(t, map[string]string{"FF_NOTIFY_WEBHOOK_DISPATCH": "50%"}))
+	u1 := "01900000-0000-7000-8000-000000000007"
+	if d.flagEnabled("notify_webhook_dispatch", u1) != d.flagEnabled("notify_webhook_dispatch", u1) {
+		t.Fatal("rollout must be deterministic for same user")
 	}
 }

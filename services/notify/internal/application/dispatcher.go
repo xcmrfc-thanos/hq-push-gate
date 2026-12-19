@@ -18,6 +18,7 @@ import (
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 
+	"github.com/hqpush/gate/packages/featureflags"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/packages/secretx"
 	"github.com/hqpush/gate/services/notify/internal/channel"
@@ -74,6 +75,7 @@ type Dispatcher struct {
 	feishu  channel.Sender // 飞书群机器人
 	breaker *channel.CircuitBreaker
 	cfg     DispatchConfig
+	flags   *featureflags.Set
 	log     *slog.Logger
 
 	sent    *prometheus.CounterVec
@@ -112,6 +114,21 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 		retries:   m.Counter("notify_channel_retries_total", "渠道发送重试次数", "channel"),
 		queueFull: m.Counter("notify_dispatch_queue_full_total", "渠道异步队列满丢事件数"),
 	}
+}
+
+// WithFeatureFlags 注入灰度开关集合（docs/13 §三 配置中心与特性开关）；
+// 未注入时保持既有全量行为（兼容单测/未启用灰度）。
+func (d *Dispatcher) WithFeatureFlags(f *featureflags.Set) *Dispatcher {
+	d.flags = f
+	return d
+}
+
+// flagEnabled 灰度判断：未注入开关集合视为开启（保持既有行为）。
+func (d *Dispatcher) flagEnabled(name, subject string) bool {
+	if d.flags == nil {
+		return true
+	}
+	return d.flags.Enabled(name, subject)
 }
 
 // Start 启动渠道异步 worker：Kafka 消费循环只负责落库/路由/WS 推送，渠道发送在独立
@@ -228,6 +245,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 			bind = vip.FeishuWebhook
 		}
 		im := d.imSender(prefer, bind)
+		if !d.flagEnabled("notify_im_dispatch", delivery.UserId) {
+			d.degrad.WithLabelValues("feature_flag").Inc()
+			d.log.Info("im dispatch disabled by feature flag, degraded to mail", "channel", prefer, "user_id", delivery.UserId)
+			d.send(ctx, "mail", d.mail, msg, mailAllowed)
+			return
+		}
 		if bind == "" || !d.breaker.Allow(ctx, prefer, delivery.UserId) {
 			d.degrad.WithLabelValues("im_unbound_or_quota").Inc()
 			d.send(ctx, "mail", d.mail, msg, mailAllowed)
@@ -248,6 +271,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 // maybeWebhook 开发者 webhook 投递：签名 POST 事件 JSON 到 hook_url（2xx 成功，失败仅落库）。
 // 事件契约（docs/10 §6.2/§6.3）：eventType=alarm_event + eventId/ruleId/userId/market/symbol/title/detail/triggerTs。
 func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string) {
+	if !d.flagEnabled("notify_webhook_dispatch", delivery.UserId) {
+		d.degrad.WithLabelValues("feature_flag").Inc()
+		return
+	}
 	dev, err := d.store.DeveloperByUser(ctx, delivery.UserId)
 	if err != nil || dev == nil || dev.PushMode != "webhook" || dev.HookURL == "" {
 		return
