@@ -1,0 +1,21 @@
+# S3b 重连风暴 / S6 故障演练：随机 kill 一个 ws-gateway Pod。
+# 预期：客户端收到断连后按退避重连，其他副本接管租约槽位；PDB minAvailable=2 与 HPA 4→16 保证容量。
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: ws-gateway-pod-kill
+  namespace: ns-push
+  labels:
+    app.kubernetes.io/part-of: hq-push-gate
+    team: platform
+    chaos: pod-kill
+spec:
+  action: pod-kill
+  mode: one
+  gracePeriod: 0
+  duration: "30s"
+  selector:
+    namespaces:
+      - ns-push
+    labelSelectors:
+      app: ws-gateway

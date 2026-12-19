@@ -1,0 +1,28 @@
+# S6 网络分区实验：切断 quote-push（ns-realtime）与 ws-gateway（ns-push）之间的双向流量 60s。
+# 预期：quote-push 写入 ws_push 后不阻塞实时主链路；ws-gateway 保留窗口内可补拉；分区恢复后无级联雪崩。
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: quote-push-ws-gateway-partition
+  namespace: ns-realtime
+  labels:
+    app.kubernetes.io/part-of: hq-push-gate
+    team: platform
+    chaos: network-partition
+spec:
+  action: partition
+  mode: all
+  duration: "60s"
+  direction: both
+  selector:
+    namespaces:
+      - ns-realtime
+    labelSelectors:
+      app: quote-push
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - ns-push
+      labelSelectors:
+        app: ws-gateway

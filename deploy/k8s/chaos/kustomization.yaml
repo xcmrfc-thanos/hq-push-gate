@@ -1,0 +1,15 @@
+# Chaos Mesh 故障注入清单（docs/05 §3 / S3b、S6；docs/13「压测与混沌」缺口收口）
+# 前置：集群已安装 Chaos Mesh（CRD chaos-mesh.org/v1alpha1），见 docs/ops/chaos.md。
+# 用法：kubectl apply -k deploy/k8s/chaos/ （会同时创建 3 个实验，默认持续 30~60s 后自动结束）
+# 或按需单独 apply 某个 yaml；实验结束/清理：kubectl delete -k deploy/k8s/chaos/。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - pod-kill.yaml
+  - network-latency.yaml
+  - network-partition.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: hq-push-gate
+      team: platform
+    includeSelectors: false

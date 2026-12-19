@@ -138,6 +138,7 @@ jobs:
           kubectl kustomize deploy/k8s/10-config >/dev/null
           kubectl kustomize deploy/k8s/20-workloads >/dev/null
           kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+          kubectl kustomize deploy/k8s/chaos >/dev/null
 
   # 供应链：基础镜像 digest 校验 + 仓库 Trivy 扫描 + CycloneDX SBOM。
   # 漏洞扫描与现有 security 任务一致先非阻断（基线清零后在 docs/ops/supply-chain.md 记录收紧）；

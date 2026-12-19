@@ -1,0 +1,47 @@
+# prometheus-adapter 参考 values：把 ws-gateway 的 `ws_connections` gauge 映射为 HPA Pods 指标
+# `ws_gateway_connections`（deploy/k8s/20-workloads/ns-push.yaml 的 HPA 已引用该名称）。
+# 说明与安装命令见 docs/ops/hpa-metrics.md；本文件是 Helm values，不纳入 00-platform kustomization。
+rules:
+  default: false
+  custom:
+    - seriesQuery: 'ws_connections{namespace!="",pod!=""}'
+      resources:
+        overrides:
+          namespace:
+            resource: namespace
+          pod:
+            resource: pod
+      name:
+        matches: '^ws_connections$'
+        as: 'ws_gateway_connections'
+      metricsQuery: 'avg_over_time(<<.Series>>{<<.LabelMatchers>>}[1m])'
+  resource:
+    cpu:
+      containerQuery: |
+        sum by (<<.GroupBy>>) (
+          rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[4m])
+        )
+      nodeQuery: |
+        sum by (<<.GroupBy>>) (
+          1 - avg(rate(node_cpu_seconds_total{mode="idle"}[4m]))
+        )
+      resources:
+        overrides:
+          container:
+            resource: pod
+      containerLabel: container
+    memory:
+      containerQuery: |
+        sum by (<<.GroupBy>>) (
+          container_memory_working_set_bytes{container!="",container!="POD"}
+        )
+      nodeQuery: |
+        sum by (<<.GroupBy>>) (
+          node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes
+        )
+      resources:
+        overrides:
+          container:
+            resource: pod
+      containerLabel: container
+    window: 4m

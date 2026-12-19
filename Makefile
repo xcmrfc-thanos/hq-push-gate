@@ -7,7 +7,7 @@ BOOTSTRAP ?= localhost:9092
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -145,3 +145,20 @@ run-tick-source:
 	$(GO) run ./bench/tick-source/cmd/tick-source
 bench-ws:
 	$(GO) run ./bench/ws-bench/cmd/ws-bench
+
+## K8s 清单加固/渲染与混沌校验（docs/ops/security-context.md、chaos.md）
+k8s-check:
+	python3 scripts/security/check-k8s-hardening.py
+	kubectl kustomize deploy/k8s/00-platform >/dev/null
+	kubectl kustomize deploy/k8s/10-config >/dev/null
+	kubectl kustomize deploy/k8s/20-workloads >/dev/null
+	kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+	kubectl kustomize deploy/k8s/chaos >/dev/null
+chaos-validate:
+	kubectl kustomize deploy/k8s/chaos >/dev/null
+
+## 压测脚本入口（docs/ops/load-test.md）
+load-tick-source:
+	bash scripts/load/run-tick-source.sh
+load-ws-bench:
+	bash scripts/load/run-ws-bench.sh

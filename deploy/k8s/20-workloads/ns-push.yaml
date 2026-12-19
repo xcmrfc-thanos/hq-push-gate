@@ -116,7 +116,8 @@ spec:
   minReplicas: 4
   maxReplicas: 16
   metrics:
-    # 按连接数扩容（需 prometheus-adapter 暴露 pods 自定义指标 ws_gateway_connections）
+    # 按连接数扩容（需 prometheus-adapter 将 ws_connections 映射为 pods 自定义指标 ws_gateway_connections；
+    # 配置与安装见 deploy/k8s/00-platform/prometheus-adapter-values.yaml 与 docs/ops/hpa-metrics.md）
     - type: Pods
       pods:
         metric:

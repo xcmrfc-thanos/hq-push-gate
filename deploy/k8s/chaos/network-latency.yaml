@@ -1,0 +1,25 @@
+# S6 网络延迟实验：对 hq-gateway 注入 200ms±50ms 延迟，验证行情接入/Flink/Kafka 链路超时与重试。
+# 预期：hq-gateway 不退出、Kafka 瞬断/慢速时指数退避自愈；下游 lag 告警触发；延迟恢复后自动追平。
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: hq-gateway-network-latency
+  namespace: ns-realtime
+  labels:
+    app.kubernetes.io/part-of: hq-push-gate
+    team: platform
+    chaos: network-latency
+spec:
+  action: delay
+  mode: all
+  duration: "60s"
+  direction: both
+  selector:
+    namespaces:
+      - ns-realtime
+    labelSelectors:
+      app: hq-gateway
+  delay:
+    latency: "200ms"
+    jitter: "50ms"
+    correlation: "50"
