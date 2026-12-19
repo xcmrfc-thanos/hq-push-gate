@@ -59,7 +59,26 @@ HQ_INTERNAL_TOKEN_PREVIOUS: "<old-token>"   # 可选，灰度结束移除
 4. 扫描三表确认无旧 `v1:k1:` 前缀（`notify_channel.config_enc`、`llm_provider.api_key_enc`、`api_developer_config.app_secret`、`user_webhook_endpoint.secret`）后从 `HQ_MASTER_KEYS` 移除旧钥；移除不可逆，需先备份。
 5. 生产 `HQ_MASTER_KEYS` 缺失时 biz-service 启动即失败（`SecretsStartupValidator`），不再出现明文落库。
 
-## 5. Secret 来源与审计
+## 5. 历史明文密钥回填（notify 切流前必做）
+
+notify 已对 `api_developer_config.app_secret` fail-closed（非 `v1:` 前缀直接拒绝）；biz-service 提供幂等回填管理接口（需 ADMIN JWT 或 `X-Internal-Token`）：
+
+```bash
+curl -X POST -H "X-Internal-Token: $HQ_INTERNAL_TOKEN" \
+  https://<biz-admin-host>/api/v1/admin/secrets/backfill
+# => {"code":0,"msg":"ok","data":{"developer_config_updated":N,"webhook_endpoint_updated":M}}
+```
+
+- 使用当前 `HQ_MASTER_KEYS` 首个 KID 加密存量 `api_developer_config.app_secret` 与 `user_webhook_endpoint.secret`（仅扫描非 `v1:` 行，条件更新 `NOT LIKE 'v1:%'`，幂等）。
+- `HQ_MASTER_KEYS` 未配置时返回 503/`50311`，不写明文；操作写入 `admin_audit_log`（action=`backfill_plaintext_secrets`）。
+- 执行顺序：部署新 biz-service 并注入 `HQ_MASTER_KEYS` → 调用回填接口确认 updated 数 → 再部署/切流 notify 新版本 → 用 SQL 复核无明文残留：
+  ```sql
+  SELECT count(*) FROM api_developer_config WHERE app_secret NOT LIKE 'v1:%';
+  SELECT count(*) FROM user_webhook_endpoint WHERE secret IS NOT NULL AND secret <> '' AND secret NOT LIKE 'v1:%';
+  ```
+- 回填后按 §4 步骤继续主密钥轮换/存量重加密。
+
+## 6. Secret 来源与审计
 
 - K8s `app-secrets`（`deploy/k8s/10-config/infra.yaml`）仅提供键名骨架，值由流水线/External Secrets/Vault 注入；禁止提交真实值。
 - 轮换操作记录到变更系统；`admin_audit_log` 审计管理员操作（operator=真实管理员或 internal-token）。

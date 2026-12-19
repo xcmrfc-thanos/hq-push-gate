@@ -3,6 +3,8 @@ package com.hqpush.biz.interfaces;
 import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.AdminService;
 import com.hqpush.biz.application.ApiResult;
+import com.hqpush.biz.application.DeveloperService;
+import com.hqpush.biz.application.WebhookEndpointService;
 
 import com.hqpush.biz.domain.AuditMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,13 +21,18 @@ public class AdminController {
     private final AdminService admin;
     private final AdminGuard guard;
     private final AuditMapper audit;
+    private final DeveloperService developers;
+    private final WebhookEndpointService webhookEndpoints;
     private final boolean benchEnabled;
 
     public AdminController(AdminService admin, AdminGuard guard, AuditMapper audit,
+                           DeveloperService developers, WebhookEndpointService webhookEndpoints,
                            @Value("${hq.bench.enabled:false}") boolean benchEnabled) {
         this.admin = admin;
         this.guard = guard;
         this.audit = audit;
+        this.developers = developers;
+        this.webhookEndpoints = webhookEndpoints;
         this.benchEnabled = benchEnabled;
     }
 
@@ -77,6 +84,24 @@ public class AdminController {
         int created = admin.createRules(userId, count);
         audit.insert(p.operator(), "bench_create_rules", "user", userId, "count=" + created);
         return ApiResult.ok(Map.of("created", created));
+    }
+
+    /**
+     * 存量明文密钥回填（api_developer_config.app_secret / user_webhook_endpoint.secret -> v1: 密文）。
+     * notify 已拒绝 legacy 明文 app_secret，切换前需调用；幂等，返回各表更新行数。
+     */
+    @PostMapping("/secrets/backfill")
+    public Map<String, Object> backfillPlaintextSecrets(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Internal-Token", required = false) String token) {
+        AdminGuard.Principal p = authenticate(authorization, token);
+        int devCount = developers.backfillPlaintextSecrets();
+        int endpointCount = webhookEndpoints.backfillPlaintextSecrets();
+        audit.insert(p.operator(), "backfill_plaintext_secrets", "secrets",
+                "api_developer_config,user_webhook_endpoint",
+                "developer=" + devCount + " endpoint=" + endpointCount);
+        return ApiResult.ok(Map.of("developer_config_updated", devCount,
+                "webhook_endpoint_updated", endpointCount));
     }
 
     /** 链路观测汇总。 */

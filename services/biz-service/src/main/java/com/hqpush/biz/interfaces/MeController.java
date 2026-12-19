@@ -32,7 +32,7 @@ public class MeController {
     @DeleteMapping("/account")
     public Map<String, Object> deleteAccount(@RequestHeader("Authorization") String authorization) {
         String uid = authHelper.currentUid(authorization);
-        Map<String, Integer> deleted = privacy.deleteAccount(uid);
+        Map<String, Object> deleted = privacy.deleteAccount(uid);
         return ApiResult.ok(Map.of("deleted", true, "deleted_rows", deleted));
     }
 

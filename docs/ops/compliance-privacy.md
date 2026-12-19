@@ -24,11 +24,13 @@
   - `open_usage_log`（最近 1000 条）
   - `strategy_radars`、`radar_trigger_logs`（最近 1000 条）
   - `admin_audit_log`（target 为该用户的记录）
+  - `notify`：调用 notify `GET /internal/v1/users/{uid}/export` 聚合 `notify_send_logs` / `alert_records`（X-Internal-Token 鉴权）；ai-query 确认无 uid 关联持久 PII，无需聚合
 - 示例：
   ```bash
   curl -H "Authorization: Bearer $ACCESS" https://<host>/api/v1/me/export
   ```
-- 跨服务（notify/ai-query）数据：已上报 @runtime 提供内部导出/删除接口，或将 `user_id` 维度数据（`alert_record`、`notify_send_log`、回调/LLM 留痕）纳入同一导出/注销流程；本仓库待 runtime 落地后由 `PrivacyService` 聚合或在网关侧编排。`docs/ops/compliance-privacy.md` 作为契约记录：内部接口建议 `GET/DELETE /internal/users/{uid}/data`（X-Internal-Token 鉴权）。
+- 跨服务（notify/ai-query）数据：notify 内部端点已就绪并在 `PrivacyService` 接线——`GET /internal/v1/users/{uid}/export`、`DELETE /internal/v1/users/{uid}/data`（runtime `docs/ops/user-data.md`，X-Internal-Token 鉴权）；ai-query 无 uid 关联持久 PII（仅匿名 few-shot 语料/计数型配额键）。
+- 可用性策略：`hq.privacy.notify-required`（env `HQ_PRIVACY_NOTIFY_REQUIRED`）为空时 prod 默认 true（notify 不可用则 503 `50300`，本地不产生半删除）、dev 默认 false（日志 warn，导出带 `notify_error`，删除继续本地清理）；可显式 true/false 覆盖。
 
 ## 3. 账号注销（`DELETE /api/v1/me/account`，兼容 `POST /api/v1/me/account/delete`）
 
@@ -41,7 +43,7 @@
   6. `user_webhook_endpoint`、`api_developer_config`、`user_vip`
   7. `"user"` 主记录
 - 事务提交后（`afterCommit`）吊销身份：删除 Redis `refresh:{uid}`、写 `auth:deleted:{uid}` 墓碑（TTL=access 2h，使已签发 access 立即失效）、清除 `user_vip:{uid}` 缓存。
-- 返回 `deleted_rows` 各表行数；用户不存在返回 404 `40401`。
+- 返回 `deleted_rows` 各表行数与 `notify.deleted`（notify 侧两表行数；降级时 `notify_error`）；用户不存在返回 404 `40401`。
 - **保留例外**：`admin_audit_log` 作为管理员操作审计按合规留存（不随用户注销删除，含 `operator/action/target_id/detail`，建议按内部审计保留期另行归档清理）。
 - notify/ai-query 侧：需由 runtime 同步删除（`alert_record`、`notify_send_log`、LLM 用量/对话留痕等）；在跨服务删除接口落地前，运维可按 `docs/ops/compliance-privacy.md` 的 uid 清单人工执行，或后续切换为事件驱动（outbox `USER_DELETED`）。
 
@@ -50,7 +52,7 @@
 | 数据 | 位置 | 清理方式 | 默认保留 |
 |---|---|---|---|
 | `alert_record` | PostgreSQL | `RetentionScheduler`（biz-service，每小时第 23 分，Redis 锁 `lock:retention:alert_record`）分批物理删除 `trigger_at < now() - retention` | `72h`（`HQ_ALERT_RECORD_RETENTION_HOURS`，`HQ_RETENTION_BATCH_LIMIT=1000`，`HQ_RETENTION_MAX_BATCHES=20`） |
-| `alert_record` 状态标记 | notify | notify `ExpireStale` 仍按 72h 标 `EXPIRED`（保留兼容） | 72h |
+| `alert_record` 状态标记 | notify | notify `ExpireStale` 按 72h 标 `EXPIRED`；runtime 另清理终态行（`status IN ('ACKED','EXPIRED')`，幂等重复，与 biz 清理兼容） | 72h |
 | `notify_send_log` | notify（runtime） | 现有 `CleanupSendLogsBefore` 分批删除 | 90 天 |
 | `outbox_event` | outbox-publisher（runtime） | 现有清理任务 | 7 天 |
 | `tick_local` | ClickHouse | 建表 TTL `+ INTERVAL 12 MONTH` | 12 个月 |
@@ -60,7 +62,8 @@
 - Doris 迁移需维护窗口手工执行（Doris 非分区表不能原地改动态分区）：`alert_event_detail_v2` 新表动态分区 → 回灌存量 → `RENAME` 切换 → 核验后 `DROP TABLE alert_event_detail_legacy;`；`migrations/doris` 不在 `apply.sh` 自动范围。
 - 建议后续：Doris 归档表保留 90 天与下游报表/合规留存对齐；事件/告警明细如需更长保留应落对象存储冷归档。
 
-## 5. 跨服务待办（已通过 board 上报）
+## 5. 跨服务状态（已协同完成）
 
-- @runtime（notify）：回调/错误日志打印收件地址脱敏；`alert_record`/`notify_send_log` 按 uid 导出/删除内部接口或事件消费；每日短信/邮件默认非零额度（见 `docs/ops/anti-abuse.md` §4）。
-- @runtime（ai-query）：按 uid 导出/删除留痕（如有持久化）；可信代理 XFF（`docs/ops/anti-abuse.md` §5）与 LLM 按用户日配额（`docs/ops/llm-quota-uid.md`）。
+- @runtime（notify）：已落地回调/错误日志脱敏（`packages/obs/privacy.go`）、`alert_record` 终态清理、每日短信/邮件默认非零额度、用户数据导出/删除内部端点（`docs/ops/user-data.md`）；biz-service 已在 `/api/v1/me/export` 与注销流程调用。
+- @runtime（ai-query）：可信代理 XFF + 按用户 LLM 日配额（`X-User-Id` / JWT uid）已落地；无 uid 关联持久 PII，无需导出/删除。
+- legacy 明文 `api_developer_config.app_secret`：notify 已 fail-closed 拒绝；切流前调用 `POST /api/v1/admin/secrets/backfill` 回填为 `v1:` 密文（见 `docs/ops/secrets-rotation.md` §5）。

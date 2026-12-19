@@ -10,6 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
 import java.util.HexFormat;
+import java.util.List;
 
 /** 开发者接入用例（docs/10 §6 / docs/12 B18）：AK 签发、secret 轮换、推送配置。
  *  app_secret 服务端 AES-GCM 加密入库（SecretBox，v1: 格式）；主密钥未配置时降级明文存储
@@ -47,6 +48,30 @@ public class DeveloperService {
             throw new RuleService.BadRequestException("developer config exists (use rotate)");
         }
         return doIssue(userId, pushMode, hookUrl, false);
+    }
+
+    /**
+     * 存量明文 app_secret 回填为当前主密钥的 v1: 密文（notify 已拒绝 legacy 明文，切流前必须执行）。
+     * 幂等：仅扫描/更新非 v1: 前缀行；返回更新行数。主密钥缺失时抛 SecretStorageUnavailableException。
+     */
+    @Transactional
+    public int backfillPlaintextSecrets() {
+        List<DeveloperConfig> rows = devs.findPlaintextSecrets();
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (DeveloperConfig row : rows) {
+            String enc;
+            try {
+                enc = SecretBox.encrypt(row.getAppSecret());
+            } catch (IllegalStateException e) {
+                throw new SecretStorageUnavailableException(
+                        "HQ_MASTER_KEYS not configured; cannot backfill plaintext app_secret");
+            }
+            n += devs.updateSecretIfPlaintext(row.getUserId(), enc);
+        }
+        return n;
     }
 
     @Transactional

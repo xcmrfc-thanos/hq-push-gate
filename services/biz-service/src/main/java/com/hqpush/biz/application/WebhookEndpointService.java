@@ -100,6 +100,26 @@ public class WebhookEndpointService {
         return alertProxy.testEndpoint(payload);
     }
 
+    /** 存量明文端点 secret 回填为 v1: 密文（幂等；主密钥缺失抛 503/50311）。 */
+    public int backfillPlaintextSecrets() {
+        List<WebhookEndpoint> rows = mapper.findPlaintextSecrets();
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        int n = 0;
+        for (WebhookEndpoint row : rows) {
+            String enc;
+            try {
+                enc = SecretBox.encrypt(row.getSecret());
+            } catch (IllegalStateException e) {
+                throw new SecretStorageUnavailableException(
+                        "HQ_MASTER_KEYS not configured; cannot backfill plaintext endpoint secret");
+            }
+            n += mapper.updateSecretIfPlaintext(row.getId(), enc);
+        }
+        return n;
+    }
+
     public String decryptSecret(String stored) {
         if (stored == null || stored.isBlank()) {
             return "";

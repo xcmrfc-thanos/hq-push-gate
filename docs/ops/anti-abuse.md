@@ -66,7 +66,7 @@ Redis 计数 + TTL，多副本共享：
 
 ## 4. 每日短信 / 邮件额度（notify，runtime 范围）
 
-现状（复核 `services/notify/internal/config/config.go`）：`NOTIFY_MAIL_DAILY_LIMIT` / `NOTIFY_SMS_DAILY_LIMIT` / `NOTIFY_SMS_USER_DAILY_LIMIT` / `NOTIFY_MAIL_USER_DAILY_LIMIT` 默认均为 `0`（不限），docs/13 §四 指出需改为**安全非零默认**。因 notify 属 runtime 工作范围，bizsec 已通过 board 向 @runtime 提交修改要求，建议默认值：
+已协同落地（runtime notify 配置）：`NOTIFY_MAIL_DAILY_LIMIT` / `NOTIFY_SMS_DAILY_LIMIT` / `NOTIFY_SMS_USER_DAILY_LIMIT` / `NOTIFY_MAIL_USER_DAILY_LIMIT` 默认已从 `0`（不限）改为安全非零值（均可通过 env 覆盖，`<=0` 才表示不限）：
 
 ```bash
 NOTIFY_MAIL_DAILY_LIMIT=5000        # 全局邮件日上限
@@ -76,7 +76,7 @@ NOTIFY_SMS_USER_DAILY_LIMIT=20      # 单用户短信日上限
 ```
 
 - 生产成本熔断口径 `<=0 不限` 保留为显式逃生阀，但默认值必须非零；上线前需由部署环境注入/确认。
-- 建议 notify 在现有 `CircuitBreaker`（`rl:{mail|sms}:user:{uid}:{yyyyMMdd}`）基础上补充按手机号维度 `rl:sms:phone:{phone}:{date}`；具体实现由 runtime 落地。
+- notify 现有 `CircuitBreaker` 已按全局 + 单用户（`rl:{mail|sms}:user:{uid}:{yyyyMMdd}`）限流；按手机号维度在 biz-service 绑定面已限频（§3），短信发送侧如需按手机号日限额由 runtime 后续按需补充。
 
 ## 5. 可信代理与 XFF（ai-query，runtime 范围）
 
@@ -86,4 +86,4 @@ NOTIFY_SMS_USER_DAILY_LIMIT=20      # 单用户短信日上限
 2. APISIX 边缘应覆盖/清洗入站 `X-Forwarded-For`（或使用 `remote_addr` 变量），禁止透传客户端原始伪造值。
 3. 按用户配额优先于 IP 配额：见 `docs/ops/llm-quota-uid.md`（`X-User-Id` 由网关验证 JWT 后注入）。
 
-该条已通过 board 向 @runtime（ai-query）与 @infra（APISIX）同步。
+状态：@infra 已在 APISIX `/api/v1/ai/*` 剥离客户端 `X-User-Id` 并从已验证 JWT 注入 uid（`5f221ec`/`8c8b661`）；@runtime 已在 ai-query 落地 trusted-proxy XFF 右向左解析（`HQ_TRUSTED_PROXIES`，默认仅 loopback）与按用户配额；部署时需按集群注入真实 APISIX/Pod CIDR。

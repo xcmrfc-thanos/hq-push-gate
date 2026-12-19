@@ -4,6 +4,7 @@ import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.ApiResult;
 import com.hqpush.biz.application.LoginAttemptService;
+import com.hqpush.biz.application.PrivacyDependencyException;
 import com.hqpush.biz.application.RateLimiter;
 import com.hqpush.biz.application.RuleService;
 import com.hqpush.biz.application.SecretStorageUnavailableException;
@@ -90,6 +91,14 @@ public class GlobalExceptionHandler {
     public Map<String, Object> secretStorageUnavailable(SecretStorageUnavailableException e) {
         log.error("secret storage unavailable: {}", e.getMessage());
         return ApiResult.err(50311, e.getMessage());
+    }
+
+    /** 账号导出/注销依赖的 notify 内部用户数据接口不可用（50300）。 */
+    @ExceptionHandler(PrivacyDependencyException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public Map<String, Object> privacyDependency(PrivacyDependencyException e) {
+        log.warn("privacy dependency unavailable: {}", e.getMessage());
+        return ApiResult.err(50300, e.getMessage());
     }
 
     @ExceptionHandler(RuleService.NotFoundException.class)

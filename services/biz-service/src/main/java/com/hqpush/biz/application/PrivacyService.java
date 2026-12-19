@@ -3,6 +3,7 @@ package com.hqpush.biz.application;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,16 +31,32 @@ public class PrivacyService {
     private final JdbcTemplate jdbc;
     private final TokenService tokens;
     private final VipCache vipCache;
+    private final AlertProxyService notifyClient;
+    private final boolean notifyRequired;
 
     @Autowired
-    public PrivacyService(DataSource dataSource, TokenService tokens, VipCache vipCache) {
-        this(new JdbcTemplate(dataSource), tokens, vipCache);
+    public PrivacyService(DataSource dataSource, TokenService tokens, VipCache vipCache,
+                          AlertProxyService notifyClient,
+                          @Value("${hq.profile:dev}") String profile,
+                          @Value("${hq.privacy.notify-required:}") String notifyRequiredOverride) {
+        this(new JdbcTemplate(dataSource), tokens, vipCache, notifyClient,
+                resolveNotifyRequired(profile, notifyRequiredOverride));
     }
 
-    PrivacyService(JdbcTemplate jdbc, TokenService tokens, VipCache vipCache) {
+    PrivacyService(JdbcTemplate jdbc, TokenService tokens, VipCache vipCache,
+                   AlertProxyService notifyClient, boolean notifyRequired) {
         this.jdbc = jdbc;
         this.tokens = tokens;
         this.vipCache = vipCache;
+        this.notifyClient = notifyClient;
+        this.notifyRequired = notifyRequired;
+    }
+
+    private static boolean resolveNotifyRequired(String profile, String override) {
+        if (override != null && !override.isBlank()) {
+            return Boolean.parseBoolean(override.trim());
+        }
+        return "prod".equals(profile);
     }
 
     /** 导出当前用户可移植数据（不含口令哈希与明文密钥；密文凭据仅返回掩码/元数据）。 */
@@ -92,6 +109,16 @@ public class PrivacyService {
                 "SELECT operator, action, target_type, target_id, detail, created_at FROM admin_audit_log "
                         + "WHERE target_type = 'user' AND target_id = ? ORDER BY created_at DESC",
                 userId));
+        // 跨服务：notify 侧用户数据（通知发送记录/告警投递记录）；ai-query 无 uid 关联持久化 PII
+        try {
+            out.put("notify", notifyClient.exportUserData(userId));
+        } catch (Exception e) {
+            if (notifyRequired) {
+                throw new PrivacyDependencyException("notify user-data export unavailable", e);
+            }
+            log.warn("notify user-data export unavailable (uid={}): {}", userId, e.getClass().getSimpleName());
+            out.put("notify_error", "service unavailable");
+        }
         return out;
     }
 
@@ -100,13 +127,25 @@ public class PrivacyService {
      * admin_audit_log 作为管理员操作审计按合规保留（不删除，详见 docs/ops/compliance-privacy.md）。
      */
     @Transactional
-    public Map<String, Integer> deleteAccount(String userId) {
+    public Map<String, Object> deleteAccount(String userId) {
         Integer exists = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM \"user\" WHERE id = ?", Integer.class, userId);
         if (exists == null || exists == 0) {
             throw new RuleService.NotFoundException("account not found");
         }
-        Map<String, Integer> deleted = new LinkedHashMap<>();
+        Map<String, Object> deleted = new LinkedHashMap<>();
+
+        // 先清理 notify 侧数据（幂等）：prod 默认要求成功，失败则回滚本地事务不产生半删除状态
+        try {
+            Map<String, Object> notifyDeleted = notifyClient.deleteUserData(userId);
+            deleted.put("notify", notifyDeleted);
+        } catch (Exception e) {
+            if (notifyRequired) {
+                throw new PrivacyDependencyException("notify user-data deletion unavailable", e);
+            }
+            log.warn("notify user-data deletion unavailable (uid={}): {}", userId, e.getClass().getSimpleName());
+            deleted.put("notify_error", "service unavailable");
+        }
 
         List<Map<String, Object>> devs = jdbc.queryForList(
                 "SELECT access_key FROM api_developer_config WHERE user_id = ?", userId);

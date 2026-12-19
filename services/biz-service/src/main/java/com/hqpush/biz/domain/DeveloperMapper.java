@@ -2,6 +2,8 @@ package com.hqpush.biz.domain;
 
 import org.apache.ibatis.annotations.*;
 
+import java.util.List;
+
 /** 开发者接入配置（api_developer_config，V4；docs/10 §6 / docs/12 B18）。 */
 @Mapper
 public interface DeveloperMapper {
@@ -22,6 +24,17 @@ public interface DeveloperMapper {
 
     @Update("UPDATE api_developer_config SET app_secret = #{appSecret} WHERE user_id = #{userId}")
     int updateSecret(@Param("userId") String userId, @Param("appSecret") String appSecret);
+
+    /** 存量明文 app_secret（notify 切流前回填为 v1: 密文；仅取非空且无 v1: 前缀行）。 */
+    @Select("SELECT user_id AS userId, access_key AS accessKey, app_secret AS appSecret, "
+            + "push_mode AS pushMode, COALESCE(hook_url,'') AS hookUrl, push_subscribe_changed AS pushSubscribeChanged "
+            + "FROM api_developer_config WHERE app_secret IS NOT NULL AND app_secret <> '' "
+            + "AND app_secret NOT LIKE 'v1:%'")
+    List<DeveloperConfig> findPlaintextSecrets();
+
+    @Update("UPDATE api_developer_config SET app_secret = #{appSecret} "
+            + "WHERE user_id = #{userId} AND app_secret IS NOT NULL AND app_secret NOT LIKE 'v1:%'")
+    int updateSecretIfPlaintext(@Param("userId") String userId, @Param("appSecret") String appSecret);
 
     @Update("UPDATE api_developer_config SET push_mode = #{pushMode}, hook_url = #{hookUrl} " +
             "WHERE user_id = #{userId}")

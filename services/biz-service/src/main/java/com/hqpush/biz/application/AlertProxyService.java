@@ -7,6 +7,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -85,6 +86,44 @@ public class AlertProxyService {
                     Map<String, Object> body = res.bodyTo(Map.class);
                     return body == null ? Map.of("code", 50312, "msg", "empty notify response") : body;
                 });
+    }
+
+    /** 账号数据导出：代理 notify /internal/v1/users/:uid/export（docs/ops/user-data.md）。 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> exportUserData(String userId) {
+        Map<String, Object> resp = notify.get()
+                .uri("/internal/v1/users/{uid}/export", userId)
+                .retrieve()
+                .body(Map.class);
+        return unwrapData(resp, "export user data");
+    }
+
+    /** 账号注销清理：代理 notify DELETE /internal/v1/users/:uid/data（幂等）。 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> deleteUserData(String userId) {
+        Map<String, Object> resp = notify.delete()
+                .uri("/internal/v1/users/{uid}/data", userId)
+                .retrieve()
+                .body(Map.class);
+        return unwrapData(resp, "delete user data");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> unwrapData(Map<String, Object> resp, String op) {
+        if (resp == null) {
+            throw new IllegalStateException("empty notify response for " + op);
+        }
+        Object code = resp.get("code");
+        if (!(code instanceof Number n) || n.intValue() != 0) {
+            throw new IllegalStateException("notify " + op + " failed: " + resp.get("msg"));
+        }
+        Object data = resp.get("data");
+        if (data instanceof Map<?, ?> m) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            m.forEach((k, v) -> out.put(String.valueOf(k), v));
+            return out;
+        }
+        return Map.of();
     }
 
     /** 自定义多端点连通性测试（POST /internal/v1/hooks/endpoint-test，docs/14 P3-1）。 */

@@ -42,5 +42,6 @@ UPDATE "user" SET role = 'USER' WHERE username = 'alice';
 | `POST /api/v1/admin/bench/tick-source` | `bench_tick_source` | AdminGuard principal |
 | `POST /api/v1/admin/bench/users` | `bench_create_users` | AdminGuard principal |
 | `POST /api/v1/admin/bench/rules` | `bench_create_rules` | AdminGuard principal |
+| `POST /api/v1/admin/secrets/backfill` | `backfill_plaintext_secrets` | AdminGuard principal |
 
 `GET /api/v1/admin/metrics/overview` 为只读观测接口，仅鉴权不写审计。

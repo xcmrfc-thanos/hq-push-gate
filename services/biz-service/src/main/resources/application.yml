@@ -60,6 +60,8 @@ hq:
     previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:} # 双令牌轮换灰度期旧口令（可选）
   bench:
     enabled: ${HQ_BENCH_ENABLED:false} # /admin/bench/* 总开关（压测机开启）
+  privacy:
+    notify-required: ${HQ_PRIVACY_NOTIFY_REQUIRED:} # 空=prod 必选 notify 清理成功，dev 可降级；true/false 显式覆盖
   retention:
     enabled: ${HQ_RETENTION_ENABLED:true}
     alert-record-hours: ${HQ_ALERT_RECORD_RETENTION_HOURS:72} # alert_record 物理清理保留期（与 notify 72h 窗口一致）
