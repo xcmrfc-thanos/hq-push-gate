@@ -21,6 +21,7 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/quote-push/internal/application"
 	"github.com/hqpush/gate/services/quote-push/internal/config"
 	"github.com/hqpush/gate/services/quote-push/internal/repository"
@@ -33,10 +34,13 @@ func main() {
 	cfg := config.Load()
 	log := obs.NewLogger("quote-push")
 	metrics := obs.NewMetrics()
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	redisBreaker := resilience.NewBreaker("quote_push_redis", resilience.DefaultConfig(), resMetrics)
+	kafkaBreaker := resilience.NewBreaker("quote_push_kafka", resilience.DefaultConfig(), resMetrics)
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
 	defer rdb.Close()
-	store := repository.NewRedisStore(rdb)
+	store := repository.NewRedisStore(rdb).WithBreaker(redisBreaker)
 
 	writer := kafkax.NewWriter(cfg.KafkaBrokers, log)
 	defer writer.Close()
@@ -62,7 +66,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				flush(ctx, merger, router, store, writer, published, snapErrs, routeErrs, log)
+				flush(ctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log)
 			}
 		}
 	}()
@@ -182,7 +186,7 @@ func main() {
 					TraceId:     k.GetTraceId(),
 					Payload:     &hqv1.WsPushMsg_Kline{Kline: &k},
 				}
-				if err := publishWithRetry(ctx, writer, contract.TopicWsPush, key, wsMsg, log); err != nil {
+				if err := publishWithRetry(ctx, writer, kafkaBreaker, contract.TopicWsPush, key, wsMsg, log); err != nil {
 					// ctx 取消退出：不提交当前 offset，重启后重放（ws 客户端按 bar 幂等覆盖）
 					publishOK = false
 					break
@@ -244,10 +248,13 @@ func commitWithTimeout(reader *kafka.Reader, msgs []kafka.Message, log *slog.Log
 }
 
 // publishWithRetry 发布失败原地退避重试直到成功或 ctx 取消：Kafka 瞬断时不跳过消息/静默丢 K 线。
-func publishWithRetry(ctx context.Context, w *kafkax.Writer, topic, key string, msg proto.Message, log *slog.Logger) error {
+func publishWithRetry(ctx context.Context, w *kafkax.Writer, breaker *resilience.Breaker, topic, key string, msg proto.Message, log *slog.Logger) error {
 	backoff := 200 * time.Millisecond
 	for {
-		if err := w.PublishProto(ctx, topic, key, msg); err == nil {
+		err := breaker.Do(ctx, func(cctx context.Context) error {
+			return w.PublishProto(cctx, topic, key, msg)
+		})
+		if err == nil {
 			return nil
 		} else {
 			obs.LoggerWithTrace(ctx, log).Error("publish ws_push failed, retrying",
@@ -306,6 +313,7 @@ func flush(
 	router *application.Router,
 	store *repository.RedisStore,
 	writer *kafkax.Writer,
+	breaker *resilience.Breaker,
 	published *prometheus.CounterVec,
 	snapErrs, routeErrs *prometheus.CounterVec,
 	log *slog.Logger,
@@ -356,7 +364,9 @@ func flush(
 			TraceId:     traceID,
 			Payload:     &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: bt}},
 		}
-		if err := writer.PublishProto(batchCtx, contract.TopicWsPush, key, wsMsg); err != nil {
+		if err := breaker.Do(batchCtx, func(cctx context.Context) error {
+			return writer.PublishProto(cctx, contract.TopicWsPush, key, wsMsg)
+		}); err != nil {
 			obs.LoggerWithTrace(batchCtx, log).Error("publish ws_push failed", "slot", tgt.GatewaySlot, "err", err)
 			continue
 		}

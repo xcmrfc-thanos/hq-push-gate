@@ -12,6 +12,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/hqpush/gate/packages/contract"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/packages/secretx"
 	"github.com/hqpush/gate/services/notify/internal/application"
 	"github.com/hqpush/gate/services/notify/internal/domain"
@@ -19,8 +20,22 @@ import (
 
 // PGStore alert-inbox 持久化（PostgreSQL 18）。ring 可选：配置后 DeveloperByUser 自动解密 v1: 密文。
 type PGStore struct {
-	db   *sql.DB
-	ring *secretx.KeyRing
+	db      *sql.DB
+	ring    *secretx.KeyRing
+	breaker *resilience.Breaker
+}
+
+// WithBreaker 注入 PostgreSQL 调用熔断/超时保护（docs/13 §三）。
+func (s *PGStore) WithBreaker(b *resilience.Breaker) *PGStore {
+	s.breaker = b
+	return s
+}
+
+func (s *PGStore) do(ctx context.Context, fn func(context.Context) error) error {
+	if s.breaker == nil {
+		return fn(ctx)
+	}
+	return s.breaker.Do(ctx, fn)
 }
 
 // SetRing 注入主密钥环（app_secret 密文解密；在 secretx.LoadKeys 成功后调用）。
@@ -60,12 +75,21 @@ func (s *PGStore) RuleByID(ctx context.Context, id string) (*Rule, error) {
 	const q = `SELECT id::text, user_id::text, market, symbol, status, version, COALESCE(channel_prefer, '')
 	           FROM alert_rule WHERE id = $1`
 	r := &Rule{}
-	err := s.db.QueryRowContext(ctx, q, id).
-		Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.do(ctx, func(cctx context.Context) error {
+		err := s.db.QueryRowContext(cctx, q, id).
+			Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if r.ID == "" {
 		return nil, nil
 	}
-	return r, err
+	return r, nil
 }
 
 // InsertAlertRecords 幂等批量落库：delivery_id 唯一键 + ON CONFLICT DO NOTHING；
@@ -75,6 +99,16 @@ func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.Aler
 	if len(records) == 0 {
 		return 0, nil
 	}
+	var n int64
+	err := s.do(ctx, func(cctx context.Context) error {
+		var err error
+		n, err = s.insertAlertRecords(cctx, records)
+		return err
+	})
+	return n, err
+}
+
+func (s *PGStore) insertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -114,19 +148,27 @@ func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.Aler
 
 // VipByID 查用户套餐与 IM 绑定（docs/10 §8 user_vip）；无记录返回 nil（免费口径）。
 func (s *PGStore) VipByID(ctx context.Context, userID string) (*application.VipRow, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT plan_type, allow_sms, channel_default,
-		        COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, '')
-		 FROM user_vip WHERE user_id = $1`, userID)
 	v := &application.VipRow{}
-	var allowSMS int
-	if err := row.Scan(&v.PlanType, &allowSMS, &v.ChannelDefault, &v.DingtalkWebhook, &v.FeishuWebhook); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	found := false
+	err := s.do(ctx, func(cctx context.Context) error {
+		row := s.db.QueryRowContext(cctx,
+			`SELECT plan_type, allow_sms, channel_default,
+			        COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, '')
+			 FROM user_vip WHERE user_id = $1`, userID)
+		var allowSMS int
+		if err := row.Scan(&v.PlanType, &allowSMS, &v.ChannelDefault, &v.DingtalkWebhook, &v.FeishuWebhook); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
 		}
+		v.AllowSMS = allowSMS == 1
+		found = true
+		return nil
+	})
+	if err != nil || !found {
 		return nil, err
 	}
-	v.AllowSMS = allowSMS == 1
 	return v, nil
 }
 
@@ -136,14 +178,22 @@ func (s *PGStore) DB() *sql.DB { return s.db }
 // DeveloperByUser 查开发者推送配置（api_developer_config，docs/10 §6）；无记录返回 nil。
 // app_secret 兼容两种形态：v1: 密文（ring 可用时解密）与旧明文（V4 legacy）。
 func (s *PGStore) DeveloperByUser(ctx context.Context, userID string) (*application.DeveloperRow, error) {
-	row := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(push_mode, ''), COALESCE(hook_url, ''), COALESCE(app_secret, '')
-		 FROM api_developer_config WHERE user_id = $1`, userID)
 	d := &application.DeveloperRow{}
-	if err := row.Scan(&d.PushMode, &d.HookURL, &d.AppSecret); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil
+	found := false
+	err := s.do(ctx, func(cctx context.Context) error {
+		row := s.db.QueryRowContext(cctx,
+			`SELECT COALESCE(push_mode, ''), COALESCE(hook_url, ''), COALESCE(app_secret, '')
+			 FROM api_developer_config WHERE user_id = $1`, userID)
+		if err := row.Scan(&d.PushMode, &d.HookURL, &d.AppSecret); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
 		}
+		found = true
+		return nil
+	})
+	if err != nil || !found {
 		return nil, err
 	}
 	if strings.HasPrefix(d.AppSecret, secretx.Prefix+":") {
@@ -162,12 +212,15 @@ func (s *PGStore) DeveloperByUser(ctx context.Context, userID string) (*applicat
 // EmailOfUser 查用户邮箱（"user".email，退订按 email 反查用户的唯一键）。
 func (s *PGStore) EmailOfUser(ctx context.Context, userID string) (string, error) {
 	var email string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(email, '') FROM "user" WHERE id = $1`, userID).Scan(&email)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	return email, nil
+	err := s.do(ctx, func(cctx context.Context) error {
+		err := s.db.QueryRowContext(cctx,
+			`SELECT COALESCE(email, '') FROM "user" WHERE id = $1`, userID).Scan(&email)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	return email, err
 }
 
 // InsertSendLogs 批量写通知发送记录（notify_send_log，docs/10 §8）。
@@ -175,6 +228,12 @@ func (s *PGStore) InsertSendLogs(ctx context.Context, logs []*application.SendLo
 	if len(logs) == 0 {
 		return nil
 	}
+	return s.do(ctx, func(cctx context.Context) error {
+		return s.insertSendLogs(cctx, logs)
+	})
+}
+
+func (s *PGStore) insertSendLogs(ctx context.Context, logs []*application.SendLogRow) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -206,6 +265,16 @@ type UnsubResult struct {
 
 // UnsubscribeByEmail 邮件退订：按收件邮箱停用该用户全部告警规则（docs/10 §4.4）。
 func (s *PGStore) UnsubscribeByEmail(ctx context.Context, email string) (*UnsubResult, error) {
+	var res *UnsubResult
+	err := s.do(ctx, func(cctx context.Context) error {
+		var err error
+		res, err = s.unsubscribeByEmail(cctx, email)
+		return err
+	})
+	return res, err
+}
+
+func (s *PGStore) unsubscribeByEmail(ctx context.Context, email string) (*UnsubResult, error) {
 	var uid string
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT id::text FROM "user" WHERE email = $1`, email).Scan(&uid); err != nil {
@@ -240,10 +309,12 @@ func (s *PGStore) UnsubscribeByEmail(ctx context.Context, email string) (*UnsubR
 
 // RecordDeliveryReceipt 投递回执落库：按收件地址更新 mail 记录状态（docs/10 §5.2）。
 func (s *PGStore) RecordDeliveryReceipt(ctx context.Context, email, status string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE notify_send_log SET status = $1 WHERE channel = 'mail' AND recipient = $2`,
-		status, email)
-	return err
+	return s.do(ctx, func(cctx context.Context) error {
+		_, err := s.db.ExecContext(cctx,
+			`UPDATE notify_send_log SET status = $1 WHERE channel = 'mail' AND recipient = $2`,
+			status, email)
+		return err
+	})
 }
 
 // MarkSent 批量推进 PENDING -> SENT（幂等，已 ACK 不回退）。
@@ -251,6 +322,12 @@ func (s *PGStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 	if len(deliveryIDs) == 0 {
 		return nil
 	}
+	return s.do(ctx, func(cctx context.Context) error {
+		return s.markSent(cctx, deliveryIDs)
+	})
+}
+
+func (s *PGStore) markSent(ctx context.Context, deliveryIDs []string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -267,14 +344,19 @@ func (s *PGStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 
 // Ack 客户端 ACK：PENDING/SENT -> ACKED（幂等）。
 func (s *PGStore) Ack(ctx context.Context, deliveryID string) (bool, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE alert_record SET status = 'ACKED' WHERE delivery_id = $1 AND status IN ('PENDING','SENT')`,
-		deliveryID)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	var ok bool
+	err := s.do(ctx, func(cctx context.Context) error {
+		res, err := s.db.ExecContext(cctx,
+			`UPDATE alert_record SET status = 'ACKED' WHERE delivery_id = $1 AND status IN ('PENDING','SENT')`,
+			deliveryID)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		ok = n > 0
+		return nil
+	})
+	return ok, err
 }
 
 // DeliveryStats 按规则聚合投递状态（B28 条件质量报表；数据源 alert_record）。
@@ -309,6 +391,16 @@ func (s *PGStore) PullPending(ctx context.Context, userID string, cursor int64, 
 	if limit <= 0 || limit > 200 {
 		limit = 100
 	}
+	var out []*domain.AlertRecord
+	err := s.do(ctx, func(cctx context.Context) error {
+		var err error
+		out, err = s.pullPending(cctx, userID, cursor, limit, now, window)
+		return err
+	})
+	return out, err
+}
+
+func (s *PGStore) pullPending(ctx context.Context, userID string, cursor int64, limit int, now time.Time, window time.Duration) ([]*domain.AlertRecord, error) {
 	const q = `SELECT delivery_id, event_id, rule_id::text, user_id::text, market, symbol, title, trigger_at, status, cursor_id
 	           FROM alert_record
 	           WHERE user_id = $1 AND cursor_id > $2 AND status IN ('PENDING','SENT') AND trigger_at >= $3
@@ -332,26 +424,34 @@ func (s *PGStore) PullPending(ctx context.Context, userID string, cursor int64, 
 
 // ExpireStale 超窗未 ACK 置 EXPIRED（保留窗口 72h）。
 func (s *PGStore) ExpireStale(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE alert_record SET status = 'EXPIRED' WHERE status IN ('PENDING','SENT') AND trigger_at < $1`,
-		now.Add(-window))
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	var n int64
+	err := s.do(ctx, func(cctx context.Context) error {
+		res, err := s.db.ExecContext(cctx,
+			`UPDATE alert_record SET status = 'EXPIRED' WHERE status IN ('PENDING','SENT') AND trigger_at < $1`,
+			now.Add(-window))
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		return nil
+	})
+	return n, err
 }
 
 // CleanupSendLogsBefore 批量清理早于保留期的发送记录（数据生命周期，docs/04 §6）。
 // PostgreSQL 通过子查询 LIMIT 控制单批删除规模与锁窗口。
 func (s *PGStore) CleanupSendLogsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM notify_send_log
-		 WHERE id IN (SELECT id FROM notify_send_log WHERE created_at < $1 LIMIT $2)`,
-		before, limit)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	var n int64
+	err := s.do(ctx, func(cctx context.Context) error {
+		res, err := s.db.ExecContext(cctx,
+			`DELETE FROM notify_send_log
+			 WHERE id IN (SELECT id FROM notify_send_log WHERE created_at < $1 LIMIT $2)`,
+			before, limit)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		return nil
+	})
+	return n, err
 }

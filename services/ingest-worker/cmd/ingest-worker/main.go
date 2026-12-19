@@ -20,6 +20,7 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/ingest-worker/internal/config"
 	"github.com/hqpush/gate/services/ingest-worker/internal/repository"
 )
@@ -35,6 +36,9 @@ func main() {
 	ticksIn := metrics.Counter("ingest_ticks_consumed_total", "消费 tick 数")
 	ticksWritten := metrics.Counter("ingest_ticks_written_total", "写入 ClickHouse 行数")
 	writeErrs := metrics.Counter("ingest_write_errors_total", "写入失败次数")
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	ckBreaker := resilience.NewBreaker("ingest_clickhouse", resilience.DefaultConfig(), resMetrics)
+	dorisBreaker := resilience.NewBreaker("ingest_doris", resilience.DefaultConfig(), resMetrics)
 
 	holder := newCKHolder(ctx, cfg.ClickHouseDSN, log)
 	defer holder.Close()
@@ -53,10 +57,10 @@ func main() {
 		}
 	}
 	if doris != nil {
-		go runAlertArchive(ctx, cfg, doris, log, writeErrs)
+		go runAlertArchive(ctx, cfg, doris, log, writeErrs, dorisBreaker)
 	}
 	if cfg.ClickHouseDSN != "" {
-		go runKlineArchive(ctx, cfg, holder, log, writeErrs)
+		go runKlineArchive(ctx, cfg, holder, log, writeErrs, ckBreaker)
 	}
 
 	// 暴露 /healthz /readyz /metrics（docs/13 P0-4 & 探针补齐）
@@ -86,7 +90,9 @@ func main() {
 				}
 				return errors.New("clickhouse unavailable")
 			}
-			if err := ck.InsertTicks(wctx, rows, uint64(time.Now().UnixMicro())); err != nil {
+			if err := ckBreaker.Do(wctx, func(cctx context.Context) error {
+				return ck.InsertTicks(cctx, rows, uint64(time.Now().UnixMicro()))
+			}); err != nil {
 				return err
 			}
 			ticksWritten.WithLabelValues().Add(float64(len(rows)))
@@ -212,7 +218,7 @@ func traceCtx(ctx context.Context, m kafka.Message, protoTraceID string) context
 
 // runKlineArchive 消费 snapshot_kline 归档 ClickHouse kline_local（独立消费组，
 // event_id=market:symbol:period:begin_ts 幂等，docs/04 §2/§4）。
-func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, log *slog.Logger, writeErrs *prometheus.CounterVec) {
+func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, log *slog.Logger, writeErrs *prometheus.CounterVec, ckBreaker *resilience.Breaker) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-kline", Topic: contract.TopicSnapshotKline,
 	})
@@ -224,7 +230,9 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, l
 			if ck == nil {
 				return errors.New("clickhouse unavailable")
 			}
-			return ck.InsertKlines(wctx, rows, uint64(time.Now().UnixMicro()))
+			return ckBreaker.Do(wctx, func(cctx context.Context) error {
+				return ck.InsertKlines(cctx, rows, uint64(time.Now().UnixMicro()))
+			})
 		},
 		func() { writeErrs.WithLabelValues().Inc() },
 	)
@@ -275,7 +283,7 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, l
 }
 
 // runAlertArchive 消费 alert_event 归档 Doris（独立消费组，幂等键 event_id）。
-func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, log *slog.Logger, writeErrs *prometheus.CounterVec) {
+func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, log *slog.Logger, writeErrs *prometheus.CounterVec, dorisBreaker *resilience.Breaker) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-archive", Topic: contract.TopicAlertEvent,
 	})
@@ -283,7 +291,9 @@ func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.D
 	commit := commitMessages(reader, log)
 	b := newBatcher[repository.AlertEventRow](cfg.BatchSize, "archive alert_event", log,
 		func(wctx context.Context, rows []repository.AlertEventRow) error {
-			return doris.InsertAlertEvents(wctx, rows)
+			return dorisBreaker.Do(wctx, func(cctx context.Context) error {
+				return doris.InsertAlertEvents(cctx, rows)
+			})
 		},
 		func() { writeErrs.WithLabelValues().Inc() },
 	)

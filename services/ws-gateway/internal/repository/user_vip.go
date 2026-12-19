@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/hqpush/gate/packages/resilience"
 )
 
 // UserVipPrefix user_vip 缓存键前缀（与 biz-service VipCache 一致）。
@@ -22,12 +24,39 @@ type UserVipStore interface {
 }
 
 // RedisUserVipStore UserVipStore 的 Redis 实现。
-type RedisUserVipStore struct{ rdb *redis.Client }
+type RedisUserVipStore struct {
+	rdb     *redis.Client
+	breaker *resilience.Breaker
+}
 
 func NewRedisUserVipStore(rdb *redis.Client) *RedisUserVipStore { return &RedisUserVipStore{rdb: rdb} }
 
+// WithBreaker 注入 Redis 调用熔断/超时保护（docs/13 §三）。
+func (s *RedisUserVipStore) WithBreaker(b *resilience.Breaker) *RedisUserVipStore {
+	s.breaker = b
+	return s
+}
+
 func (s *RedisUserVipStore) PlanType(ctx context.Context, uid string) (string, bool) {
-	v, err := s.rdb.Get(ctx, UserVipPrefix+uid).Result()
+	var v string
+	err := resilience.Call(ctx, 2*time.Second, func(cctx context.Context) error {
+		if s.breaker != nil {
+			return s.breaker.Do(cctx, func(cc context.Context) error {
+				var e error
+				v, e = s.rdb.Get(cc, UserVipPrefix+uid).Result()
+				if e == redis.Nil {
+					return nil
+				}
+				return e
+			})
+		}
+		var e error
+		v, e = s.rdb.Get(cctx, UserVipPrefix+uid).Result()
+		if e == redis.Nil {
+			return nil
+		}
+		return e
+	})
 	if err != nil || v == "" {
 		return "", false
 	}

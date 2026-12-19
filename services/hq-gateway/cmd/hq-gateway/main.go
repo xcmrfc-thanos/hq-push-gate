@@ -14,6 +14,7 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/hq-gateway/internal/application"
 	"github.com/hqpush/gate/services/hq-gateway/internal/config"
 	"github.com/hqpush/gate/services/hq-gateway/internal/repository"
@@ -35,7 +36,9 @@ func main() {
 	writer := kafkax.NewWriter(cfg.KafkaBrokers, log)
 	defer writer.Close()
 
-	ingest := application.NewIngestService(repository.NewKafkaTickPublisher(writer), log, metrics)
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	kafkaBreaker := resilience.NewBreaker("hq_gateway_kafka", resilience.DefaultConfig(), resMetrics)
+	ingest := application.NewIngestService(repository.NewKafkaTickPublisher(writer).WithBreaker(kafkaBreaker), log, metrics)
 	router := transport.NewRouter(ingest, cfg.MaxBatchTicks, metrics, func() bool { return true })
 
 	// 内置主动拉取源（docs/09 §5.1：源与模拟源可配置切换）；HTTP 被动接入始终可用

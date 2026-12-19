@@ -15,6 +15,7 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 	"github.com/hqpush/gate/packages/contract/wsproto"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/ws-gateway/internal/application"
 	"github.com/hqpush/gate/services/ws-gateway/internal/config"
 	"github.com/hqpush/gate/services/ws-gateway/internal/repository"
@@ -29,6 +30,8 @@ func main() {
 	configx.GuardProd([3]string{"WS_GATEWAY_JWT_SECRET", cfg.JWTSecret, "dev-jwt-secret"})
 	log := obs.NewLogger("ws-gateway")
 	metrics := obs.NewMetrics()
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	redisBreaker := resilience.NewBreaker("ws_gateway_redis", resilience.DefaultConfig(), resMetrics)
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
 	defer rdb.Close()
@@ -45,7 +48,7 @@ func main() {
 	subIndex := application.NewSubIndex(rdb, cfg.GatewayID, 3*cfg.LeaseRenew)
 	acker := application.NewAckForwarder(cfg.NotifyURL, cfg.InternalToken, log).
 		WithMetrics(func() { acksOk.WithLabelValues().Inc() }, func() { acksFailed.WithLabelValues().Inc() })
-	offsets := repository.NewOffsetStore(rdb)
+	offsets := repository.NewOffsetStore(rdb).WithBreaker(redisBreaker)
 
 	leaseMgr := application.NewLeaseManager(rdb, cfg.GatewayID, cfg.Slots, cfg.LeaseTTL, cfg.MaxSlots, log)
 
@@ -99,8 +102,8 @@ func main() {
 	}()
 
 	// 鉴权：用户 JWT + 开发者票据（tk_ 前缀，biz /open/v1/ws-ticket 签发，B18-3）
-	auth := transport.NewTicketAuth(transport.NewJWTAuth(cfg.JWTSecret), repository.NewRedisTicketStore(rdb))
-	userVip := repository.NewRedisUserVipStore(rdb)
+	auth := transport.NewTicketAuth(transport.NewJWTAuth(cfg.JWTSecret), repository.NewRedisTicketStore(rdb).WithBreaker(redisBreaker))
+	userVip := repository.NewRedisUserVipStore(rdb).WithBreaker(redisBreaker)
 	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip)
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
 	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(ctx)

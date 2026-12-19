@@ -20,6 +20,7 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/packages/secretx"
 	"github.com/hqpush/gate/services/notify/internal/application"
 	"github.com/hqpush/gate/services/notify/internal/channel"
@@ -39,6 +40,10 @@ func main() {
 	)
 	log := obs.NewLogger("notify")
 	metrics := obs.NewMetrics()
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	pgBreaker := resilience.NewBreaker("notify_postgres", resilience.DefaultConfig(), resMetrics)
+	redisBreaker := resilience.NewBreaker("notify_redis", resilience.DefaultConfig(), resMetrics)
+	kafkaBreaker := resilience.NewBreaker("notify_kafka", resilience.DefaultConfig(), resMetrics)
 
 	pgStore, err := repository.NewPGStore(cfg.PGDSN)
 	if err != nil {
@@ -46,6 +51,7 @@ func main() {
 		return
 	}
 	defer pgStore.Close()
+	pgStore.WithBreaker(pgBreaker)
 
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
 	defer rdb.Close()
@@ -55,8 +61,8 @@ func main() {
 
 	inbox := application.NewInboxService(
 		repository.NewAlertStore(pgStore),
-		repository.NewRedisRoute(rdb),
-		repository.NewKafkaPublisher(writer),
+		repository.NewRedisRoute(rdb).WithBreaker(redisBreaker),
+		repository.NewKafkaPublisherWithBreaker(writer, kafkaBreaker),
 		log, metrics, contract.AlertWindowSec*time.Second,
 	)
 	pull := application.NewPullService(pgStore, contract.AlertWindowSec*time.Second)
@@ -235,7 +241,7 @@ func main() {
 	mux := transport.NewInternalMux(pull, pgStore, cfg.InternalToken)
 	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
 	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken)
-	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer), cfg.InternalToken, cfg.HookSecret, log)
+	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer).WithBreaker(kafkaBreaker), cfg.InternalToken, cfg.HookSecret, log)
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{
 		DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
 	})

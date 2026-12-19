@@ -16,6 +16,7 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/outbox-publisher/internal/config"
 	"github.com/hqpush/gate/services/outbox-publisher/internal/repository"
 )
@@ -29,6 +30,9 @@ func main() {
 	cfg := config.Load()
 	log := obs.NewLogger("outbox-publisher")
 	metrics := obs.NewMetrics()
+	resMetrics := resilience.NewMetrics(metrics.Registry)
+	pgBreaker := resilience.NewBreaker("outbox_postgres", resilience.DefaultConfig(), resMetrics)
+	kafkaBreaker := resilience.NewBreaker("outbox_kafka", resilience.DefaultConfig(), resMetrics)
 
 	store, err := repository.NewStore(cfg.PGDSN)
 	if err != nil {
@@ -36,6 +40,7 @@ func main() {
 		return
 	}
 	defer store.Close()
+	store.WithBreaker(pgBreaker)
 
 	published := metrics.Counter("outbox_published_total", "成功发布的 outbox 事件数")
 	failures := metrics.Counter("outbox_publish_failures_total", "发布失败次数")
@@ -73,7 +78,9 @@ func main() {
 				for _, r := range rows {
 					// 每个事件生成 trace_id，rule_bcast 头与失败日志关联（docs/08 §7.1.3）
 					rowCtx, traceID := obs.EnsureTrace(ctx)
-					if err := publishRule(rowCtx, writer, r); err != nil {
+					if err := kafkaBreaker.Do(rowCtx, func(cctx context.Context) error {
+						return publishRule(cctx, writer, r)
+					}); err != nil {
 						failures.WithLabelValues().Inc()
 						obs.LoggerWithTrace(rowCtx, log).Error("publish rule_bcast failed",
 							"trace_id", traceID, "id", r.ID, "retry_count", r.RetryCount, "err", err)

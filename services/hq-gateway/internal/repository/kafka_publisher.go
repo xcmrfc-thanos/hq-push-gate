@@ -8,13 +8,32 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 )
 
 // KafkaTickPublisher 将领域 Tick 转为 protobuf 契约消息并写入 tick_raw（key=market:symbol）。
-type KafkaTickPublisher struct{ w *kafkax.Writer }
+type KafkaTickPublisher struct {
+	w       *kafkax.Writer
+	breaker *resilience.Breaker
+}
 
-func NewKafkaTickPublisher(w *kafkax.Writer) *KafkaTickPublisher { return &KafkaTickPublisher{w: w} }
+func NewKafkaTickPublisher(w *kafkax.Writer) *KafkaTickPublisher {
+	return &KafkaTickPublisher{w: w}
+}
+
+// WithBreaker 注入 Kafka 发布熔断/超时保护（docs/13 §三）。
+func (p *KafkaTickPublisher) WithBreaker(b *resilience.Breaker) *KafkaTickPublisher {
+	p.breaker = b
+	return p
+}
+
+func (p *KafkaTickPublisher) do(ctx context.Context, fn func(context.Context) error) error {
+	if p.breaker == nil {
+		return fn(ctx)
+	}
+	return p.breaker.Do(ctx, fn)
+}
 
 func (p *KafkaTickPublisher) toProto(t *domain.Tick, traceID string) *hqv1.Tick {
 	return &hqv1.Tick{
@@ -34,7 +53,9 @@ func (p *KafkaTickPublisher) toProto(t *domain.Tick, traceID string) *hqv1.Tick 
 }
 
 func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
-	return p.w.PublishProto(ctx, contract.TopicTickRaw, t.Key(), p.toProto(t, obs.TraceFromCtx(ctx)))
+	return p.do(ctx, func(cctx context.Context) error {
+		return p.w.PublishProto(cctx, contract.TopicTickRaw, t.Key(), p.toProto(t, obs.TraceFromCtx(cctx)))
+	})
 }
 
 // PublishTicks 批量发布一批 tick（一次 kafka WriteMessages）。
@@ -44,5 +65,7 @@ func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.T
 	for _, t := range ticks {
 		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t, traceID)})
 	}
-	return p.w.PublishProtoBatch(ctx, contract.TopicTickRaw, recs)
+	return p.do(ctx, func(cctx context.Context) error {
+		return p.w.PublishProtoBatch(cctx, contract.TopicTickRaw, recs)
+	})
 }
