@@ -186,6 +186,46 @@ groups:
           summary: "备份 CronJob 被挂起 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
           description: "备份调度被 suspend，确认是否为计划维护，否则恢复调度。"
 
+  # ---- 外部拨测（blackbox-exporter；多地域通过 region/probe 标签区分）----
+  - name: hq-probes
+    rules:
+      - alert: ProbeFailing
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "拨测失败: {{ $labels.probe }} @ {{ $labels.region }} ({{ $labels.instance }})"
+          description: "连续 2 分钟探测失败，检查目标可用性、DNS/TLS/网关路由与探测源网络。"
+
+      - alert: ProbeFailingCritical
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "拨测持续失败: {{ $labels.probe }} @ {{ $labels.region }} ({{ $labels.instance }})"
+          description: "连续 5 分钟探测失败，可能为区域性故障，按 docs/ops/stop-loss.md 评估止损。"
+
+      - alert: ProbeLatencyHigh
+        expr: probe_duration_seconds{job="blackbox-http"} > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "拨测延迟高: {{ $labels.probe }} @ {{ $labels.region }}"
+          description: "探测耗时 {{ $value }}s（阈值 2s），检查链路、网关或上游性能。"
+
+      - alert: ProbeTLSExpiringSoon
+        expr: |
+          (probe_ssl_earliest_cert_expiry{job="blackbox-http"} - time()) < 14 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "公网证书 14 天内到期: {{ $labels.probe }} @ {{ $labels.region }}"
+          description: "外部视角检测到证书将于 {{ $value | humanizeDuration }} 后到期，确认 cert-manager 续期。"
+
   # ---- 告警可靠性（docs/07 §6 验收线）----
   - name: hq-alert-reliability
     rules:

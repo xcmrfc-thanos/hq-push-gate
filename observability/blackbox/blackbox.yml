@@ -1,0 +1,65 @@
+# blackbox-exporter 探测模块（Compose `--profile obs` 与 K8s 共用）。
+# 通过 Prometheus relabel 将目标 URL 传给 /probe?target=<url>&module=<module>。
+modules:
+  # 公开页面/健康页：期望 2xx
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      valid_status_codes: [] # 缺省 2xx
+      method: GET
+      preferred_ip_protocol: ip4
+      follow_redirects: true
+
+  # 登录 POST 探测：匿名探测使用占位凭据，期望 200/400/401/429（证明网关+认证链路可达）
+  http_login_post:
+    prober: http
+    timeout: 5s
+    http:
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      valid_status_codes: [200, 400, 401, 429]
+      method: POST
+      headers:
+        Content-Type: application/json
+      body: '{"username":"__probe__","password":"__probe__"}'
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+
+  # 行情/API 探测：匿名访问受保护接口会返回 401/403，429 表示限流生效；均视为链路可达。
+  # 若使用只读探测 token（推荐生产），在 targets 标签/请求头注入后收敛为 [200]。
+  http_api_probe:
+    prober: http
+    timeout: 5s
+    http:
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      valid_status_codes: [200, 401, 403, 429]
+      method: GET
+      headers:
+        Accept: application/json
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+
+  # WebSocket 入口：不带 token 的 Upgrade 请求应被 APISIX 拒绝（401/403）或完成握手（101）；
+  # 返回 400/426 也说明网关与 WS 路由在线；5xx/连接失败才算探测失败。
+  ws_gateway:
+    prober: http
+    timeout: 5s
+    http:
+      valid_http_versions: ["HTTP/1.1"]
+      valid_status_codes: [101, 400, 401, 403, 426]
+      method: GET
+      headers:
+        Connection: Upgrade
+        Upgrade: websocket
+        Sec-WebSocket-Version: "13"
+        Sec-WebSocket-Key: "dGhlIHNhbXBsZSBub25jZQ=="
+      preferred_ip_protocol: ip4
+      follow_redirects: false
+
+  # 纯 TCP 可达性（如 TLS/WSS 端口或自定义端口）
+  tcp_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4

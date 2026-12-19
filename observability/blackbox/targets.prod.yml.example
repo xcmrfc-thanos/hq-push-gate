@@ -1,0 +1,106 @@
+# 生产/多地域外部拨测目标模板（file_sd）。
+# 渲染方式（占位符由环境变量注入，禁止把真实内网/密钥写入仓库）：
+#   export PROBE_BASE_CN_EAST="https://api.example.com"
+#   export PROBE_BASE_CN_NORTH="https://api-bj.example.com"
+#   export PROBE_BASE_SG="https://api-sg.example.com"
+#   export PROBE_QUOTE_QUERY="market=A_SHARE&symbols=600519"
+#   envsubst < observability/blackbox/targets.prod.yml.example > /etc/prometheus/probes/targets.yml
+#
+# 每个地域探测 4 条关键路径：Web 登录页、登录 API、行情 API、WS 入口。
+# 建议至少 3 个地域（华东/华北/海外或公有云多可用区）各部署一个 blackbox-exporter 或
+# 由各地域 Prometheus 抓取同一配置，通过 region 标签区分告警来源。
+- targets:
+    - ${PROBE_BASE_CN_EAST}/
+  labels:
+    module: http_2xx
+    probe: web-login
+    region: cn-east
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_EAST}/api/v1/auth/login
+  labels:
+    module: http_login_post
+    probe: auth-login
+    region: cn-east
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_EAST}/api/v1/quote/snapshot?${PROBE_QUOTE_QUERY}
+  labels:
+    module: http_api_probe
+    probe: quote-api
+    region: cn-east
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_EAST}/ws
+  labels:
+    module: ws_gateway
+    probe: ws-endpoint
+    region: cn-east
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_NORTH}/
+  labels:
+    module: http_2xx
+    probe: web-login
+    region: cn-north
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_NORTH}/api/v1/auth/login
+  labels:
+    module: http_login_post
+    probe: auth-login
+    region: cn-north
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_NORTH}/api/v1/quote/snapshot?${PROBE_QUOTE_QUERY}
+  labels:
+    module: http_api_probe
+    probe: quote-api
+    region: cn-north
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_CN_NORTH}/ws
+  labels:
+    module: ws_gateway
+    probe: ws-endpoint
+    region: cn-north
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_SG}/
+  labels:
+    module: http_2xx
+    probe: web-login
+    region: sg
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_SG}/api/v1/auth/login
+  labels:
+    module: http_login_post
+    probe: auth-login
+    region: sg
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_SG}/api/v1/quote/snapshot?${PROBE_QUOTE_QUERY}
+  labels:
+    module: http_api_probe
+    probe: quote-api
+    region: sg
+    env: prod
+
+- targets:
+    - ${PROBE_BASE_SG}/ws
+  labels:
+    module: ws_gateway
+    probe: ws-endpoint
+    region: sg
+    env: prod

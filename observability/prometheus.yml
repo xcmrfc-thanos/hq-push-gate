@@ -36,6 +36,22 @@ scrape_configs:
     static_configs: [{ targets: ["host.docker.internal:23033"] }]
   - job_name: node-exporter
     static_configs: [{ targets: ["host.docker.internal:23042"] }]
+  # 外部拨测：file_sd 每项携带 module/probe/region 标签，经 relabel 转发给 blackbox-exporter。
+  # 多地域目标渲染见 observability/blackbox/targets.prod.yml.example 与 docs/ops/probes.md。
+  - job_name: blackbox-http
+    metrics_path: /probe
+    file_sd_configs:
+      - files: ["/etc/prometheus/probes/targets.yml"]
+        refresh_interval: 1m
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [module]
+        target_label: __param_module
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
   - job_name: flink-jobmanager
     static_configs: [{ targets: ["host.docker.internal:23030"] }]
   - job_name: flink-taskmanager

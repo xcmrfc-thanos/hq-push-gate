@@ -225,6 +225,17 @@ services:
       - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
+  # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.27.0
+    profiles: ["obs"]
+    command: ["--config.file=/etc/blackbox_exporter/blackbox.yml", "--web.listen-address=:9115"]
+    ports: ["23039:9115"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ../observability/blackbox/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro
+
   prometheus:
     image: prom/prometheus:v3.4.0
     profiles: ["obs"]
@@ -232,9 +243,10 @@ services:
     volumes:
       - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - ../observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on: [alertmanager]
+    depends_on: [alertmanager, blackbox-exporter]
 
   alertmanager:
     image: prom/alertmanager:v0.28.1

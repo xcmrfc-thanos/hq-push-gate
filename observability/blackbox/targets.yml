@@ -1,0 +1,34 @@
+# Prometheus file_sd 探测目标（Compose 默认：经 APISIX 开发入口 23010 探测三个公网关键路径）。
+# 启动需 `--profile edge,obs`（APISIX+web 提供 23010 入口）；prod/多地域见 targets.prod.yml.example。
+# 每个条目通过 labels.module 选择 blackbox.yml 模块；region/probe 标签进入告警注释。
+- targets:
+    - http://host.docker.internal:23010/
+  labels:
+    module: http_2xx
+    probe: web-login
+    region: local
+    env: dev
+
+- targets:
+    - http://host.docker.internal:23010/api/v1/auth/login
+  labels:
+    module: http_login_post
+    probe: auth-login
+    region: local
+    env: dev
+
+- targets:
+    - http://host.docker.internal:23010/api/v1/quote/snapshot?market=A_SHARE&symbols=600519
+  labels:
+    module: http_api_probe
+    probe: quote-api
+    region: local
+    env: dev
+
+- targets:
+    - http://host.docker.internal:23010/ws
+  labels:
+    module: ws_gateway
+    probe: ws-endpoint
+    region: local
+    env: dev
