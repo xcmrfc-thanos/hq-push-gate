@@ -27,6 +27,7 @@
 - **Kafka 消费 lag 监控**：Compose 增加 `kafka-exporter`（23033→9308）与 Kafka INTERNAL 监听，K8s 增加 `kafka-exporter` Deployment/Service，Prometheus 增加抓取 job 与消费 lag/副本不足/离线分区告警组。
 - **ws-gateway 消费侧 fencing（ADR-046）**：`SlotConsumer` 增加租约归属校验（每秒最多一次读取 Redis `gwslease:{slot}` 校验 `gateway_id` + `fencing_token`），旧实例消息丢弃并计入 stale 指标；`WsPushMsg` 契约保持冻结不加 token 字段。
 - **W3C traceparent 与 OTel Collector/Tempo 接线**：Go `obs` / Java `TraceFilter` / Python `ai-query` HTTP 入口兼容 `traceparent` 并在响应与 Kafka 头同时写 `X-Trace-Id`+`traceparent`；新增 `observability/otel-collector`、`observability/tempo` 配置、Compose/K8s 清单与 Grafana Tempo 数据源。
+- **生产配置固化**：`kafkax.NewWriter` 回归测试固定 `acks=all`/Snappy/批量参数；`docs/13` 明确游标行锁与 `kafka-go` 无幂等生产者的约束及剩余基础设施项。
 - **文档**：`docs/04` 补充 Tick 累计量额与 1m K 线差值口径；`docs/13` 更新已修复项与仍存缺口。
 
 ---
