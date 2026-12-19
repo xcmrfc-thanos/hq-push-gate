@@ -176,7 +176,8 @@ func (s *PGStore) VipByID(ctx context.Context, userID string) (*application.VipR
 func (s *PGStore) DB() *sql.DB { return s.db }
 
 // DeveloperByUser 查开发者推送配置（api_developer_config，docs/10 §6）；无记录返回 nil。
-// app_secret 兼容两种形态：v1: 密文（ring 可用时解密）与旧明文（V4 legacy）。
+// app_secret 必须为 secretx v1: 密文（docs/13 §四 密钥管理 / 隐私收口）：旧明文不再被运行时接受，
+// 由 biz-service 迁移回填密文后生效（fail-closed，避免明文密钥经 notify 出站/日志链路暴露）。
 func (s *PGStore) DeveloperByUser(ctx context.Context, userID string) (*application.DeveloperRow, error) {
 	d := &application.DeveloperRow{}
 	found := false
@@ -196,7 +197,10 @@ func (s *PGStore) DeveloperByUser(ctx context.Context, userID string) (*applicat
 	if err != nil || !found {
 		return nil, err
 	}
-	if strings.HasPrefix(d.AppSecret, secretx.Prefix+":") {
+	if d.AppSecret != "" {
+		if !strings.HasPrefix(d.AppSecret, secretx.Prefix+":") {
+			return nil, fmt.Errorf("%w: legacy plaintext api_developer_config.app_secret rejected; encrypt to v1: first", secretx.ErrSecret)
+		}
 		if s.ring == nil {
 			return nil, fmt.Errorf("api_developer_config app_secret encrypted but master keys not configured")
 		}
@@ -447,6 +451,28 @@ func (s *PGStore) CleanupSendLogsBefore(ctx context.Context, before time.Time, l
 			`DELETE FROM notify_send_log
 			 WHERE id IN (SELECT id FROM notify_send_log WHERE created_at < $1 LIMIT $2)`,
 			before, limit)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		return nil
+	})
+	return n, err
+}
+
+// CleanupAlertRecordsBefore 批量清理早于保留期的终态投递记录（ACKED/EXPIRED，数据生命周期 docs/04 §6 / docs/13 §四）。
+// 仅删除终态行，避免误删仍在 72h 补拉窗口内的 PENDING/SENT；通过子查询 LIMIT 控制单批锁窗口。
+func (s *PGStore) CleanupAlertRecordsBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
+	var n int64
+	err := s.do(ctx, func(cctx context.Context) error {
+		res, err := s.db.ExecContext(cctx,
+			`DELETE FROM alert_record
+			 WHERE id IN (
+			   SELECT id FROM alert_record
+			   WHERE status IN ('ACKED','EXPIRED') AND trigger_at < $1
+			   ORDER BY trigger_at
+			   LIMIT $2
+			 )`, before, limit)
 		if err != nil {
 			return err
 		}

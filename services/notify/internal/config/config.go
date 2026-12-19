@@ -50,9 +50,10 @@ type Config struct {
 	MailUserDailyLimit int64   // 单用户邮件日上限
 	MajorPct           float64 // 重大振幅阈值（优先邮件时补发短信）
 
-	SendLogRetention  time.Duration // notify_send_log 保留期（数据生命周期，docs/04 §6）
-	CleanupInterval   time.Duration // 清理扫描周期
-	CleanupBatchLimit int           // 单批删除上限
+	SendLogRetention     time.Duration // notify_send_log 保留期（数据生命周期，docs/04 §6）
+	AlertRecordRetention time.Duration // alert_record 终态（ACKED/EXPIRED）保留期（默认 72h，匹配补拉窗口）
+	CleanupInterval      time.Duration // 清理扫描周期
+	CleanupBatchLimit    int           // 单批删除上限
 
 	DispatchWorkers   int // 渠道异步发送 worker 数
 	DispatchQueueSize int // 渠道异步队列长度
@@ -98,9 +99,10 @@ func Load() Config {
 		MailUserDailyLimit: e.Int64("MAIL_USER_DAILY_LIMIT", 0),
 		MajorPct:           e.Float64("MAJOR_PCT", 9.8),
 
-		SendLogRetention:  e.Duration("SEND_LOG_RETENTION", 90*24*time.Hour),
-		CleanupInterval:   e.Duration("CLEANUP_INTERVAL", time.Hour),
-		CleanupBatchLimit: e.Int("CLEANUP_BATCH", 1000),
+		SendLogRetention:     e.Duration("SEND_LOG_RETENTION", 90*24*time.Hour),
+		AlertRecordRetention: e.Duration("ALERT_RECORD_RETENTION", 72*time.Hour),
+		CleanupInterval:      e.Duration("CLEANUP_INTERVAL", time.Hour),
+		CleanupBatchLimit:    e.Int("CLEANUP_BATCH", 1000),
 
 		DispatchWorkers:   e.Int("DISPATCH_WORKERS", 4),
 		DispatchQueueSize: e.Int("DISPATCH_QUEUE_SIZE", 2048),

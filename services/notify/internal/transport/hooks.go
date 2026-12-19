@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/httpx"
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/repository"
 )
 
@@ -71,7 +72,8 @@ func RegisterHooks(r *gin.Engine, store *repository.PGStore, bcast RuleBcastPubl
 					log.Error("publish rule delete failed", "rule_id", r2.ID, "err", err)
 				}
 			}
-			log.Error("", "event", evt.Type, "email", evt.Data.ToAddress, "user", res.UserID, "rules_disabled", len(res.Rules))
+			log.Error("unsubscribe by email processed", "event", evt.Type,
+				"email", obs.MaskEmail(evt.Data.ToAddress), "user", res.UserID, "rules_disabled", len(res.Rules))
 		case "dm:Deliver:Succeed", "dm:Deliver:Fail":
 			status := "SENT"
 			if evt.Type == "dm:Deliver:Fail" {

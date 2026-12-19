@@ -119,6 +119,7 @@ func main() {
 	retriesTotal := metrics.Counter("notify_retries_total", "notify_retry 重投次数")
 	deadTotal := metrics.Counter("notify_dead_letters_total", "进入死信的消息数")
 	cleanedTotal := metrics.Counter("notify_send_log_cleanup_total", "清理的 notify_send_log 条数")
+	alertCleanedTotal := metrics.Counter("notify_alert_record_cleanup_total", "清理的 alert_record 终态条数")
 
 	// alert_event 主消费循环
 	go func() {
@@ -248,6 +249,23 @@ func main() {
 				if total > 0 {
 					cleanedTotal.WithLabelValues().Add(float64(total))
 					log.Info("send_log cleanup done", "deleted", total, "before", before.Format(time.RFC3339))
+				}
+				alertBefore := time.Now().Add(-cfg.AlertRecordRetention)
+				var alertTotal int64
+				for {
+					n, err := pgStore.CleanupAlertRecordsBefore(ctx, alertBefore, cfg.CleanupBatchLimit)
+					if err != nil {
+						log.Error("cleanup alert_record failed", "err", err)
+						break
+					}
+					alertTotal += n
+					if n < int64(cfg.CleanupBatchLimit) {
+						break
+					}
+				}
+				if alertTotal > 0 {
+					alertCleanedTotal.WithLabelValues().Add(float64(alertTotal))
+					log.Info("alert_record cleanup done", "deleted", alertTotal, "before", alertBefore.Format(time.RFC3339))
 				}
 			}
 		}
