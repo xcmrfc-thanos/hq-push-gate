@@ -96,7 +96,8 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		TriggerAt:  triggerAt,
 		Status:     domain.StatusPending,
 	}}
-	if _, err := s.store.InsertAlertRecords(ctx, records); err != nil {
+	inserted, err := s.store.InsertAlertRecords(ctx, records)
+	if err != nil {
 		return fmt.Errorf("inbox insert: %w", err)
 	}
 
@@ -110,9 +111,10 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		DetailJson: evt.DetailJson,
 		TriggerTs:  evt.TriggerTs,
 	}
-	// 渠道通知（邮件/IM/短信）在落库后无条件触发——独立于 WS 在线状态：
-	// 离线用户正是依赖邮件/IM 兜底的群体（docs/10 §4"邮件永远兜底"）
-	if s.onDeliver != nil {
+	// 渠道通知（邮件/IM/短信）仅在本次真正新插入记录时触发：
+	// delivery_id 已存在说明是重试/重放，外部渠道无幂等能力，重复调用会重复发信；
+	// WS 路由仍可安全重试（客户端按 delivery_id 去重）。
+	if inserted > 0 && s.onDeliver != nil {
 		s.onDeliver(ctx, delivery, evt.RuleId, rule.ChannelPrefer)
 	}
 	delivered, err := s.deliverOne(ctx, delivery)

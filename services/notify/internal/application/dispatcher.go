@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -77,6 +78,19 @@ type Dispatcher struct {
 	sent   *prometheus.CounterVec
 	failed *prometheus.CounterVec
 	degrad *prometheus.CounterVec
+
+	queueFull *prometheus.CounterVec
+	queue     chan dispatchJob
+	wg        sync.WaitGroup
+	started   bool
+	mu        sync.Mutex
+}
+
+type dispatchJob struct {
+	ctx      context.Context
+	delivery *hqv1.AlertDelivery
+	ruleID   string
+	prefer   string
 }
 
 func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu channel.Sender,
@@ -90,11 +104,65 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 	return &Dispatcher{
 		store: store, mail: mail, sms: sms, dd: dd, feishu: feishu,
 		breaker: breaker, cfg: cfg, log: log,
-		sent:   m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
-		failed: m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
-		degrad: m.Counter("notify_channel_degraded_total", "短信降级邮件次数", "reason"),
+		sent:      m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
+		failed:    m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
+		degrad:    m.Counter("notify_channel_degraded_total", "短信降级邮件次数", "reason"),
+		queueFull: m.Counter("notify_dispatch_queue_full_total", "渠道异步队列满丢事件数"),
 	}
 }
+
+// Start 启动渠道异步 worker：Kafka 消费循环只负责落库/路由/WS 推送，渠道发送在独立
+// 有界队列中执行，慢邮件/SMS/Webhook 不再阻塞 alert_event 消费与 offset 提交。
+func (d *Dispatcher) Start(ctx context.Context, workers, queueSize int) {
+	if workers <= 0 {
+		workers = 4
+	}
+	if queueSize <= 0 {
+		queueSize = 2048
+	}
+	d.mu.Lock()
+	if d.started {
+		d.mu.Unlock()
+		return
+	}
+	d.queue = make(chan dispatchJob, queueSize)
+	d.started = true
+	d.mu.Unlock()
+	for i := 0; i < workers; i++ {
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case job := <-d.queue:
+					d.Dispatch(job.ctx, job.delivery, job.ruleID, job.prefer)
+				}
+			}
+		}()
+	}
+}
+
+// DispatchAsync 非阻塞提交渠道发送任务；队列满时丢弃并记指标（告警已落库，渠道尽最大努力）。
+func (d *Dispatcher) DispatchAsync(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string, prefer string) {
+	d.mu.Lock()
+	q := d.queue
+	d.mu.Unlock()
+	if q == nil { // 单测/未启动场景：保持原同步语义
+		d.Dispatch(ctx, delivery, ruleID, prefer)
+		return
+	}
+	select {
+	case q <- dispatchJob{ctx: ctx, delivery: delivery, ruleID: ruleID, prefer: prefer}:
+	default:
+		d.queueFull.WithLabelValues().Inc()
+		d.log.Warn("dispatch queue full, channel notification dropped", "event_id", delivery.EventId, "user_id", delivery.UserId)
+	}
+}
+
+// Wait 等待异步队列 worker 退出（测试/优雅关闭用）。
+func (d *Dispatcher) Wait() { d.wg.Wait() }
 
 // Dispatch 对单用户单事件执行渠道决策与投递；渠道失败仅记日志/落库，
 // 不向上返回错误（告警 WS 主链路不因渠道失败回滚，WS 投递由 InboxService 负责）。

@@ -65,7 +65,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				rows, err := store.Pending(ctx, cfg.BatchSize)
+				rows, err := store.ClaimPending(ctx, cfg.BatchSize)
 				if err != nil {
 					log.Error("query outbox failed", "err", err)
 					continue

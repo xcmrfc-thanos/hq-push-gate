@@ -9,6 +9,21 @@
 - **全栈主键统一 UUIDv7（ADR-044）**：PostgreSQL 业务主键与引用列（`migrations/postgres/V1__init.sql` 基线）统一为 `UUID DEFAULT uuidv7()`，标准带横线小写字符串；Proto `RuleMsg.rule_id` / `AlertEvent.rule_id` / `AlertDelivery.user_id`、JWT `uid` claim、WS `ruleId`、Go/Java/Python 服务与 PC/H5/Admin 前端类型同步改为字符串；`alert_cursor_seq` 补拉游标保持 BIGINT。
 - **文档同步**：`docs/03` 新增 ADR-044，`docs/04` / `docs/10` / `docs/11` / `docs/12` / `docs/13` 与 `README.md` 更新主键与 JWT claim 口径。
 
+### Fixed
+- **主链路阻塞与可靠性（二次评审修复）**：
+  - `hq-gateway` 批量接入改为整批一次 Kafka `WriteMessages`（`kafkax.PublishProtoBatch`），保留批量失败返回错误语义。
+  - `notify` 渠道发送改为有界异步队列 + worker，消费循环不再被慢邮件/SMS/IM/Webhook 阻塞；重复 `delivery_id` 事件跳过外部渠道；`notify_retry` 失败改为原地退避重试并支持 `x-retry-at` 退避消费。
+  - `ingest-worker` 改为线程安全批量缓冲：仅写入成功后清空并提交本批全部 offset；CK 延迟重连/健康恢复；Doris 归档补定时/退出 flush 与背压重试。
+  - `quote-push` 按分区保存最高 offset 再批量提交；K 线发布失败原地重试不提交 offset；新消费组支持从 latest 启动；多槽位网关按 symbol 哈希分散槽位。
+  - `ws-gateway` 告警广播到同一用户全部连接（单连接满队列不阻断其他连接）；槽位租约原子释放、`gwidslots` TTL、单实例槽位上限与 readiness 纳入槽位持有检查；K8s 配置 64 槽候选 + 单实例上限 16。
+  - `outbox-publisher` 使用 `FOR UPDATE SKIP LOCKED` 原子认领 `PROCESSING`（60s 崩溃回收），消除 2 副本重复发布。
+  - `biz-service` 雷达与套餐定时任务加 Redis 分布式锁；雷达评估并行化并给 ai-query/notify/ClickHouse `RestClient` 加连接/读取超时。
+- **Flink 数据正确性与扩展性**：
+  - 1m K 线改为基于 `Tick.volume/amount` 累计值的跨窗口差值聚合（`KlineWindowFunction`），修复分钟量额成倍放大；非法/迟到 tick 丢弃。
+  - 规则匹配按 symbol 建立二级索引并预解析 condition JSON，规则删除/版本更新清理 `lastTrigger` / `onceFired` / `spikeRef*` 状态。
+- **Flink 可观测性**：打包 `flink-metrics-prometheus` 与 log4j2；JM/TM 暴露 9250 指标，Prometheus 增加抓取 job 与 checkpoint/restart/backpressure/busy 告警；Compose Flink 映射 23030/23031 端口。
+- **文档**：`docs/04` 补充 Tick 累计量额与 1m K 线差值口径；`docs/13` 更新已修复项与仍存缺口。
+
 ---
 
 ## [v0.2.0] - 2026-12-15

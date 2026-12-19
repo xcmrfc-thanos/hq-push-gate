@@ -100,3 +100,51 @@ groups:
         annotations:
           summary: "quote-push 消费中但未产出 ws_push"
           description: "消费与扇出失衡：路由索引为空或写入持续失败。"
+
+  # ---- Flink（Prometheus reporter；指标名以 Flink 1.20 原生指标为准）----
+  - name: hq-flink
+    rules:
+      - alert: FlinkCheckpointFailing
+        expr: increase(flink_jobmanager_job_numberOfFailedCheckpoints[15m]) > 0 or increase(flink_jobmanager_job_numCheckpointsFailed[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Flink checkpoint 失败"
+          description: "15 分钟内出现 checkpoint 失败，状态无法推进，需检查 JM/TM 日志与 S3 状态后端。"
+
+      - alert: FlinkJobRestarting
+        expr: increase(flink_jobmanager_job_numRestarts[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Flink 作业发生重启"
+          description: "15 分钟内作业重启 {{ $value }} 次，实时规则/ K线输出可能中断。"
+
+      - alert: FlinkBackpressureHigh
+        expr: max_over_time(flink_taskmanager_job_task_backPressuredTimeMsPerSecond[5m]) > 500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Flink 任务背压过高"
+          description: "TaskManager 背压持续 >500ms/s，检查规则匹配/窗口聚合与 Kafka sink 是否阻塞。"
+
+      - alert: FlinkBusyHigh
+        expr: max_over_time(flink_taskmanager_job_task_busyTimeMsPerSecond[5m]) > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Flink 任务接近满负载"
+          description: "TaskManager busy time 持续 >900ms/s，考虑扩容或优化规则匹配。"
+
+      - alert: FlinkJobDown
+        expr: up{job=~"flink-jobmanager|flink-taskmanager"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Flink 指标准入抓取失败 ({{ $labels.job }})"
+          description: "Flink JM/TM metrics reporter 不可达，检查作业是否运行及 9250 端口。"

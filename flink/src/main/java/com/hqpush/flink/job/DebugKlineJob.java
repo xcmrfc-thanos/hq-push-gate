@@ -2,7 +2,6 @@ package com.hqpush.flink.job;
 
 import com.hqpush.contract.hqv1.Kline;
 import com.hqpush.contract.hqv1.Tick;
-import com.hqpush.flink.function.KlineAggregate;
 import com.hqpush.flink.serde.ProtoDeserializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.connector.kafka.source.KafkaSource;
@@ -10,11 +9,6 @@ import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsIni
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
-import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
-import org.apache.flink.streaming.api.windowing.time.Time;
-import org.apache.flink.streaming.api.windowing.windows.TimeWindow;
-import org.apache.flink.util.Collector;
 
 import java.time.Duration;
 
@@ -52,24 +46,10 @@ public class DebugKlineJob {
             return true;
         });
 
-        DataStream<Kline> klines = filtered
-                .keyBy(t -> t.getMarket() + ":" + t.getSymbol())
-                .window(TumblingEventTimeWindows.of(Time.minutes(1)))
-                .aggregate(new KlineAggregate(),
-                        new ProcessWindowFunction<Kline, Kline, String, TimeWindow>() {
-                            @Override
-                            public void process(String key, Context ctx,
-                                                Iterable<Kline> in, Collector<Kline> out) {
-                                Kline acc = in.iterator().next();
-                                Kline outK = acc.toBuilder()
-                                        .setBeginTsMs(ctx.window().getStart()).build();
-                                System.out.println("[KLINE-1M] " + key + " begin=" + ctx.window().getStart()
-                                        + " o=" + outK.getOpen() + " h=" + outK.getHigh()
-                                        + " c=" + outK.getClose() + " v=" + outK.getVolume());
-                                out.collect(outK);
-                            }
-                        });
-        klines.print(); // 真实 sink：无 sink 的窗口链不会被 Flink 纳入执行图（DebugReadJob 同款验证）
+        DataStream<Kline> klines = KlineJob.buildKlines(filtered);
+        klines.map(k -> "[KLINE-1M] " + k.getSymbol() + " begin=" + k.getBeginTsMs()
+                + " o=" + k.getOpen() + " h=" + k.getHigh()
+                + " c=" + k.getClose() + " v=" + k.getVolume()).print();
 
         env.execute("debug-kline");
     }

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"hash/fnv"
 	"sort"
 	"strconv"
 	"sync"
@@ -26,7 +27,8 @@ type Target struct {
 }
 
 // Router 将合并后的 tick 按订阅索引扇出到 ws_push 目标槽位。
-// 同一 symbol 多实例订阅时每个实例投递一份；单实例多槽位只选最小槽位（实例消费其全部槽位分区）。
+// 同一 symbol 多实例订阅时每个实例投递一份；单实例多槽位按 symbol 稳定哈希选槽，
+// 让一个实例持有的多个槽位/分区共同分担流量（避免全部灌到最小槽位形成热分区）。
 type Router struct {
 	idx   RouteIndex
 	cache *routeCache
@@ -53,7 +55,10 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 			if len(slots) == 0 {
 				continue // 实例暂未持有槽位（扩缩容中），跳过
 			}
-			targets = append(targets, Target{GatewayID: gw, GatewaySlot: slots[0]})
+			targets = append(targets, Target{
+				GatewayID:   gw,
+				GatewaySlot: slots[slotForSymbol(sym, len(slots))],
+			})
 		}
 		out[sym] = targets
 	}
@@ -69,6 +74,16 @@ func (r *Router) Fanout(ticks []*hqv1.Tick, targets map[string][]Target) map[Tar
 		}
 	}
 	return out
+}
+
+// slotForSymbol 按 symbol 稳定哈希在实例槽位集合中选一个槽位（同 symbol 始终同槽，避免重复/乱序）。
+func slotForSymbol(sym string, n int) int {
+	if n <= 1 {
+		return 0
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(sym))
+	return int(h.Sum32() % uint32(n))
 }
 
 func (r *Router) gatewayIDs(ctx context.Context, sym string) ([]string, error) {

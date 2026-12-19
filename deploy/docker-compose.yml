@@ -132,22 +132,27 @@ services:
   flink-jobmanager:
     image: flink:1.20-java21
     profiles: ["flink"]
-    ports: ["23006:8081"]
+    ports: ["23006:8081", "23030:9250"] # 23030 -> Flink Prometheus reporter (JM)
     extra_hosts: ["host.docker.internal:host-gateway"] # 作业连接 Kafka 广播地址 host.docker.internal:23003
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: "9250"
     command: jobmanager
 
   flink-taskmanager:
     image: flink:1.20-java21
     profiles: ["flink"]
     depends_on: [flink-jobmanager]
+    ports: ["23031:9250"] # 23031 -> Flink Prometheus reporter (TM)
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: flink-jobmanager
         taskmanager.numberOfTaskSlots: 2
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: "9250"
     command: taskmanager
 
   prometheus:

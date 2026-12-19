@@ -15,7 +15,8 @@ type Config struct {
 	RedisAddr     string
 	RedisPass     string
 	GatewayID     string
-	Slots         []uint32 // 本实例租约持有的 ws_push 槽位
+	Slots         []uint32 // 本实例可竞争的 ws_push 槽位候选（默认 0..63）
+	MaxSlots      int      // 单实例最多持有的槽位数（默认 4；HPA 16 副本 × 4 = 64 槽）
 	JWTSecret     string
 	NotifyURL     string // notify 内部 API（ACK 回调）
 	InternalToken string
@@ -27,6 +28,14 @@ type Config struct {
 	DrainGrace time.Duration // drain 优雅退出等待
 
 	EntitleRecheck time.Duration // B22 套餐复核周期（ADR-040：5min）
+}
+
+func allSlots() []uint32 {
+	out := make([]uint32, 0, 64)
+	for i := uint32(0); i < 64; i++ {
+		out = append(out, i)
+	}
+	return out
 }
 
 func Load() Config {
@@ -42,7 +51,8 @@ func Load() Config {
 		RedisAddr:      e.Str("REDIS_ADDR", "127.0.0.1:23002"),
 		RedisPass:      e.Str("REDIS_PASSWORD", ""),
 		GatewayID:      gwID,
-		Slots:          e.Uint32List("SLOTS", []uint32{0}),
+		Slots:          e.Uint32List("SLOTS", allSlots()),
+		MaxSlots:       e.Int("MAX_SLOTS", 4),
 		JWTSecret:      e.Str("JWT_SECRET", "dev-jwt-secret"),
 		NotifyURL:      e.Str("NOTIFY_URL", "http://127.0.0.1:23023"),
 		InternalToken:  e.Str("INTERNAL_TOKEN", "dev-internal-token"),

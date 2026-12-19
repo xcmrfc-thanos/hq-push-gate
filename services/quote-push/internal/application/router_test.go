@@ -21,7 +21,7 @@ func (f *fakeIndex) GatewaySlots(_ context.Context, gw string) ([]uint32, error)
 	return f.gwSlots[gw], nil
 }
 
-func TestRouterFanoutGroupsBySlot(t *testing.T) {
+func TestRouterFanoutScattersAcrossGatewaySlots(t *testing.T) {
 	idx := &fakeIndex{
 		symGWs: map[string][]string{
 			"A_SHARE:600000": {"ws-b", "ws-a"},
@@ -41,21 +41,37 @@ func TestRouterFanoutGroupsBySlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batches := r.Fanout(ticks, targets)
 
-	if len(batches) != 2 { // ws-a（两个 symbol 合并到槽位1）+ ws-b（600000 → 槽位7）
-		t.Fatalf("want 2 targets, got %d: %+v", len(batches), batches)
-	}
-	// 单实例多槽位选最小槽位
-	for tgt := range batches {
-		if tgt.GatewayID == "ws-a" && tgt.GatewaySlot != 1 {
-			t.Fatalf("ws-a should use min slot 1, got %d", tgt.GatewaySlot)
+	// 每个 gateway 只投一个目标槽位，且槽位必须属于该 gateway 的租约集合
+	for sym, list := range targets {
+		for _, tgt := range list {
+			allowed := map[uint32]bool{}
+			for _, s := range idx.gwSlots[tgt.GatewayID] {
+				allowed[s] = true
+			}
+			if !allowed[tgt.GatewaySlot] {
+				t.Fatalf("%s targets %s with unleased slot %d", sym, tgt.GatewayID, tgt.GatewaySlot)
+			}
 		}
 	}
-	// ws-a 同时持有两个 symbol
-	wsA := batches[Target{GatewayID: "ws-a", GatewaySlot: 1}]
-	if len(wsA) != 2 {
-		t.Fatalf("ws-a batch should contain 2 ticks, got %d", len(wsA))
+	// 同一 symbol 稳定路由（缓存/重算一致）
+	again, _ := r.Resolve(context.Background(), []string{"A_SHARE:600000"})
+	if again["A_SHARE:600000"][0].GatewaySlot != targets["A_SHARE:600000"][0].GatewaySlot {
+		t.Fatal("same symbol should route stably")
+	}
+
+	batches := r.Fanout(ticks, targets)
+	if len(batches) == 0 {
+		t.Fatal("expect non-empty fanout")
+	}
+	// ws-b 只有一个槽位 7
+	for tgt := range batches {
+		if tgt.GatewayID == "ws-b" && tgt.GatewaySlot != 7 {
+			t.Fatalf("ws-b should use slot 7, got %d", tgt.GatewaySlot)
+		}
+		if tgt.GatewayID == "ws-a" && tgt.GatewaySlot != 1 && tgt.GatewaySlot != 3 {
+			t.Fatalf("ws-a slot must be leased, got %d", tgt.GatewaySlot)
+		}
 	}
 }
 

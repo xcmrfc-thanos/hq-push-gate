@@ -3,14 +3,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/segmentio/kafka-go"
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hqpush/gate/packages/contract"
@@ -33,19 +35,12 @@ func main() {
 	ticksWritten := metrics.Counter("ingest_ticks_written_total", "写入 ClickHouse 行数")
 	writeErrs := metrics.Counter("ingest_write_errors_total", "写入失败次数")
 
-	var ck *repository.ClickHouseStore
-	if cfg.ClickHouseDSN != "" {
-		var err error
-		ck, err = repository.NewClickHouseStore(ctx, cfg.ClickHouseDSN)
-		if err != nil {
-			log.Error("clickhouse unavailable, running without CK sink", "err", err)
-			ck = nil
-		} else {
-			defer ck.Close()
-		}
+	holder := newCKHolder(ctx, cfg.ClickHouseDSN, log)
+	defer holder.Close()
+	if cfg.ClickHouseDSN != "" && holder.Get(ctx) == nil {
+		log.Error("clickhouse unavailable at startup; will retry on flush", "dsn", cfg.ClickHouseDSN)
 	}
 
-	// alert_event -> Doris 归档（U0 默认关闭，docs/08 §3.0）
 	var doris *repository.DorisStore
 	if cfg.DorisDSN != "" {
 		var err error
@@ -57,16 +52,16 @@ func main() {
 		}
 	}
 	if doris != nil {
-		go runAlertArchive(ctx, cfg, doris, log)
+		go runAlertArchive(ctx, cfg, doris, log, writeErrs)
 	}
-	if ck != nil {
-		go runKlineArchive(ctx, cfg, ck, log)
+	if cfg.ClickHouseDSN != "" {
+		go runKlineArchive(ctx, cfg, holder, log, writeErrs)
 	}
 
 	// 暴露 /healthz /readyz /metrics（docs/13 P0-4 & 探针补齐）
 	r := gin.New()
 	r.Use(gin.Recovery())
-	metrics.RegisterGin(r, func(context.Context) bool { return ck != nil || cfg.ClickHouseDSN == "" })
+	metrics.RegisterGin(r, func(context.Context) bool { return holder.Ready() })
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -75,35 +70,31 @@ func main() {
 	}()
 	defer func() { _ = srv.Close() }()
 
-	// tick 批量缓冲
-	batch := make([]repository.TickRow, 0, cfg.BatchSize)
-	var batchTrace string // 批首消息的 trace_id，写入失败日志用于链路关联
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		if ck == nil {
-			batch = batch[:0]
-			return
-		}
-		version := uint64(time.Now().UnixMicro())
-		if err := ck.InsertTicks(ctx, batch, version); err != nil {
-			writeErrs.WithLabelValues().Inc()
-			obs.LoggerWithTrace(obs.WithTrace(ctx, batchTrace), log).
-				Error("insert ticks failed", "count", len(batch), "err", err)
-			return // 失败保留 offset 重读（Kafka 消费重复由 CK 幂等键去重）
-		}
-		ticksWritten.WithLabelValues().Add(float64(len(batch)))
-		batch = batch[:0]
-		batchTrace = ""
-	}
-
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID, Topic: contract.TopicTickRaw,
 	})
 	defer reader.Close()
+	commit := commitMessages(reader, log)
 
-	// 定时 flush
+	tickWriter := newBatcher[repository.TickRow](cfg.BatchSize, "insert ticks", log,
+		func(wctx context.Context, rows []repository.TickRow) error {
+			ck := holder.Get(wctx)
+			if ck == nil {
+				if cfg.ClickHouseDSN == "" {
+					return nil // 未配置 CK：纯实时演示模式，丢弃 tick 只推进 offset
+				}
+				return errors.New("clickhouse unavailable")
+			}
+			if err := ck.InsertTicks(wctx, rows, uint64(time.Now().UnixMicro())); err != nil {
+				return err
+			}
+			ticksWritten.WithLabelValues().Add(float64(len(rows)))
+			return nil
+		},
+		func() { writeErrs.WithLabelValues().Inc() },
+	)
+
+	// 定时 flush（与主消费循环通过 batcher 互斥；失败保留数据不丢 offset）
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Duration(cfg.FlushInterval) * time.Millisecond)
@@ -114,13 +105,12 @@ func main() {
 				close(done)
 				return
 			case <-ticker.C:
-				flush()
+				tickWriter.Flush(ctx, commit)
 			}
 		}
 	}()
 
-	log.Info("ingest-worker started", "ck", ck != nil, "doris", cfg.DorisDSN != "")
-	pending := make([]kafka.Message, 0, cfg.BatchSize)
+	log.Info("ingest-worker started", "ck", holder.Ready(), "doris", cfg.DorisDSN != "")
 	for {
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
@@ -136,68 +126,109 @@ func main() {
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		if len(batch) == 0 {
-			batchTrace = obs.TraceFromCtx(kafkax.ContextWithTrace(ctx, m))
-		}
-		batch = append(batch, repository.TickRow{
+		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		full := tickWriter.Add(repository.TickRow{
 			Market: t.Market.String(), Symbol: t.Symbol, TSMS: t.TimestampMs,
 			LastPrice: t.LastPrice, Open: t.Open, High: t.High, Low: t.Low,
 			PreClose: t.PreClose, Volume: t.Volume, Amount: t.Amount,
-		})
-		pending = append(pending, m)
+		}, m, obs.TraceFromCtx(msgCtx))
 		ticksIn.WithLabelValues().Inc()
-		if len(batch) >= cfg.BatchSize {
-			flush()
-			commitAll(reader, &pending)
+		if full {
+			if !tickWriter.FlushWithRetry(ctx, commit) {
+				break
+			}
 		}
 	}
-	// 退出前冲刷
-	flush()
-	commitAll(reader, &pending)
 	<-done
+	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	tickWriter.Flush(finalCtx, commit)
+	cancel()
 	log.Info("ingest-worker stopped")
 }
 
-// commitAll 仅在批次成功写入后提交 offset（Kafka 消费重复由 CK 幂等键去重）。
-func commitAll(reader *kafka.Reader, pending *[]kafka.Message) {
-	if len(*pending) == 0 {
-		return
+// ckHolder 延迟连接/重连 ClickHouse：启动不可用或运行中恢复时由 flush 自动重建。
+type ckHolder struct {
+	mu      sync.Mutex
+	dsn     string
+	store   *repository.ClickHouseStore
+	log     *slog.Logger
+	lastErr time.Time
+}
+
+func newCKHolder(ctx context.Context, dsn string, log *slog.Logger) *ckHolder {
+	h := &ckHolder{dsn: dsn, log: log}
+	if dsn != "" {
+		_ = h.Get(ctx)
 	}
-	msgs := *pending
-	_ = reader.CommitMessages(context.Background(), msgs...)
-	*pending = (*pending)[:0]
+	return h
+}
+
+func (h *ckHolder) Get(ctx context.Context) *repository.ClickHouseStore {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.store != nil || h.dsn == "" {
+		return h.store
+	}
+	if time.Since(h.lastErr) < 2*time.Second {
+		return nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	store, err := repository.NewClickHouseStore(cctx, h.dsn)
+	if err != nil {
+		h.lastErr = time.Now()
+		h.log.Warn("clickhouse connect failed", "err", err)
+		return nil
+	}
+	h.store = store
+	h.log.Info("clickhouse connected")
+	return store
+}
+
+func (h *ckHolder) Ready() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.store != nil || h.dsn == ""
+}
+
+func (h *ckHolder) Close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.store != nil {
+		_ = h.store.Close()
+		h.store = nil
+	}
 }
 
 // runKlineArchive 消费 snapshot_kline 归档 ClickHouse kline_local（独立消费组，
 // event_id=market:symbol:period:begin_ts 幂等，docs/04 §2/§4）。
-func runKlineArchive(ctx context.Context, cfg config.Config, ck *repository.ClickHouseStore, log *slog.Logger) {
+func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, log *slog.Logger, writeErrs *prometheus.CounterVec) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-kline", Topic: contract.TopicSnapshotKline,
 	})
 	defer reader.Close()
-	batch := make([]repository.KlineRow, 0, cfg.BatchSize)
-	var last kafka.Message
-	flush := func() {
-		if len(batch) == 0 {
-			return
-		}
-		if err := ck.InsertKlines(ctx, batch, uint64(time.Now().UnixMicro())); err != nil {
-			obs.LoggerWithTrace(kafkax.ContextWithTrace(ctx, last), log).
-				Error("archive snapshot_kline failed", "count", len(batch), "err", err)
-			return // 不提交 offset，由重放兜底（CK 幂等键去重）
-		}
-		batch = batch[:0]
-		_ = reader.CommitMessages(context.Background(), last)
-	}
-	ticker := time.NewTicker(time.Duration(cfg.FlushInterval) * time.Millisecond)
-	defer ticker.Stop()
+	commit := commitMessages(reader, log)
+	b := newBatcher[repository.KlineRow](cfg.BatchSize, "archive snapshot_kline", log,
+		func(wctx context.Context, rows []repository.KlineRow) error {
+			ck := holder.Get(wctx)
+			if ck == nil {
+				return errors.New("clickhouse unavailable")
+			}
+			return ck.InsertKlines(wctx, rows, uint64(time.Now().UnixMicro()))
+		},
+		func() { writeErrs.WithLabelValues().Inc() },
+	)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Duration(cfg.FlushInterval) * time.Millisecond)
+		defer ticker.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				flush()
+				b.Flush(ctx, commit)
 			}
 		}
 	}()
@@ -205,7 +236,7 @@ func runKlineArchive(ctx context.Context, cfg config.Config, ck *repository.Clic
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				break
 			}
 			continue
 		}
@@ -215,31 +246,56 @@ func runKlineArchive(ctx context.Context, cfg config.Config, ck *repository.Clic
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		batch = append(batch, repository.KlineRow{
+		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		full := b.Add(repository.KlineRow{
 			Market: k.Market.String(), Symbol: k.Symbol, PeriodMin: uint16(k.PeriodMin),
 			BeginTS: k.BeginTsMs, Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
 			Volume: k.Volume, Amount: k.Amount,
-		})
-		last = m
-		if len(batch) >= cfg.BatchSize {
-			flush()
+		}, m, obs.TraceFromCtx(msgCtx))
+		if full {
+			if !b.FlushWithRetry(ctx, commit) {
+				break
+			}
 		}
 	}
+	<-done
+	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	b.Flush(finalCtx, commit)
+	cancel()
 }
 
 // runAlertArchive 消费 alert_event 归档 Doris（独立消费组，幂等键 event_id）。
-func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, log *slog.Logger) {
+func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, log *slog.Logger, writeErrs *prometheus.CounterVec) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-archive", Topic: contract.TopicAlertEvent,
 	})
 	defer reader.Close()
-	batch := make([]repository.AlertEventRow, 0, cfg.BatchSize)
-	var last kafka.Message
+	commit := commitMessages(reader, log)
+	b := newBatcher[repository.AlertEventRow](cfg.BatchSize, "archive alert_event", log,
+		func(wctx context.Context, rows []repository.AlertEventRow) error {
+			return doris.InsertAlertEvents(wctx, rows)
+		},
+		func() { writeErrs.WithLabelValues().Inc() },
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Duration(cfg.FlushInterval) * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				b.Flush(ctx, commit)
+			}
+		}
+	}()
 	for {
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				break
 			}
 			continue
 		}
@@ -249,21 +305,20 @@ func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.D
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		batch = append(batch, repository.AlertEventRow{
+		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		full := b.Add(repository.AlertEventRow{
 			EventID: evt.EventId, RuleID: evt.RuleId, Version: evt.Version,
 			Market: evt.Market.String(), Symbol: evt.Symbol, Title: evt.Title,
 			DetailJSON: evt.DetailJson, TriggerTS: evt.TriggerTs,
-		})
-		last = m
-		if len(batch) >= cfg.BatchSize {
-			if err := doris.InsertAlertEvents(ctx, batch); err != nil {
-				// trace 贯穿：归档失败日志携带告警链路 trace_id
-				obs.LoggerWithTrace(kafkax.ContextWithTrace(ctx, last), log).
-					Error("archive alert_event failed", "count", len(batch), "err", err)
-				continue // 不提交 offset，由重放兜底
+		}, m, obs.TraceFromCtx(msgCtx))
+		if full {
+			if !b.FlushWithRetry(ctx, commit) {
+				break
 			}
-			batch = batch[:0]
-			_ = reader.CommitMessages(context.Background(), last)
 		}
 	}
+	<-done
+	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	b.Flush(finalCtx, commit)
+	cancel()
 }

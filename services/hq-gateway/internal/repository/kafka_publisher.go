@@ -15,8 +15,8 @@ type KafkaTickPublisher struct{ w *kafkax.Writer }
 
 func NewKafkaTickPublisher(w *kafkax.Writer) *KafkaTickPublisher { return &KafkaTickPublisher{w: w} }
 
-func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
-	return p.w.PublishProto(ctx, contract.TopicTickRaw, t.Key(), &hqv1.Tick{
+func (p *KafkaTickPublisher) toProto(t *domain.Tick) *hqv1.Tick {
+	return &hqv1.Tick{
 		Market:      hqv1.Market(t.Market),
 		Symbol:      t.Symbol,
 		Exchange:    t.Exchange,
@@ -28,5 +28,18 @@ func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) er
 		PreClose:    t.PreClose,
 		Volume:      t.Volume,
 		Amount:      t.Amount,
-	})
+	}
+}
+
+func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
+	return p.w.PublishProto(ctx, contract.TopicTickRaw, t.Key(), p.toProto(t))
+}
+
+// PublishTicks 批量发布一批 tick（一次 kafka WriteMessages）。
+func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.Tick) error {
+	recs := make([]kafkax.ProtoRecord, 0, len(ticks))
+	for _, t := range ticks {
+		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t)})
+	}
+	return p.w.PublishProtoBatch(ctx, contract.TopicTickRaw, recs)
 }

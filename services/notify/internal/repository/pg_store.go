@@ -81,9 +81,12 @@ func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.Aler
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// 单语句加行锁并预留本批 cursor 区间（保持提交顺序单调，避免客户端游标越过未提交记录）；
+	// 冲突跳过的 delivery_id 留下游标空洞无害（Pull 按 cursor_id > cursor 读取）。
 	var next int64
 	if err := tx.QueryRowContext(ctx,
-		`SELECT next_cursor_id FROM alert_cursor_seq WHERE id = 1 FOR UPDATE`).Scan(&next); err != nil {
+		`UPDATE alert_cursor_seq SET next_cursor_id = next_cursor_id + $1
+		 WHERE id = 1 RETURNING next_cursor_id - $1`, int64(len(records))).Scan(&next); err != nil {
 		return 0, fmt.Errorf("alloc cursor: %w", err)
 	}
 	inserted := int64(0)
@@ -103,12 +106,8 @@ func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.Aler
 		if n > 0 {
 			rec.CursorID = next
 			rec.Status = domain.StatusPending
-			next++
 		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE alert_cursor_seq SET next_cursor_id = $1 WHERE id = 1`, next); err != nil {
-		return 0, err
+		next++
 	}
 	return inserted, tx.Commit()
 }

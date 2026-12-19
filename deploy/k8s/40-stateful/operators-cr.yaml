@@ -220,6 +220,9 @@ spec:
     state.checkpoints.dir: s3://hq-flink-ckpt/tick-rule/checkpoints
     state.backend.incremental: "true"
     execution.checkpointing.interval: "30s"
+    metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+    metrics.reporter.prom.port: "9250"
+    metrics.job.status.enable: "ALL"
   serviceAccount: flink
   jobManager:
     resource: { memory: 2048m, cpu: 1 }
@@ -245,6 +248,9 @@ spec:
     state.checkpoints.dir: s3://hq-flink-ckpt/kline/checkpoints
     state.backend.incremental: "true"
     execution.checkpointing.interval: "30s"
+    metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+    metrics.reporter.prom.port: "9250"
+    metrics.job.status.enable: "ALL"
   serviceAccount: flink
   jobManager:
     resource: { memory: 2048m, cpu: 1 }

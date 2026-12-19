@@ -49,9 +49,9 @@ class KlineJobLocalTest {
         long minute1 = minute0 + 60_000;
         List<Kline> bars = run(List.of(
                 tick("600519", minute0 + 1_000, 10.0, 100, 1_000),
-                tick("600519", minute0 + 20_000, 12.0, 200, 2_400),
-                tick("600519", minute0 + 40_000, 9.0, 300, 2_700),
-                tick("600519", minute1 + 1_000, 11.0, 50, 550)
+                tick("600519", minute0 + 20_000, 12.0, 300, 3_000),
+                tick("600519", minute0 + 40_000, 9.0, 600, 5_000),
+                tick("600519", minute1 + 1_000, 11.0, 650, 5_500)
         ));
 
         assertEquals(2, bars.size());
@@ -63,15 +63,16 @@ class KlineJobLocalTest {
         assertEquals(12.0, b0.getHigh());
         assertEquals(9.0, b0.getLow());
         assertEquals(9.0, b0.getClose());
-        assertEquals(600.0, b0.getVolume());
-        assertEquals(6_100.0, b0.getAmount());
+        assertEquals(600.0, b0.getVolume()); // 累计量：600-0（首窗按已有累计值为基准）
+        assertEquals(5_000.0, b0.getAmount());
         assertEquals(1, b0.getPeriodMin());
         assertEquals("600519", b0.getSymbol());
 
         Kline b1 = bars.get(1);
         assertEquals(minute1, b1.getBeginTsMs());
         assertEquals(11.0, b1.getClose());
-        assertEquals(50.0, b1.getVolume());
+        assertEquals(50.0, b1.getVolume()); // 第二窗累计差：650-600
+        assertEquals(500.0, b1.getAmount());
     }
 
     @Test
@@ -80,7 +81,7 @@ class KlineJobLocalTest {
         List<Kline> bars = run(List.of(
                 tick("600519", minute0 + 1_000, 10.0, 100, 1_000),
                 tick("000001", minute0 + 2_000, 20.0, 10, 200),
-                tick("600519", minute0 + 3_000, 10.5, 100, 1_050)
+                tick("600519", minute0 + 3_000, 10.5, 200, 2_050)
         ));
 
         assertEquals(2, bars.size());

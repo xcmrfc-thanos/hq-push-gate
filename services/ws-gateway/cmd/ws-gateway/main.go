@@ -74,7 +74,7 @@ func main() {
 		}
 	}
 
-	leaseMgr := application.NewLeaseManager(rdb, cfg.GatewayID, cfg.Slots, cfg.LeaseTTL, log)
+	leaseMgr := application.NewLeaseManager(rdb, cfg.GatewayID, cfg.Slots, cfg.LeaseTTL, cfg.MaxSlots, log)
 	leaseMgr.OnAcquire = func(_ context.Context, slot uint32) { startConsumer(slot) }
 	leaseMgr.OnLose = func(_ context.Context, slot uint32) { stopConsumer(slot) }
 	go leaseMgr.Run(ctx, cfg.LeaseRenew)
@@ -115,7 +115,7 @@ func main() {
 		wsSrv.ServeHTTP(c.Writer, c.Request)
 	})
 	metrics.RegisterGin(r, func(context.Context) bool {
-		return rdb.Ping(context.Background()).Err() == nil
+		return rdb.Ping(context.Background()).Err() == nil && len(leaseMgr.Held()) > 0
 	})
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

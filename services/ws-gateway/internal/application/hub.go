@@ -166,16 +166,17 @@ func (h *Hub) DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush)
 // DeliverAlert 告警分发：高优先级通道（独立于行情缓冲，docs/07 §5.1）。
 // 用户不在线/不在本实例返回 false（记录保持 PENDING，等待补拉）。
 func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
+	delivered := false
 	for _, c := range h.UserConns(userID) {
 		select {
 		case c.AlertCh <- a:
-			return true
+			delivered = true
 		default:
-			// 告警队列满：丢弃并保留 PENDING，客户端重连后可补拉（服务端不丢）
-			return false
+			// 单连接队列满：跳过该连接继续尝试同用户其他连接（多端/多标签页）；
+			// 全部失败返回 false，保留 PENDING 等待补拉。
 		}
 	}
-	return false
+	return delivered
 }
 
 // UserIDs 当前在线用户列表（快照）。

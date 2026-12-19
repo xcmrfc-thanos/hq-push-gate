@@ -58,6 +58,23 @@
       <artifactId>jackson-core</artifactId>
       <version>2.18.2</version>
     </dependency>
+    <!-- Flink Prometheus metrics reporter（JM/TM 指标抓取；随作业 jar 打包，镜像无需额外 opt jar） -->
+    <dependency>
+      <groupId>org.apache.flink</groupId>
+      <artifactId>flink-metrics-prometheus</artifactId>
+      <version>${flink.version}</version>
+    </dependency>
+    <!-- JSON 日志 + SLF4J 实现（运行时可输出 trace_id MDC，测试不再 No SLF4J providers） -->
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-slf4j2-impl</artifactId>
+      <version>2.24.3</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-core</artifactId>
+      <version>2.24.3</version>
+    </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>

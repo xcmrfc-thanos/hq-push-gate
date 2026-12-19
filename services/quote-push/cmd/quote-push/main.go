@@ -73,6 +73,7 @@ func main() {
 	// （docs/12 U2 性能项）；tick 丢旧保新允许重复，崩溃回放至多一个提交窗口。
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID, Topic: contract.TopicTickRaw,
+		StartFromLatest: true, // 新部署/新组不回放 3 天历史快照，避免启动风暴与过期行情
 	})
 	defer reader.Close()
 	pending := &offsetPending{}
@@ -80,8 +81,8 @@ func main() {
 	go func() {
 		defer close(consumeDone)
 		defer func() { // 退出冲刷：最后一窗的 offset 先提交再关 reader（defer 声明在 reader.Close 之后，先执行）
-			if m := pending.Take(); m != nil {
-				commitWithTimeout(reader, *m, log)
+			if msgs := pending.Take(); len(msgs) > 0 {
+				commitWithTimeout(reader, msgs, log)
 			}
 		}()
 		for {
@@ -120,8 +121,8 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if m := pending.Take(); m != nil {
-					commitWithTimeout(reader, *m, log)
+				if msgs := pending.Take(); len(msgs) > 0 {
+					commitWithTimeout(reader, msgs, log)
 				}
 			}
 		}
@@ -148,19 +149,31 @@ func main() {
 			var k hqv1.Kline
 			if err := proto.Unmarshal(m.Value, &k); err != nil {
 				log.Error("bad kline payload", "err", err)
-				commitWithTimeout(reader, m, log)
+				commitWithTimeout(reader, []kafka.Message{m}, log)
 				continue
 			}
 			klineConsumed.WithLabelValues().Inc()
 			symKey := k.Market.String() + ":" + k.Symbol
 			_ = store.WriteKlineCur(ctx, k.Market.String(), k.Symbol, int(k.PeriodMin), m.Value)
-			targets, err := router.Resolve(ctx, []string{symKey})
-			if err != nil {
+			var targets map[string][]application.Target
+			for {
+				var err error
+				targets, err = router.Resolve(ctx, []string{symKey})
+				if err == nil {
+					break
+				}
+				if ctx.Err() != nil {
+					return
+				}
 				routeErrs.WithLabelValues().Inc()
-				log.Error("resolve kline route failed", "err", err)
-				commitWithTimeout(reader, m, log)
-				continue
+				log.Error("resolve kline route failed, retrying", "err", err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
 			}
+			publishOK := true
 			for _, tgt := range targets[symKey] {
 				key := strconv.FormatUint(uint64(tgt.GatewaySlot), 10)
 				wsMsg := &hqv1.WsPushMsg{
@@ -168,14 +181,18 @@ func main() {
 					GatewaySlot: tgt.GatewaySlot,
 					Payload:     &hqv1.WsPushMsg_Kline{Kline: &k},
 				}
-				if err := writer.PublishProto(ctx, contract.TopicWsPush, key, wsMsg); err != nil {
-					obs.LoggerWithTrace(ctx, log).Error("publish kline ws_push failed", "slot", tgt.GatewaySlot, "err", err)
-					continue
+				if err := publishWithRetry(ctx, writer, contract.TopicWsPush, key, wsMsg, log); err != nil {
+					// ctx 取消退出：不提交当前 offset，重启后重放（ws 客户端按 bar 幂等覆盖）
+					publishOK = false
+					break
 				}
 				published.WithLabelValues(key).Inc()
 				klinePublished.WithLabelValues().Inc()
 			}
-			commitWithTimeout(reader, m, log)
+			if !publishOK {
+				return
+			}
+			commitWithTimeout(reader, []kafka.Message{m}, log)
 		}
 	}()
 
@@ -214,35 +231,70 @@ func main() {
 
 // commitWithTimeout 提交 offset：带上限的独立 context，防协调器卡死阻塞消费循环
 // （tick 允许重复/丢失——提交失败仅记日志，消费继续；实机回归发现的停滞根因）。
-func commitWithTimeout(reader *kafka.Reader, m kafka.Message, log *slog.Logger) {
+func commitWithTimeout(reader *kafka.Reader, msgs []kafka.Message, log *slog.Logger) {
+	if len(msgs) == 0 {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := reader.CommitMessages(ctx, m); err != nil {
-		log.Warn("commit tick offset failed (continue)", "offset", m.Offset, "err", err)
+	if err := reader.CommitMessages(ctx, msgs...); err != nil {
+		log.Warn("commit tick offset failed (continue)", "count", len(msgs), "err", err)
 	}
 }
 
-// offsetPending 批量提交缓冲：仅保留最高 offset 的消息（Kafka offset 提交按分区推进，
-// 提交 m 即确认其前全部消息），由周期 committer 取走提交，退出前冲刷兜底。
+// publishWithRetry 发布失败原地退避重试直到成功或 ctx 取消：Kafka 瞬断时不跳过消息/静默丢 K 线。
+func publishWithRetry(ctx context.Context, w *kafkax.Writer, topic, key string, msg proto.Message, log *slog.Logger) error {
+	backoff := 200 * time.Millisecond
+	for {
+		if err := w.PublishProto(ctx, topic, key, msg); err == nil {
+			return nil
+		} else {
+			obs.LoggerWithTrace(ctx, log).Error("publish ws_push failed, retrying",
+				"topic", topic, "key", key, "err", err, "backoff", backoff)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 5*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// offsetPending 按分区保存最高 offset 的批量提交缓冲。
+// Kafka offset 提交是分区维度：跨分区比较 offset 并只提交一条会漏提交其他分区，
+// 重启后造成部分分区大量重复回放。
 type offsetPending struct {
-	mu   sync.Mutex
-	last *kafka.Message
+	mu     sync.Mutex
+	byPart map[int]*kafka.Message
 }
 
 func (p *offsetPending) Mark(m kafka.Message) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.last == nil || m.Offset > p.last.Offset {
-		p.last = &m
+	if p.byPart == nil {
+		p.byPart = make(map[int]*kafka.Message)
+	}
+	if cur := p.byPart[m.Partition]; cur == nil || m.Offset > cur.Offset {
+		cp := m
+		p.byPart[m.Partition] = &cp
 	}
 }
 
-func (p *offsetPending) Take() *kafka.Message {
+func (p *offsetPending) Take() []kafka.Message {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	m := p.last
-	p.last = nil
-	return m
+	if len(p.byPart) == 0 {
+		return nil
+	}
+	out := make([]kafka.Message, 0, len(p.byPart))
+	for _, m := range p.byPart {
+		out = append(out, *m)
+	}
+	p.byPart = nil
+	return out
 }
 
 // flush 合并窗口到期：写 Redis 快照并按槽位扇出 ws_push。

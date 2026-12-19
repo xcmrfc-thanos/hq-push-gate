@@ -53,6 +53,9 @@ type Config struct {
 	SendLogRetention  time.Duration // notify_send_log 保留期（数据生命周期，docs/04 §6）
 	CleanupInterval   time.Duration // 清理扫描周期
 	CleanupBatchLimit int           // 单批删除上限
+
+	DispatchWorkers   int // 渠道异步发送 worker 数
+	DispatchQueueSize int // 渠道异步队列长度
 }
 
 func Load() Config {
@@ -98,5 +101,8 @@ func Load() Config {
 		SendLogRetention:  e.Duration("SEND_LOG_RETENTION", 90*24*time.Hour),
 		CleanupInterval:   e.Duration("CLEANUP_INTERVAL", time.Hour),
 		CleanupBatchLimit: e.Int("CLEANUP_BATCH", 1000),
+
+		DispatchWorkers:   e.Int("DISPATCH_WORKERS", 4),
+		DispatchQueueSize: e.Int("DISPATCH_QUEUE_SIZE", 2048),
 	}
 }

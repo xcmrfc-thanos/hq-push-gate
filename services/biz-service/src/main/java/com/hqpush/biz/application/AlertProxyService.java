@@ -3,6 +3,7 @@ package com.hqpush.biz.application;
 import com.hqpush.biz.interfaces.TraceFilter;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -20,7 +21,11 @@ public class AlertProxyService {
 
     public AlertProxyService(@Value("${hq.notify.url:http://localhost:8083}") String notifyUrl,
                              @Value("${hq.notify.token:dev-internal-token}") String token) {
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        rf.setConnectTimeout(2_000);
+        rf.setReadTimeout(10_000);
         this.notify = RestClient.builder()
+                .requestFactory(rf)
                 .baseUrl(notifyUrl)
                 .defaultHeader("X-Internal-Token", token)
                 .requestInterceptor((req, body, exec) -> {

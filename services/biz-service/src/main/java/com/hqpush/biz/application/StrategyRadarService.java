@@ -11,12 +11,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 /**
  * 策略雷达（动态选股池 Hook）用例与定时扫描引擎（docs/14 P2-3 / P3-1 / P3-2 / P3-3）。
@@ -66,27 +68,44 @@ public class StrategyRadarService {
     private final ScreenClient screenClient;
     private final HookPusher hookPusher;
     private final boolean schedulerEnabled;
+    private final RedisSchedulerLock schedulerLock;
+    private final ExecutorService radarPool = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "radar-eval");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Autowired
     public StrategyRadarService(StrategyRadarMapper mapper,
                                 WebhookEndpointService endpointService,
                                 AlertProxyService alertProxy,
+                                RedisSchedulerLock schedulerLock,
                                 @Value("${hq.ai.url:http://127.0.0.1:23041}") String aiUrl,
                                 @Value("${hq.radar.enabled:true}") boolean schedulerEnabled) {
-        this(mapper, endpointService, defaultScreenClient(aiUrl), alertProxy::pushRadarHook, schedulerEnabled);
+        this(mapper, endpointService, defaultScreenClient(aiUrl), alertProxy::pushRadarHook, schedulerEnabled, schedulerLock);
     }
 
     StrategyRadarService(StrategyRadarMapper mapper, WebhookEndpointService endpointService,
                          ScreenClient screenClient, HookPusher hookPusher, boolean schedulerEnabled) {
+        this(mapper, endpointService, screenClient, hookPusher, schedulerEnabled, null);
+    }
+
+    StrategyRadarService(StrategyRadarMapper mapper, WebhookEndpointService endpointService,
+                         ScreenClient screenClient, HookPusher hookPusher, boolean schedulerEnabled,
+                         RedisSchedulerLock schedulerLock) {
         this.mapper = mapper;
         this.endpointService = endpointService;
         this.screenClient = screenClient;
         this.hookPusher = hookPusher;
         this.schedulerEnabled = schedulerEnabled;
+        this.schedulerLock = schedulerLock;
     }
 
     private static ScreenClient defaultScreenClient(String aiUrl) {
-        RestClient client = RestClient.builder().baseUrl(aiUrl).build();
+        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
+        rf.setConnectTimeout(3_000);
+        rf.setReadTimeout(10_000);
+        RestClient client = RestClient.builder().requestFactory(rf).baseUrl(aiUrl).build();
         return (market, condition, filters, sortBy, limit) -> {
             Map<String, Object> req = new LinkedHashMap<>();
             req.put("condition", condition);
@@ -384,6 +403,28 @@ public class StrategyRadarService {
         if (!schedulerEnabled) {
             return;
         }
+        String lockKey = "lock:radar:poll";
+        if (schedulerLock != null) {
+            try {
+                // 锁 TTL 60s：单副本执行；异常退出由 TTL 兜底释放
+                if (!schedulerLock.tryAcquire(lockKey, Duration.ofSeconds(60))) {
+                    return;
+                }
+            } catch (Exception e) {
+                log.warn("acquire radar scheduler lock failed, skip this tick: {}", e.getMessage());
+                return;
+            }
+        }
+        try {
+            pollDueRadarsLocked();
+        } finally {
+            if (schedulerLock != null) {
+                schedulerLock.release(lockKey);
+            }
+        }
+    }
+
+    private void pollDueRadarsLocked() {
         List<StrategyRadar> active;
         try {
             active = mapper.listActive();
@@ -393,6 +434,7 @@ public class StrategyRadarService {
         }
         long now = System.currentTimeMillis();
         boolean inSession = isChinaTradingHours(ZonedDateTime.now(CST));
+        List<CompletableFuture<Void>> tasks = new ArrayList<>();
         for (StrategyRadar r : active) {
             if (r.getTradingHoursOnly() == 1 && !inSession) {
                 continue;
@@ -400,10 +442,20 @@ public class StrategyRadarService {
             if (r.getLastRunAt() != null && now - r.getLastRunAt().getTime() < r.getIntervalSec() * 1000L) {
                 continue;
             }
+            // 并行评估 + RestClient 超时：一个慢 ai-query/Hook 不再串行阻塞全部雷达
+            tasks.add(CompletableFuture.runAsync(() -> {
+                try {
+                    evaluate(r, false);
+                } catch (Exception e) {
+                    log.warn("evaluate radar {} failed: {}", r.getId(), e.getMessage());
+                }
+            }, radarPool));
+        }
+        if (!tasks.isEmpty()) {
             try {
-                evaluate(r, false);
+                CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])).get(45, TimeUnit.SECONDS);
             } catch (Exception e) {
-                log.warn("evaluate radar {} failed: {}", r.getId(), e.getMessage());
+                log.warn("radar poll batch wait ended: {}", e.getMessage());
             }
         }
     }

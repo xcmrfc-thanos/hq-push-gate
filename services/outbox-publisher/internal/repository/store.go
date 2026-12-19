@@ -38,13 +38,25 @@ func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
-// Pending 读取待发布事件（按 id 升序，保证规则版本顺序）；带出 retry_count 供死信判定。
-func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
+// ClaimPending 原子认领待发布事件（多副本安全）：FOR UPDATE SKIP LOCKED 单语句
+// 把选中行置为 PROCESSING 并返回，副本间不会重复发布。
+// 崩溃残留的 PROCESSING 超过 60s 后由 updated_at 触发条件自动重新认领。
+func (s *Store) ClaimPending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id::text, aggregate_id::text, event_type, event_key, payload::text, retry_count, last_error
-		 FROM outbox_event
-		 WHERE status = 'PENDING' AND next_retry_at <= NOW()
-		 ORDER BY created_at, id LIMIT $1`, limit)
+		`WITH candidates AS (
+		   SELECT id FROM outbox_event
+		   WHERE (status = 'PENDING' AND next_retry_at <= NOW())
+		      OR (status = 'PROCESSING' AND updated_at < NOW() - INTERVAL '60 seconds')
+		   ORDER BY created_at, id
+		   LIMIT $1
+		   FOR UPDATE SKIP LOCKED
+		 )
+		 UPDATE outbox_event o
+		 SET status = 'PROCESSING'
+		 FROM candidates c
+		 WHERE o.id = c.id
+		 RETURNING o.id::text, o.aggregate_id::text, o.event_type, o.event_key,
+		           o.payload::text, o.retry_count, o.last_error`, limit)
 	if err != nil {
 		return nil, err
 	}

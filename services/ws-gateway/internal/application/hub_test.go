@@ -93,6 +93,48 @@ func TestUnregisterCleansIndex(t *testing.T) {
 	}
 }
 
+func TestDeliverAlertBroadcastsToAllUserConns(t *testing.T) {
+	h := newTestHub()
+	uid := "01900000-0000-7000-8000-000000000009"
+	a, b := newDispatchConn(uid), newDispatchConn(uid)
+	h.Register(a)
+	h.Register(b)
+	if !h.DeliverAlert(uid, wsproto.AlertPush{DeliveryID: "d1"}) {
+		t.Fatal("expect delivered")
+	}
+	for i, c := range []*Conn{a, b} {
+		select {
+		case got := <-c.AlertCh:
+			if got.DeliveryID != "d1" {
+				t.Fatalf("conn %d got %+v", i, got)
+			}
+		default:
+			t.Fatalf("conn %d did not receive alert", i)
+		}
+	}
+}
+
+func TestDeliverAlertSkipsFullConnAndTriesOthers(t *testing.T) {
+	h := newTestHub()
+	uid := "01900000-0000-7000-8000-000000000010"
+	full, ok := newDispatchConn(uid), newDispatchConn(uid)
+	full.AlertCh = make(chan wsproto.AlertPush, 1) // 预填满
+	full.AlertCh <- wsproto.AlertPush{DeliveryID: "old"}
+	h.Register(full)
+	h.Register(ok)
+	if !h.DeliverAlert(uid, wsproto.AlertPush{DeliveryID: "new"}) {
+		t.Fatal("expect delivery via second conn")
+	}
+	select {
+	case got := <-ok.AlertCh:
+		if got.DeliveryID != "new" {
+			t.Fatalf("got %+v", got)
+		}
+	default:
+		t.Fatal("second conn did not receive alert")
+	}
+}
+
 func TestDispatchKlineRequiresSymbolAndPeriod(t *testing.T) {
 	h := newTestHub()
 	a := newDispatchConn("01900000-0000-7000-8000-000000000001")

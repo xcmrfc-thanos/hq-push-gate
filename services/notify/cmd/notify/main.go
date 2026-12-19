@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"os/signal"
 	"strconv"
@@ -87,8 +88,9 @@ func main() {
 	dispatcher := application.NewDispatcher(pgStore, mailSender, smsSender,
 		channel.NewIMSender("dd"), channel.NewIMSender("feishu"), breaker,
 		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics)
+	dispatcher.Start(ctx, cfg.DispatchWorkers, cfg.DispatchQueueSize)
 	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) {
-		dispatcher.Dispatch(ctx, d, ruleID, prefer)
+		dispatcher.DispatchAsync(ctx, d, ruleID, prefer)
 	})
 
 	alertsHandled := metrics.Counter("notify_alert_events_total", "处理的 alert_event 数")
@@ -120,13 +122,11 @@ func main() {
 			}
 			msgCtx := kafkax.ContextWithTrace(ctx, m) // trace 贯穿：alert_event -> inbox -> ws_push
 			if err := inbox.HandleAlertEvent(msgCtx, &evt); err != nil {
-				// 写库/路由失败：转 notify_retry；写 Kafka 失败则不提交 offset，让 Kafka 重放
+				// 写库/路由失败：转 notify_retry；写 Kafka 失败时原地退避重试，
+				// 不能只 continue（kafka-go FetchMessage 已推进内部 offset，不 commit 不会自动重放）。
 				obs.LoggerWithTrace(msgCtx, log).Error("handle alert event failed", "event_id", evt.EventId, "err", err)
-				if retryErr := publishRetry(msgCtx, writer, contract.TopicAlertEvent, &m, &evt, retriesTotal); retryErr != nil {
-					obs.LoggerWithTrace(msgCtx, log).Error("publishRetry failed, offset NOT committed",
-						"event_id", evt.EventId, "retry_err", retryErr)
-					// 不提交 offset，让 Kafka 在下次 poll 重新投递
-					continue
+				if retryErr := publishRetryWithBackoff(msgCtx, log, writer, contract.TopicAlertEvent, &m, &evt, retriesTotal); retryErr != nil {
+					return // ctx 取消退出
 				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
@@ -158,6 +158,9 @@ func main() {
 				continue
 			}
 			msgCtx := kafkax.ContextWithTrace(ctx, m)
+			if err := waitRetryAt(msgCtx, &m); err != nil {
+				return
+			}
 			if err := inbox.HandleAlertEvent(msgCtx, &evt); err != nil {
 				count := retryCount(&m) + 1
 				if count > cfg.MaxRetry {
@@ -167,10 +170,8 @@ func main() {
 					continue
 				}
 				obs.LoggerWithTrace(msgCtx, log).Warn("retry alert event", "event_id", evt.EventId, "count", count, "err", err)
-				if retryErr := publishRetry(msgCtx, writer, contract.TopicNotifyRetry, &m, &evt, retriesTotal); retryErr != nil {
-					obs.LoggerWithTrace(msgCtx, log).Error("publishRetry failed, offset NOT committed",
-						"event_id", evt.EventId, "retry_err", retryErr)
-					continue
+				if retryErr := publishRetryWithBackoff(msgCtx, log, writer, contract.TopicNotifyRetry, &m, &evt, retriesTotal); retryErr != nil {
+					return // ctx 取消退出
 				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
@@ -253,11 +254,37 @@ func main() {
 	log.Info("notify stopped")
 }
 
-// publishRetry 转投重试 Topic，携带重试计数 header；返回 error，调用方据此决定是否提交 offset。
+// publishRetryWithBackoff 转投重试 Topic；失败时原地退避重试直到成功或 ctx 取消。
+// 关键：不能只 continue 不 commit——kafka-go FetchMessage 已推进内部 offset，
+// 下一条 FetchMessage 会跳过失败消息；必须显式重试/暂停分区。
+func publishRetryWithBackoff(ctx context.Context, log *slog.Logger, w *kafkax.Writer, source string,
+	m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
+	backoff := time.Second
+	for {
+		if err := publishRetry(ctx, w, source, m, evt, counter); err == nil {
+			return nil
+		} else {
+			obs.LoggerWithTrace(ctx, log).Error("publishRetry failed, retrying in place",
+				"event_id", evt.EventId, "err", err, "backoff", backoff)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+		}
+	}
+}
+
+// publishRetry 转投重试 Topic，携带重试计数与下次可重试时间 header；返回 error，调用方按结果决定是否提交 offset。
 func publishRetry(ctx context.Context, w *kafkax.Writer, source string, m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
+	nextCount := retryCount(m) + 1
+	delay := retryBackoff(nextCount)
 	hdrs := append(m.Headers[:0:0], m.Headers...)
-	hdrs = append(hdrs, kafka.Header{Key: "x-retry-count", Value: []byte(strconv.Itoa(retryCount(m) + 1))})
-	hdrs = append(hdrs, kafka.Header{Key: "x-retry-at", Value: []byte(time.Now().UTC().Format(time.RFC3339))})
+	hdrs = append(hdrs, kafka.Header{Key: "x-retry-count", Value: []byte(strconv.Itoa(nextCount))})
+	hdrs = append(hdrs, kafka.Header{Key: "x-retry-at", Value: []byte(time.Now().Add(delay).UTC().Format(time.RFC3339))})
 	val, err := proto.Marshal(evt)
 	if err != nil {
 		return err
@@ -266,6 +293,44 @@ func publishRetry(ctx context.Context, w *kafkax.Writer, source string, m *kafka
 		return pubErr
 	}
 	counter.WithLabelValues().Inc()
+	return nil
+}
+
+// retryBackoff 重试退避：2s 起步，指数增长，封顶 30s。
+func retryBackoff(count int) time.Duration {
+	if count < 1 {
+		count = 1
+	}
+	d := time.Duration(1<<min(count-1, 4)) * 2 * time.Second
+	if d > 30*time.Second {
+		d = 30 * time.Second
+	}
+	return d
+}
+
+// waitRetryAt 读取 x-retry-at，未到期则等待（单分区内退避，避免故障时紧密自旋）。
+func waitRetryAt(ctx context.Context, m *kafka.Message) error {
+	for _, h := range m.Headers {
+		if h.Key == "x-retry-at" {
+			t, err := time.Parse(time.RFC3339, string(h.Value))
+			if err != nil {
+				return nil
+			}
+			wait := time.Until(t)
+			if wait <= 0 {
+				return nil
+			}
+			if wait > 30*time.Second {
+				wait = 30 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(wait):
+			}
+			return nil
+		}
+	}
 	return nil
 }
 

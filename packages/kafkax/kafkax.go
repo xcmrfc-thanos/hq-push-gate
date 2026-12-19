@@ -43,6 +43,31 @@ func (k *Writer) PublishProto(ctx context.Context, topic, key string, msg proto.
 	return k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: val, Headers: traceHeaders(ctx, nil)})
 }
 
+// ProtoRecord 批量发布的一条 protobuf 消息：key 决定分区。
+type ProtoRecord struct {
+	Key string
+	Msg proto.Message
+}
+
+// PublishProtoBatch 一次 WriteMessages 发布批量消息，避免逐条同步等待 broker ack。
+// 所有消息共享调用方 context 中的 trace_id（HTTP 批量接入同属一条 trace）。
+func (k *Writer) PublishProtoBatch(ctx context.Context, topic string, records []ProtoRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	msgs := make([]kafka.Message, 0, len(records))
+	for _, r := range records {
+		val, err := proto.Marshal(r.Msg)
+		if err != nil {
+			return fmt.Errorf("marshal %T: %w", r.Msg, err)
+		}
+		msgs = append(msgs, kafka.Message{
+			Topic: topic, Key: []byte(r.Key), Value: val, Headers: traceHeaders(ctx, nil),
+		})
+	}
+	return k.w.WriteMessages(ctx, msgs...)
+}
+
 // PublishRaw 写入原始 payload（如死信封装）。
 func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte, headers ...kafka.Header) error {
 	return k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: value, Headers: traceHeaders(ctx, headers)})
@@ -94,17 +119,24 @@ type ReaderConfig struct {
 	Topic   string
 	Slot    int  // >=0 表示手动消费 ws_push 的该分区（槽位）
 	First   bool // true 从最早 offset 开始
+	// StartFromLatest 首次建组/无已提交 offset 时从最新开始，避免回放保留期内历史；
+	// 已有组提交 offset 时仍以已提交 offset 为准（由 kafka-go 处理）。
+	StartFromLatest bool
 }
 
 // NewReader 创建组消费 Reader（自动分区均衡、组内提交）。
 func NewReader(cfg ReaderConfig) *kafka.Reader {
+	start := kafka.FirstOffset
+	if cfg.StartFromLatest {
+		start = kafka.LastOffset
+	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     cfg.Brokers,
 		GroupID:     cfg.Group,
 		GroupTopics: []string{cfg.Topic},
 		MinBytes:    1,
 		MaxBytes:    10e6,
-		StartOffset: kafka.FirstOffset,
+		StartOffset: start,
 	})
 }
 

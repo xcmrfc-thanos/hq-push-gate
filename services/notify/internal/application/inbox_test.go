@@ -17,11 +17,18 @@ type fakeStore struct {
 	rule       *RuleRow
 	inserted   []*domain.AlertRecord
 	markedSent []string
+	insertRows int64 // 0 表示使用 len(rs)；显式设置 -1 强制 0 条新插入（重复事件）
 }
 
 func (f *fakeStore) RuleByID(context.Context, string) (*RuleRow, error) { return f.rule, nil }
 func (f *fakeStore) InsertAlertRecords(_ context.Context, rs []*domain.AlertRecord) (int64, error) {
 	f.inserted = append(f.inserted, rs...)
+	if f.insertRows == -1 {
+		return 0, nil
+	}
+	if f.insertRows > 0 {
+		return f.insertRows, nil
+	}
 	return int64(len(rs)), nil
 }
 func (f *fakeStore) MarkSent(_ context.Context, ids []string) error {
@@ -108,6 +115,25 @@ func TestInboxGatewayWithoutSlotsStaysPending(t *testing.T) {
 	}
 	if pub.published != 0 || len(store.markedSent) != 0 {
 		t.Fatal("no slot should mean no publish and stay PENDING")
+	}
+}
+
+func TestInboxDuplicateSkipsChannelButStillRetriesWS(t *testing.T) {
+	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}, insertRows: -1}
+	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
+	pub := &fakePublisher{}
+	svc := newTestInbox(store, route, pub)
+	channelCalls := 0
+	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string) { channelCalls++ })
+
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+		t.Fatal(err)
+	}
+	if channelCalls != 0 {
+		t.Fatalf("duplicate event must not re-send external channels, got %d", channelCalls)
+	}
+	if pub.published != 1 || len(store.markedSent) != 1 {
+		t.Fatal("duplicate retry should still be safe to retry WS routing and mark SENT")
 	}
 }
 

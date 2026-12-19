@@ -3,13 +3,12 @@ package com.hqpush.flink.job;
 import com.hqpush.contract.hqv1.Kline;
 import com.hqpush.contract.hqv1.Tick;
 import com.hqpush.flink.function.KlineAggregate;
+import com.hqpush.flink.function.KlineWindowFunction;
 import com.hqpush.flink.serde.ProtoDeserializer;
 import com.hqpush.flink.serde.ProtoSerializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.connector.base.DeliveryGuarantee;
-import org.apache.flink.streaming.api.functions.windowing.ProcessWindowFunction;
-import org.apache.flink.util.Collector;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
@@ -17,8 +16,6 @@ import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsIni
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.apache.flink.streaming.api.windowing.assigners.TumblingEventTimeWindows;
-import org.apache.flink.streaming.api.windowing.time.Time;
 
 import java.time.Duration;
 
@@ -44,7 +41,6 @@ public class KlineJob {
                         new ProtoDeserializer<>(Tick.parser(), Tick.class)))
                 .build();
 
-        KlineAggregate aggregate = new KlineAggregate();
         DataStream<Kline> klines = buildKlines(
                 env.fromSource(tickSource, WatermarkStrategy.noWatermarks(), "tick_raw")
                         // B21 修复：策略经 fromSource 传入不生效（watermark 恒 Long.MIN_VALUE，窗口不闭合）；
@@ -78,16 +74,8 @@ public class KlineJob {
             DataStream<Tick> ticks) {
         return ticks
                 .keyBy(t -> t.getMarket() + ":" + t.getSymbol())
-                .window(TumblingEventTimeWindows.of(Time.minutes(KlineAggregate.PERIOD_MIN)))
-                .aggregate(new KlineAggregate(),
-                        new ProcessWindowFunction<Kline, Kline, String, org.apache.flink.streaming.api.windowing.windows.TimeWindow>() {
-                            @Override
-                            public void process(String key, Context ctx,
-                                                Iterable<Kline> in, Collector<Kline> out) {
-                                Kline acc = in.iterator().next();
-                                out.collect(acc.toBuilder().setBeginTsMs(ctx.window().getStart()).build());
-                            }
-                        });
+                .process(new KlineWindowFunction())
+                .name("kline-1m");
     }
 
     private static String env(String key, String def) {
