@@ -30,6 +30,12 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	shutdownTracing := obs.InitTracing(ctx, "ingest-worker")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("ingest-worker")
 	metrics := obs.NewMetrics()
 
@@ -66,6 +72,7 @@ func main() {
 	// 暴露 /healthz /readyz /metrics（docs/13 P0-4 & 探针补齐）
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(obs.TraceGinMiddleware())
 	metrics.RegisterGin(r, func(context.Context) bool { return holder.Ready() })
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

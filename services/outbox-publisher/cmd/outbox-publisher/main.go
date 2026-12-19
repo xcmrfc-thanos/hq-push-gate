@@ -28,6 +28,12 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	shutdownTracing := obs.InitTracing(ctx, "outbox-publisher")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("outbox-publisher")
 	metrics := obs.NewMetrics()
 	resMetrics := resilience.NewMetrics(metrics.Registry)
@@ -53,6 +59,7 @@ func main() {
 
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(obs.TraceGinMiddleware())
 	metrics.RegisterGin(r, func(ctx context.Context) bool { return store.Ping(ctx) == nil })
 	srv := &http.Server{Addr: ":23025", Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {

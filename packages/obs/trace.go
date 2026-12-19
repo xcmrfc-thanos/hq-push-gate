@@ -105,14 +105,17 @@ func WriteHTTPTraceHeaders(h http.Header, traceID string) {
 	h.Set(TraceparentHeader, TraceparentValue(traceID))
 }
 
-// TraceMiddleware HTTP 中间件：入口读取/生成 trace_id，写入 context 与响应头（X-Trace-Id + traceparent）。
+// TraceMiddleware HTTP 中间件：入口读取/生成 trace_id，开启 OTel Server Span，
+// 写入 context 与响应头（X-Trace-Id + W3C traceparent）。
 func TraceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := TraceIDFromHeaders(r.Header)
-		if id == "" {
-			id = NewTraceID()
+		headers := make(map[string][]string, len(r.Header))
+		for k, v := range r.Header {
+			headers[k] = v
 		}
-		WriteHTTPTraceHeaders(w.Header(), id)
-		next.ServeHTTP(w, r.WithContext(WithTrace(r.Context(), id)))
+		ctx, _, span := StartHTTPRequest(r.Context(), headers, r.Method, r.URL.Path)
+		defer span.End()
+		WriteHTTPTraceHeadersCtx(w.Header(), ctx)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

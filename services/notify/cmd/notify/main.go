@@ -39,6 +39,12 @@ func main() {
 		[3]string{"NOTIFY_INTERNAL_TOKEN", cfg.InternalToken, "dev-internal-token"},
 		[3]string{"NOTIFY_HOOK_SECRET", cfg.HookSecret, ""}, // 回调验签密钥：prod 必须非空（docs/10 §9）
 	)
+	shutdownTracing := obs.InitTracing(ctx, "notify")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("notify")
 	metrics := obs.NewMetrics()
 	resMetrics := resilience.NewMetrics(metrics.Registry)

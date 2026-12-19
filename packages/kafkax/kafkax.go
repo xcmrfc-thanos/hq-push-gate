@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hqpush/gate/packages/contract"
@@ -44,7 +47,17 @@ func (k *Writer) PublishProto(ctx context.Context, topic, key string, msg proto.
 	if err != nil {
 		return fmt.Errorf("marshal %T: %w", msg, err)
 	}
-	return k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: val, Headers: traceHeaders(ctx, nil)})
+	ctx, span := obs.StartSpan(ctx, "kafka.publish "+topic, trace.SpanKindProducer,
+		attribute.String("messaging.system", "kafka"),
+		attribute.String("messaging.destination.name", topic),
+		attribute.String("messaging.kafka.key", key))
+	defer span.End()
+	err = k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: val, Headers: traceHeaders(ctx, nil)})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return err
 }
 
 // ProtoRecord 批量发布的一条 protobuf 消息：key 决定分区。
@@ -59,22 +72,44 @@ func (k *Writer) PublishProtoBatch(ctx context.Context, topic string, records []
 	if len(records) == 0 {
 		return nil
 	}
+	ctx, span := obs.StartSpan(ctx, "kafka.publish.batch "+topic, trace.SpanKindProducer,
+		attribute.String("messaging.system", "kafka"),
+		attribute.String("messaging.destination.name", topic),
+		attribute.Int("messaging.batch.message_count", len(records)))
+	defer span.End()
 	msgs := make([]kafka.Message, 0, len(records))
 	for _, r := range records {
 		val, err := proto.Marshal(r.Msg)
 		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
 			return fmt.Errorf("marshal %T: %w", r.Msg, err)
 		}
 		msgs = append(msgs, kafka.Message{
 			Topic: topic, Key: []byte(r.Key), Value: val, Headers: traceHeaders(ctx, nil),
 		})
 	}
-	return k.w.WriteMessages(ctx, msgs...)
+	err := k.w.WriteMessages(ctx, msgs...)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return err
 }
 
 // PublishRaw 写入原始 payload（如死信封装）。
 func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte, headers ...kafka.Header) error {
-	return k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: value, Headers: traceHeaders(ctx, headers)})
+	ctx, span := obs.StartSpan(ctx, "kafka.publish.raw "+topic, trace.SpanKindProducer,
+		attribute.String("messaging.system", "kafka"),
+		attribute.String("messaging.destination.name", topic),
+		attribute.String("messaging.kafka.key", key))
+	defer span.End()
+	err := k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: value, Headers: traceHeaders(ctx, headers)})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
+	return err
 }
 
 // traceHeaders 将 context 中的 trace_id 追加为消息头（X-Trace-Id + W3C traceparent，已有不覆盖）。
@@ -97,7 +132,11 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 		out = append(out, kafka.Header{Key: obs.TraceHeader, Value: []byte(id)})
 	}
 	if !hasTP {
-		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(obs.TraceparentValue(id))})
+		tp := obs.TraceparentValue(id)
+		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+			tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-01"
+		}
+		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(tp)})
 	}
 	return out
 }
@@ -105,6 +144,12 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 // ContextWithTrace 从 Kafka 消息头提取 trace_id 存入 context（消费侧入口用）。
 // 兼容大小写不同的 x-trace-id（Go/Java/Flink 生产者）以及 W3C traceparent（ADR-045）。
 func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
+	hdrs := make(map[string]string, len(m.Headers))
+	for _, h := range m.Headers {
+		hdrs[strings.ToLower(h.Key)] = string(h.Value)
+	}
+	// 先按 W3C traceparent 提取 OTel 上下文（用于后续消费 Span 父子关系）
+	ctx = obs.ExtractTraceContext(ctx, hdrs)
 	for _, h := range m.Headers {
 		if strings.EqualFold(h.Key, obs.TraceHeader) && len(h.Value) > 0 {
 			if id := strings.TrimSpace(string(h.Value)); id != "" {

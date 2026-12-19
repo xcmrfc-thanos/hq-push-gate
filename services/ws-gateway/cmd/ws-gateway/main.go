@@ -29,6 +29,12 @@ func main() {
 
 	cfg := config.Load()
 	configx.GuardProd([3]string{"WS_GATEWAY_JWT_SECRET", cfg.JWTSecret, "dev-jwt-secret"})
+	shutdownTracing := obs.InitTracing(ctx, "ws-gateway")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("ws-gateway")
 	metrics := obs.NewMetrics()
 	resMetrics := resilience.NewMetrics(metrics.Registry)
@@ -116,14 +122,9 @@ func main() {
 	var draining atomic.Bool
 	r := gin.New()
 	r.Use(gin.Recovery())
-	// WS Upgrade：trace_id 传播（X-Trace-Id / W3C traceparent）+ 保持 gorilla/websocket ServeHTTP 不变
+	r.Use(obs.TraceGinMiddleware()) // trace_id + OTel Server Span（X-Trace-Id / W3C traceparent）
+	// WS Upgrade：保持 gorilla/websocket ServeHTTP 不变，ctx 已由追踪中间件注入
 	r.GET("/ws", func(c *gin.Context) {
-		id := obs.TraceIDFromHeaders(c.Request.Header)
-		if id == "" {
-			id = obs.NewTraceID()
-		}
-		obs.WriteHTTPTraceHeaders(c.Writer.Header(), id)
-		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
 		wsSrv.ServeHTTP(c.Writer, c.Request)
 	})
 	metrics.RegisterGin(r, func(context.Context) bool {

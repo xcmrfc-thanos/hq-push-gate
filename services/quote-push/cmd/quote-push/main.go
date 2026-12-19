@@ -32,6 +32,12 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	shutdownTracing := obs.InitTracing(ctx, "quote-push")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("quote-push")
 	metrics := obs.NewMetrics()
 	resMetrics := resilience.NewMetrics(metrics.Registry)
@@ -204,6 +210,7 @@ func main() {
 	// 管理端口：健康检查与指标
 	adminR := gin.New()
 	adminR.Use(gin.Recovery())
+	adminR.Use(obs.TraceGinMiddleware())
 	metrics.RegisterGin(adminR, func(context.Context) bool {
 		return rdb.Ping(context.Background()).Err() == nil
 	})

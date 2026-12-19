@@ -30,6 +30,12 @@ func main() {
 
 	cfg := config.Load()
 	configx.GuardProd([3]string{"HQG_INTERNAL_TOKEN", cfg.InternalToken, "dev-internal-token"})
+	shutdownTracing := obs.InitTracing(ctx, "hq-gateway")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("hq-gateway")
 	metrics := obs.NewMetrics()
 
