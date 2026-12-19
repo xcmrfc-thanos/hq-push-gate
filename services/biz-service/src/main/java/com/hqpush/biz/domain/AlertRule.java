@@ -2,8 +2,8 @@ package com.hqpush.biz.domain;
 
 /** 预警规则实体（alert_rule）。 */
 public class AlertRule {
-    private long id;
-    private long userId;
+    private String id;
+    private String userId;
     private String market;
     private String symbol;
     private String ruleType;
@@ -15,10 +15,10 @@ public class AlertRule {
     private String source;        // h5|api
     private String subscribeKey;  // subscribe API 订阅标识
 
-    public long getId() { return id; }
-    public void setId(long id) { this.id = id; }
-    public long getUserId() { return userId; }
-    public void setUserId(long userId) { this.userId = userId; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
     public String getMarket() { return market; }
     public void setMarket(String market) { this.market = market; }
     public String getSymbol() { return symbol; }

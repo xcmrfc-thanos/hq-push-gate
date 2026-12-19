@@ -21,8 +21,8 @@ class StrategyRadarServiceTest {
 
     private static StrategyRadar sampleRadar(String lastHitsJson) {
         StrategyRadar r = new StrategyRadar();
-        r.setId(10L);
-        r.setUserId(42L);
+        r.setId("01900000-0000-7000-8000-000000000010");
+        r.setUserId("01900000-0000-7000-8000-000000000042");
         r.setName("均线多头放量");
         r.setMarket("A_SHARE");
         r.setConditionJson("{\"type\":\"MA_BULL\"}");
@@ -71,7 +71,7 @@ class StrategyRadarServiceTest {
         verify(mapper).insertLog(cap.capture());
         assertEquals(1, cap.getValue().getDelivered());
         assertEquals(1, cap.getValue().getHitCount());
-        verify(mapper).updateRunState(eq(10L), eq(2), contains("000858"));
+        verify(mapper).updateRunState(eq("01900000-0000-7000-8000-000000000010"), eq(2), contains("000858"));
     }
 
     @Test
@@ -120,18 +120,18 @@ class StrategyRadarServiceTest {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
         WebhookEndpointService epSvc = mock(WebhookEndpointService.class);
         WebhookEndpoint ep1 = new WebhookEndpoint();
-        ep1.setId(1L);
+        ep1.setId("01900000-0000-7000-8000-000000000001");
         ep1.setName("飞书主群");
         ep1.setEndpointType("feishu");
         ep1.setUrl("https://open.feishu.cn/hook/a");
         ep1.setEnabled(1);
         WebhookEndpoint ep2 = new WebhookEndpoint();
-        ep2.setId(2L);
+        ep2.setId("01900000-0000-7000-8000-000000000002");
         ep2.setName("量化Webhook");
         ep2.setEndpointType("webhook");
         ep2.setUrl("https://quant.example.com/hook");
         ep2.setEnabled(1);
-        when(epSvc.resolveOwnedEnabled(eq(42L), eq(List.of(1L, 2L)))).thenReturn(List.of(ep1, ep2));
+        when(epSvc.resolveOwnedEnabled(eq("01900000-0000-7000-8000-000000000042"), eq(List.of("01900000-0000-7000-8000-000000000001", "01900000-0000-7000-8000-000000000002")))).thenReturn(List.of(ep1, ep2));
         when(epSvc.decryptSecret(any())).thenReturn("sk");
 
         AtomicInteger pushCalls = new AtomicInteger();
@@ -146,7 +146,7 @@ class StrategyRadarServiceTest {
         );
 
         StrategyRadar r = sampleRadar("[]");
-        r.setEndpointIdsJson("[1,2]");
+        r.setEndpointIdsJson("[\"01900000-0000-7000-8000-000000000001\",\"01900000-0000-7000-8000-000000000002\"]");
         StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
         assertEquals(2, pushCalls.get());
         assertTrue(out.delivered());

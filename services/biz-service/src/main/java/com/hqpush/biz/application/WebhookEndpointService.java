@@ -24,7 +24,7 @@ public class WebhookEndpointService {
         this.alertProxy = alertProxy;
     }
 
-    public List<Map<String, Object>> listMasked(long userId) {
+    public List<Map<String, Object>> listMasked(String userId) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (WebhookEndpoint ep : mapper.listByUser(userId)) {
             out.add(toView(ep));
@@ -32,32 +32,32 @@ public class WebhookEndpointService {
         return out;
     }
 
-    public WebhookEndpoint getOwned(long userId, long id) {
+    public WebhookEndpoint getOwned(String userId, String id) {
         WebhookEndpoint ep = mapper.findById(id);
-        if (ep == null || ep.getUserId() != userId) {
+        if (ep == null || !Objects.equals(ep.getUserId(), userId)) {
             throw new RuleService.NotFoundException("webhook endpoint not found");
         }
         return ep;
     }
 
-    public List<WebhookEndpoint> resolveOwnedEnabled(long userId, List<Long> ids) {
+    public List<WebhookEndpoint> resolveOwnedEnabled(String userId, List<String> ids) {
         if (ids == null || ids.isEmpty()) {
             return List.of();
         }
         List<WebhookEndpoint> out = new ArrayList<>();
-        for (Long id : ids) {
+        for (String id : ids) {
             if (id == null) {
                 continue;
             }
             WebhookEndpoint ep = mapper.findById(id);
-            if (ep != null && ep.getUserId() == userId && ep.getEnabled() == 1) {
+            if (ep != null && Objects.equals(ep.getUserId(), userId) && ep.getEnabled() == 1) {
                 out.add(ep);
             }
         }
         return out;
     }
 
-    public Map<String, Object> create(long userId, String name, String endpointType, String url,
+    public Map<String, Object> create(String userId, String name, String endpointType, String url,
                                       String secret, String templateBody, boolean tradingHoursOnly) {
         if (mapper.countByUser(userId) >= MAX_ENDPOINTS_PER_USER) {
             throw new RuleService.QuotaExceededException("最多创建 " + MAX_ENDPOINTS_PER_USER + " 个 Hook 端点");
@@ -69,7 +69,7 @@ public class WebhookEndpointService {
         return toView(ep);
     }
 
-    public Map<String, Object> update(long userId, long id, String name, String endpointType, String url,
+    public Map<String, Object> update(String userId, String id, String name, String endpointType, String url,
                                       String secret, String templateBody, boolean tradingHoursOnly, int enabled) {
         WebhookEndpoint cur = getOwned(userId, id);
         boolean updateSecret = secret != null && !secret.isBlank() && !secret.contains("****");
@@ -79,12 +79,12 @@ public class WebhookEndpointService {
         return toView(cur);
     }
 
-    public void delete(long userId, long id) {
+    public void delete(String userId, String id) {
         getOwned(userId, id);
         mapper.delete(id);
     }
 
-    public Map<String, Object> testEndpoint(long userId, long id) {
+    public Map<String, Object> testEndpoint(String userId, String id) {
         WebhookEndpoint ep = getOwned(userId, id);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("user_id", userId);

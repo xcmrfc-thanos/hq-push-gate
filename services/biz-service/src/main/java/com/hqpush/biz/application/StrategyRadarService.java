@@ -117,21 +117,21 @@ public class StrategyRadarService {
         };
     }
 
-    public List<StrategyRadar> list(long userId) {
+    public List<StrategyRadar> list(String userId) {
         return mapper.listByUser(userId);
     }
 
-    public StrategyRadar getOwned(long userId, long id) {
+    public StrategyRadar getOwned(String userId, String id) {
         StrategyRadar r = mapper.findById(id);
-        if (r == null || r.getUserId() != userId) {
+        if (r == null || !Objects.equals(r.getUserId(), userId)) {
             throw new RuleService.NotFoundException("radar not found");
         }
         return r;
     }
 
-    public StrategyRadar create(long userId, String name, String market, String conditionJson,
+    public StrategyRadar create(String userId, String name, String market, String conditionJson,
                                 String filtersJson, String sortBy, Integer intervalSec,
-                                String channelPrefer, List<Long> endpointIds,
+                                String channelPrefer, List<String> endpointIds,
                                 boolean tradingHoursOnly, Integer cooldownSec) {
         if (name == null || name.isBlank() || name.trim().length() > 64) {
             throw new RuleService.BadRequestException("radar name required (1..64 chars)");
@@ -172,7 +172,7 @@ public class StrategyRadarService {
         return r;
     }
 
-    public StrategyRadar updateStatus(long userId, long id, int status) {
+    public StrategyRadar updateStatus(String userId, String id, int status) {
         StrategyRadar r = getOwned(userId, id);
         int next = status == 1 ? 1 : 0;
         mapper.updateStatus(id, next);
@@ -180,26 +180,26 @@ public class StrategyRadarService {
         return r;
     }
 
-    public void delete(long userId, long id) {
+    public void delete(String userId, String id) {
         getOwned(userId, id);
         mapper.delete(id);
     }
 
-    public List<RadarTriggerLog> listLogs(long userId, long radarId) {
+    public List<RadarTriggerLog> listLogs(String userId, String radarId) {
         getOwned(userId, radarId);
         return mapper.listLogs(radarId);
     }
 
-    public RunOutcome runNow(long userId, long radarId) {
+    public RunOutcome runNow(String userId, String radarId) {
         StrategyRadar r = getOwned(userId, radarId);
         return evaluate(r, true);
     }
 
     /** 投递日志一键重放（docs/14 P3-3）：复发历史 symbols_json 到原端点或默认渠道并追加新日志。 */
-    public Map<String, Object> replayLog(long userId, long radarId, long logId) {
+    public Map<String, Object> replayLog(String userId, String radarId, String logId) {
         StrategyRadar radar = getOwned(userId, radarId);
         RadarTriggerLog old = mapper.findLogById(logId);
-        if (old == null || old.getRadarId() != radarId || old.getUserId() != userId) {
+        if (old == null || !Objects.equals(old.getRadarId(), radarId) || !Objects.equals(old.getUserId(), userId)) {
             throw new RuleService.NotFoundException("trigger log not found");
         }
         List<Map<String, Object>> syms = parseMapList(old.getSymbolsJson());
@@ -297,7 +297,7 @@ public class StrategyRadarService {
         if (endpointService == null || radar.getEndpointIdsJson() == null || radar.getEndpointIdsJson().isBlank()) {
             return List.of();
         }
-        List<Long> ids = parseLongList(radar.getEndpointIdsJson());
+        List<String> ids = parseStringList(radar.getEndpointIdsJson());
         return endpointService.resolveOwnedEnabled(radar.getUserId(), ids);
     }
 
@@ -446,7 +446,7 @@ public class StrategyRadarService {
         }
     }
 
-    private static List<Long> parseLongList(String json) {
+    private static List<String> parseStringList(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
         }

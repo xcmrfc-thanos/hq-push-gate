@@ -57,30 +57,25 @@ public class AdminService {
                 .body(Map.class);
     }
 
-    /** 批量造压测用户：用 IDENTITY 自增，不再用 MAX+1 顺延（修复并发撞键）。 */
-    public List<Long> createUsers(int count) {
+    /** 批量造压测用户：主键 UUIDv7 由数据库默认生成，逐行 RETURNING 回读（压测管理面低 QPS）。 */
+    public List<String> createUsers(int count) {
         String password = "Bx-" + UUID.randomUUID();
         String hash = BCryptHash.of(password);
         String batchId = Long.toHexString(System.currentTimeMillis());
-        List<Object[]> rows = new ArrayList<>(count);
+        List<String> ids = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            rows.add(new Object[]{"bench_" + batchId + "_" + i, hash, "USER", 1});
-        }
-        int[] results = jdbc.batchUpdate(
-                "INSERT INTO \"user\" (username, password_hash, role, status) VALUES (?, ?, ?, ?)",
-                rows);
-        // 回查自增插入的 id（批量时取插后 MAX）
-        long maxId = jdbc.queryForObject("SELECT COALESCE(MAX(id),0) FROM \"user\" WHERE username LIKE ?",
-                Long.class, "bench_" + batchId + "_%");
-        List<Long> ids = new ArrayList<>(count);
-        for (long v = maxId - results.length + 1; v <= maxId; v++) {
-            ids.add(v);
+            String id = jdbc.queryForObject(
+                    "INSERT INTO \"user\" (username, password_hash, role, status) VALUES (?, ?, ?, ?) RETURNING id::text",
+                    String.class, "bench_" + batchId + "_" + i, hash, "USER", 1);
+            if (id != null) {
+                ids.add(id);
+            }
         }
         return ids;
     }
 
-    /** 批量造预警规则；使用 AUTO_INCREMENT，不再用 MAX+1（修复并发撞键）。 */
-    public int createRules(long userId, int count) {
+    /** 批量造预警规则；主键 UUIDv7 由数据库默认生成。 */
+    public int createRules(String userId, int count) {
         String cond = "{\"type\":\"PRICE_ABOVE\",\"threshold\":%f}";
         List<Object[]> rows = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {

@@ -31,7 +31,7 @@ public class AuthService {
             throw new RuleService.BadRequestException("username exists");
         }
         User u = new User();
-        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
+        // id 由 PostgreSQL uuidv7() 默认值回填
         u.setUsername(username);
         u.setPasswordHash(BCryptHash.of(password));
         users.insert(u);
@@ -51,7 +51,7 @@ public class AuthService {
     }
 
     public Map<String, Object> refresh(String refreshToken) {
-        long uid;
+        String uid;
         try {
             uid = tokens.verifyRefresh(refreshToken); // 含 Redis 白名单校验
         } catch (Exception e) {
@@ -64,14 +64,14 @@ public class AuthService {
      * 登出：同时吊销传入的 access token（jti 黑名单）和该 uid 的 refresh token（白名单 DEL）。
      * accessToken 可选：前端若已过期可传 null，仅删 refresh 白名单。
      */
-    public void logout(long uid, String accessToken) {
+    public void logout(String uid, String accessToken) {
         if (accessToken != null) {
             tokens.revokeAccess(accessToken);
         }
         tokens.revokeRefresh(uid);
     }
 
-    private Map<String, Object> session(long uid) {
+    private Map<String, Object> session(String uid) {
         // issueRefresh 内部写 Redis 白名单，无需外部再写
         return Map.of(
                 "user_id", uid,

@@ -4,7 +4,7 @@ import java.util.Date;
 
 /** 用户套餐实体（user_vip，docs/10 §8；无记录时按 free 默认值）。 */
 public class UserVip {
-    private long userId;
+    private String userId;
     private String planType = "free";
     private Date expireTime;
     private int h5MaxSub = 5;
@@ -12,8 +12,8 @@ public class UserVip {
     private boolean allowSms;
     private String channelDefault = "email";
 
-    public long getUserId() { return userId; }
-    public void setUserId(long userId) { this.userId = userId; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
     public String getPlanType() { return planType; }
     public void setPlanType(String planType) { this.planType = planType; }
     public Date getExpireTime() { return expireTime; }

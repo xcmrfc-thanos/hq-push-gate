@@ -41,7 +41,7 @@ export interface RequestOptions {
 }
 
 export interface AuthSession {
-  user_id: number;
+  user_id: string;
   access_token: string;
   refresh_token: string;
 }
@@ -209,15 +209,15 @@ export class ApiClient {
     return this.call<AlertRule>("POST", "/api/v1/rules", { body: rule });
   }
 
-  updateRule(id: number, rule: AlertRule) {
+  updateRule(id: string, rule: AlertRule) {
     return this.call<AlertRule>("PUT", `/api/v1/rules/${id}`, { body: rule });
   }
 
-  updateRuleStatus(id: number, status: number) {
+  updateRuleStatus(id: string, status: number) {
     return this.call<AlertRule>("PATCH", `/api/v1/rules/${id}/status`, { body: { status } });
   }
 
-  deleteRule(id: number) {
+  deleteRule(id: string) {
     return this.call<void>("DELETE", `/api/v1/rules/${id}`);
   }
 
@@ -240,23 +240,23 @@ export class ApiClient {
     return this.call<StrategyRadar>("POST", "/api/v1/radars", { body: input });
   }
 
-  updateRadarStatus(id: number, status: number) {
+  updateRadarStatus(id: string, status: number) {
     return this.call<StrategyRadar>("PATCH", `/api/v1/radars/${id}/status`, { body: { status } });
   }
 
-  deleteRadar(id: number) {
+  deleteRadar(id: string) {
     return this.call<void>("DELETE", `/api/v1/radars/${id}`);
   }
 
-  runRadar(id: number) {
+  runRadar(id: string) {
     return this.call<RadarRunOutcome>("POST", `/api/v1/radars/${id}/run`, { timeoutMs: 25_000 });
   }
 
-  listRadarLogs(id: number, opts?: RequestOptions) {
+  listRadarLogs(id: string, opts?: RequestOptions) {
     return this.call<RadarTriggerLog[]>("GET", `/api/v1/radars/${id}/logs`, opts);
   }
 
-  replayRadarLog(radarId: number, logId: number) {
+  replayRadarLog(radarId: string, logId: string) {
     return this.call<{ delivered: boolean; statusCode?: number; latencyMs?: number; errorMsg?: string }>(
       "POST",
       `/api/v1/radars/${radarId}/logs/${logId}/replay`,
@@ -273,15 +273,15 @@ export class ApiClient {
     return this.call<WebhookEndpointView>("POST", "/api/v1/hooks/endpoints", { body: input });
   }
 
-  updateHookEndpoint(id: number, input: WebhookEndpointInput) {
+  updateHookEndpoint(id: string, input: WebhookEndpointInput) {
     return this.call<WebhookEndpointView>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
   }
 
-  deleteHookEndpoint(id: number) {
+  deleteHookEndpoint(id: string) {
     return this.call<void>("DELETE", `/api/v1/hooks/endpoints/${id}`);
   }
 
-  testHookEndpoint(id: number) {
+  testHookEndpoint(id: string) {
     return this.call<HookTestResp>("POST", `/api/v1/hooks/endpoints/${id}/test`, { timeoutMs: 15_000 });
   }
 

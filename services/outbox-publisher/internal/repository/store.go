@@ -11,8 +11,8 @@ import (
 
 // OutboxRow outbox_event 行。
 type OutboxRow struct {
-	ID          int64
-	AggregateID int64
+	ID          string
+	AggregateID string
 	EventType   string // RULE_UPSERT / RULE_DELETE
 	EventKey    string
 	Payload     string
@@ -41,10 +41,10 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 // Pending 读取待发布事件（按 id 升序，保证规则版本顺序）；带出 retry_count 供死信判定。
 func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, aggregate_id, event_type, event_key, payload::text, retry_count, last_error
+		`SELECT id::text, aggregate_id::text, event_type, event_key, payload::text, retry_count, last_error
 		 FROM outbox_event
 		 WHERE status = 'PENDING' AND next_retry_at <= NOW()
-		 ORDER BY id LIMIT $1`, limit)
+		 ORDER BY created_at, id LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -64,14 +64,14 @@ func (s *Store) Pending(ctx context.Context, limit int) ([]*OutboxRow, error) {
 }
 
 // MarkPublished 发布成功标记（幂等）。
-func (s *Store) MarkPublished(ctx context.Context, id int64) error {
+func (s *Store) MarkPublished(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE outbox_event SET status='PUBLISHED', published_at=NOW() WHERE id=$1`, id)
 	return err
 }
 
 // MarkFailed 发布失败退避重试；超过 MAX_RETRY 置 FAILED 由人工处理（可观测、可重放）。
-func (s *Store) MarkFailed(ctx context.Context, id int64, reason string, next time.Time) error {
+func (s *Store) MarkFailed(ctx context.Context, id string, reason string, next time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE outbox_event SET status='PENDING', retry_count=retry_count+1,
 		 next_retry_at=$1, last_error=$2 WHERE id=$3`, next, reason, id)
@@ -79,7 +79,7 @@ func (s *Store) MarkFailed(ctx context.Context, id int64, reason string, next ti
 }
 
 // MarkDead 超过重试上限。
-func (s *Store) MarkDead(ctx context.Context, id int64, reason string) error {
+func (s *Store) MarkDead(ctx context.Context, id string, reason string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE outbox_event SET status='FAILED', last_error=$1 WHERE id=$2`, reason, id)
 	return err

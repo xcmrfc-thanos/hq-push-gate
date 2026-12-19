@@ -2,10 +2,10 @@ import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { persist } from "zustand/middleware";
 
 export interface SessionState {
-  userId: number | null;
+  userId: string | null;
   accessToken: string | null;
   refreshToken: string | null;
-  setSession: (s: { userId: number; accessToken: string; refreshToken: string }) => void;
+  setSession: (s: { userId: string; accessToken: string; refreshToken: string }) => void;
   setTokens: (t: { accessToken: string; refreshToken?: string }) => void;
   clear: () => void;
 }

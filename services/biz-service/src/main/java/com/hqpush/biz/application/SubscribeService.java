@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -44,7 +45,7 @@ public class SubscribeService {
 
     /** 套餐读取：无 user_vip 记录按 free 默认（docs/10 §3.1）。B22：优先 Redis 缓存（VipCache），
      *  未命中回源 PostgreSQL 并回填。 */
-    public UserVip planOf(long userId) {
+    public UserVip planOf(String userId) {
         String pt = cache.planType(userId);
         if (pt != null) {
             return VipCache.materialize(userId, pt);
@@ -65,7 +66,7 @@ public class SubscribeService {
     }
 
     /** 配额：共享总量对齐本次入口的套餐上限（防 H5/API 叠加绕过）。 */
-    public void checkQuota(long userId, String entrySource) {
+    public void checkQuota(String userId, String entrySource) {
         UserVip p = planOf(userId);
         int cap = "api".equals(entrySource) ? p.getApiMaxSub() : p.getH5MaxSub();
         int total = vip.countActiveByUser(userId);
@@ -75,7 +76,7 @@ public class SubscribeService {
     }
 
     /** 渠道偏好校验：免费套餐（allow_sms=0）拒绝 sms。 */
-    public void checkChannelPrefer(long userId, String channelPrefer) {
+    public void checkChannelPrefer(String userId, String channelPrefer) {
         if (!"sms".equals(channelPrefer)) {
             return;
         }
@@ -87,7 +88,7 @@ public class SubscribeService {
 
     /** 创建订阅：rise/fall 阈值（小数比例，0.05=5%）→ PCT_CHANGE 规则（direction 推导）。 */
     @Transactional
-    public AlertRule subscribe(long userId, String stockCode, Double riseThreshold,
+    public AlertRule subscribe(String userId, String stockCode, Double riseThreshold,
                                Double fallThreshold, String channelPrefer) {
         if (stockCode == null || !stockCode.matches("\\d{6}")) {
             throw new BadRequestException("invalid stockCode");
@@ -114,7 +115,7 @@ public class SubscribeService {
         }
 
         AlertRule r = new AlertRule();
-        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
+        // id 由 PostgreSQL uuidv7() 默认值回填
         r.setUserId(userId);
         r.setMarket("A_SHARE");
         r.setSymbol(stockCode);
@@ -133,7 +134,7 @@ public class SubscribeService {
 
     /** 结构化条件订阅（docs/14 P1-4）：开放面与前端共用全量条件 + COMPOSITE 组合条件，经 RuleConditionValidator 规范化。 */
     @Transactional
-    public AlertRule subscribeCondition(long userId, String market, String stockCode, String ruleType,
+    public AlertRule subscribeCondition(String userId, String market, String stockCode, String ruleType,
                                         String conditionJson, Integer cooldownSec, String channelPrefer) {
         String mkt = (market == null || market.isBlank()) ? "A_SHARE" : market.trim().toUpperCase();
         if (stockCode == null || stockCode.isBlank()) {
@@ -183,9 +184,9 @@ public class SubscribeService {
     }
 
     /** 退订：按 subscribeKey 停用（规则保留审计，status=0 + bcast 撤销）。 */
-    public boolean unsubscribe(long userId, String subscribeKey) {
+    public boolean unsubscribe(String userId, String subscribeKey) {
         AlertRule cur = rules.findBySubscribeKey(subscribeKey);
-        if (cur == null || cur.getUserId() != userId) {
+        if (cur == null || !Objects.equals(cur.getUserId(), userId)) {
             throw new NotFoundException("subscription not found");
         }
         rules.updateStatus(cur.getId(), 0);
@@ -194,19 +195,19 @@ public class SubscribeService {
     }
 
     /** 订阅列表（source=api，投影订阅语义字段）。 */
-    public List<AlertRule> list(long userId) {
+    public List<AlertRule> list(String userId) {
         return rules.listActiveBySource(userId, "api");
     }
 
     /** 按 subscribeKey 查询本人订阅（含归属校验；不存在/非本人返回 null）。 */
-    public AlertRule findByKey(long userId, String subscribeKey) {
+    public AlertRule findByKey(String userId, String subscribeKey) {
         AlertRule cur = rules.findBySubscribeKey(subscribeKey);
-        return cur != null && cur.getUserId() == userId ? cur : null;
+        return cur != null && Objects.equals(cur.getUserId(), userId) ? cur : null;
     }
 
     /** 退订（按 subscribeKey）：归属校验后停用 + bcast 撤销。 */
     @Transactional
-    public void unsubscribeByKey(long userId, String subscribeKey) {
+    public void unsubscribeByKey(String userId, String subscribeKey) {
         AlertRule cur = findByKey(userId, subscribeKey);
         if (cur == null) {
             throw new NotFoundException("subscription not found");
@@ -216,9 +217,9 @@ public class SubscribeService {
 
     /** 退订（按规则 ID，限本人）：停用 + bcast 撤销（B17 补齐 Branch 11 缺失实现）。 */
     @Transactional
-    public void unsubscribeById(long userId, long ruleId) {
+    public void unsubscribeById(String userId, String ruleId) {
         AlertRule cur = rules.findById(ruleId);
-        if (cur == null || cur.getUserId() != userId) {
+        if (cur == null || !Objects.equals(cur.getUserId(), userId)) {
             throw new NotFoundException("subscription not found");
         }
         rules.updateStatus(cur.getId(), 0);
@@ -226,7 +227,7 @@ public class SubscribeService {
     }
 
     /** API 订阅列表（source=api）。 */
-    public List<AlertRule> listApi(long userId) {
+    public List<AlertRule> listApi(String userId) {
         return rules.listActiveBySource(userId, "api");
     }
 
@@ -246,14 +247,14 @@ public class SubscribeService {
         public NotFoundException(String msg) { super(msg); }
     }
 
-    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 AUTO_INCREMENT 回填，不传 outboxId。 */
-    private OutboxEvent outbox(long ruleId, String eventType, AlertRule rule) {
+    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 uuidv7() 回填，不传 outboxId。 */
+    private OutboxEvent outbox(String ruleId, String eventType, AlertRule rule) {
         OutboxEvent e = new OutboxEvent();
         // id 不设置，insertOutbox useGeneratedKeys=true 回填
         e.setAggregateId(ruleId);
         e.setEventType(eventType);
         e.setEventKey("rule:" + ruleId + ":v" + rule.getVersion());
-        e.setPayload("{\"ruleId\":" + ruleId
+        e.setPayload("{\"ruleId\":\"" + ruleId + "\""
                 + ",\"version\":" + rule.getVersion()
                 + ",\"op\":\"" + (eventType.equals("RULE_DELETE") ? "DELETE" : "UPSERT")
                 + "\",\"market\":\"" + rule.getMarket()
@@ -269,17 +270,17 @@ public class SubscribeService {
     }
 
     private void outboxUpsert(AlertRule r) {
-        // id 由 AUTO_INCREMENT 回填，不再传 maxOutboxId+1
+        // id 由 uuidv7() 回填，不再传 maxOutboxId+1
         rules.insertOutbox(outbox(r.getId(), "RULE_UPSERT", r));
     }
 
     private void outboxDelete(AlertRule r) {
         OutboxEvent e = new OutboxEvent();
-        // id 不设置，AUTO_INCREMENT 回填
+        // id 不设置，uuidv7() 回填
         e.setAggregateId(r.getId());
         e.setEventType("RULE_DELETE");
         e.setEventKey("rule:" + r.getId() + ":v" + (r.getVersion() + 1));
-        e.setPayload("{\"ruleId\":" + r.getId() + ",\"op\":\"DELETE\"}");
+        e.setPayload("{\"ruleId\":\"" + r.getId() + "\",\"op\":\"DELETE\"}");
         rules.insertOutbox(e);
     }
 }

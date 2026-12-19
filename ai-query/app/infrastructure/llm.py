@@ -53,7 +53,7 @@ class LLMError(RuntimeError):
 class Channel:
     """轮询渠道 = provider×model（llm_model 行 + 关联 llm_provider 解密凭据）。"""
 
-    model_db_id: int            # llm_model.id，熔断/配额键（env 回退渠道恒为 0）
+    model_db_id: str            # llm_model.id（UUIDv7 字符串），熔断/配额键（env 回退渠道恒为 "env"）
     name: str                   # 展示名 provider/model_id 或 env:provider
     base_url: str
     api_key: str
@@ -77,7 +77,7 @@ def channel_from_env(env: dict[str, str] | None = None) -> Channel | None:
     if provider == "ark":
         thinking = cfg.get("LLM_THINKING", "true").lower() != "false"
     return Channel(
-        model_db_id=0,
+        model_db_id="env",
         name=f"env:{provider or 'default'}",
         base_url=base_url,
         api_key=api_key,

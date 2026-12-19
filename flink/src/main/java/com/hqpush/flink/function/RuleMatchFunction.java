@@ -34,7 +34,7 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** 冷却状态：ruleId -> 上次触发时间（秒）。 */
-    private transient MapState<Long, Long> lastTrigger;
+    private transient MapState<String, Long> lastTrigger;
 
     /** 单次触发状态（once=true）：ruleId:version -> 是否已触发过（docs/14 P3-2）。 */
     private transient MapState<String, Boolean> onceFired;
@@ -46,7 +46,7 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
     @Override
     public void open(Configuration parameters) {
         lastTrigger = getRuntimeContext().getMapState(
-                new MapStateDescriptor<>("lastTrigger", Long.class, Long.class));
+                new MapStateDescriptor<>("lastTrigger", String.class, Long.class));
         onceFired = getRuntimeContext().getMapState(
                 new MapStateDescriptor<>("onceFired", String.class, Boolean.class));
         spikeRefPrice = getRuntimeContext().getMapState(
@@ -77,7 +77,7 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
             // 脉冲窗口规则（docs/10 §11.2 #7/#8）：窗口基准滚动，期满按方向比较
             if (rule.getType() == com.hqpush.contract.hqv1.RuleType.PCT_CHANGE
                     && c.path("window_sec").asInt(0) > 0) {
-                String sk = rule.getRuleId() + "";
+                String sk = rule.getRuleId();
                 Double refP = spikeRefPrice.get(sk);
                 Long refT = spikeRefTs.get(sk);
                 if (refP == null) {

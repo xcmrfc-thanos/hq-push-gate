@@ -25,7 +25,7 @@ const rfc3339Milli = "2006-01-02T15:04:05.000Z07:00"
 
 // Puller 补拉与 ACK 用例接口。
 type Puller interface {
-	Pull(ctx context.Context, userID, cursor int64, limit int) ([]*domain.AlertRecord, error)
+	Pull(ctx context.Context, userID string, cursor int64, limit int) ([]*domain.AlertRecord, error)
 	Ack(ctx context.Context, deliveryID string) (bool, error)
 }
 
@@ -36,14 +36,14 @@ type Stats interface {
 
 // DeveloperLookup 开发者 webhook 配置读取接口（docs/14 P1-4 Hook Test Ping）。
 type DeveloperLookup interface {
-	DeveloperByUser(ctx context.Context, userID int64) (*application.DeveloperRow, error)
+	DeveloperByUser(ctx context.Context, userID string) (*application.DeveloperRow, error)
 }
 
 // RadarStore 策略雷达 Hook 推送所需的用户信息读取接口（docs/14 P2-3）。
 type RadarStore interface {
 	DeveloperLookup
-	VipByID(ctx context.Context, userID int64) (*application.VipRow, error)
-	EmailOfUser(ctx context.Context, userID int64) (string, error)
+	VipByID(ctx context.Context, userID string) (*application.VipRow, error)
+	EmailOfUser(ctx context.Context, userID string) (string, error)
 }
 
 // RadarSymbolItem 策略雷达入池/离池标的快照。
@@ -64,7 +64,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 	fsSender := channel.NewIMSender("feishu")
 	wecomSender := channel.NewIMSender("wecom")
 
-	sendExplicit := func(ctx context.Context, userID, radarID int64, radarName, epType, targetURL, targetSecret,
+	sendExplicit := func(ctx context.Context, userID, radarID string, radarName, epType, targetURL, targetSecret,
 		templateBody, eventType, market string, items []RadarSymbolItem, triggerTs int64) (int, int64, error) {
 		safeURL, err := secretx.ValidateBaseURL(targetURL)
 		if err != nil {
@@ -111,7 +111,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			start := time.Now()
 			_, sendErr := sender.Send(ctx, channel.OutboundMessage{
 				UserID:    userID,
-				EventID:   fmt.Sprintf("radar:%d:%d", radarID, triggerTs),
+				EventID:   fmt.Sprintf("radar:%s:%d", radarID, triggerTs),
 				RuleID:    radarID,
 				Recipient: bind,
 				Body:      renderedText,
@@ -128,7 +128,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 
 	r.POST("/internal/v1/hooks/endpoint-test", ginAuth(token), func(c *gin.Context) {
 		var req struct {
-			UserID       int64  `json:"user_id"`
+			UserID       string `json:"user_id"`
 			Name         string `json:"name"`
 			EndpointType string `json:"endpoint_type"`
 			TargetURL    string `json:"target_url"`
@@ -151,7 +151,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			Symbol: "600519", Name: "贵州茅台", Last: 1500.0, Pct: 3.2, Amount: 1.8e9, HitReason: "连通性测试样本",
 		}}
 		status, latencyMs, err := sendExplicit(
-			c.Request.Context(), req.UserID, 0, req.Name, epType, req.TargetURL, req.TargetSecret,
+			c.Request.Context(), req.UserID, "", req.Name, epType, req.TargetURL, req.TargetSecret,
 			req.TemplateBody, "hook_ping", "A_SHARE", sample, time.Now().UnixMilli(),
 		)
 		if err != nil {
@@ -167,8 +167,8 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 
 	r.POST("/internal/v1/hooks/radar", ginAuth(token), func(c *gin.Context) {
 		var req struct {
-			UserID       int64             `json:"user_id"`
-			RadarID      int64             `json:"radar_id"`
+			UserID       string            `json:"user_id"`
+			RadarID      string            `json:"radar_id"`
 			RadarName    string            `json:"radar_name"`
 			Channel      string            `json:"channel"`
 			EventType    string            `json:"event_type"`
@@ -180,7 +180,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			TargetSecret string            `json:"target_secret"`
 			TemplateBody string            `json:"template_body"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.UserID <= 0 || req.RadarID <= 0 || len(req.Symbols) == 0 {
+		if err := c.ShouldBindJSON(&req); err != nil || req.UserID == "" || req.RadarID == "" || len(req.Symbols) == 0 {
 			httpx.GinErr(c, http.StatusBadRequest, 40010, "user_id, radar_id and symbols required")
 			return
 		}
@@ -290,7 +290,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			start := time.Now()
 			_, err = sender.Send(ctx, channel.OutboundMessage{
 				UserID:    req.UserID,
-				EventID:   fmt.Sprintf("radar:%d:%d", req.RadarID, req.TriggerTs),
+				EventID:   fmt.Sprintf("radar:%s:%d", req.RadarID, req.TriggerTs),
 				RuleID:    req.RadarID,
 				Recipient: bind,
 				Body:      formatRadarSummaryText(req.RadarName, req.EventType, req.Market, req.Symbols, req.TriggerTs),
@@ -319,7 +319,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			start := time.Now()
 			_, err = mailSender.Send(ctx, channel.OutboundMessage{
 				UserID:    req.UserID,
-				EventID:   fmt.Sprintf("radar:%d:%d", req.RadarID, req.TriggerTs),
+				EventID:   fmt.Sprintf("radar:%s:%d", req.RadarID, req.TriggerTs),
 				RuleID:    req.RadarID,
 				Recipient: to,
 				Subject:   fmt.Sprintf("【策略雷达】%s（%d 只标的）", req.RadarName, len(req.Symbols)),
@@ -412,9 +412,9 @@ func formatRadarSummaryText(name, eventType, market string, items []RadarSymbolI
 func RegisterHookTest(r *gin.Engine, devs DeveloperLookup, token string) {
 	r.POST("/internal/v1/hooks/test", ginAuth(token), func(c *gin.Context) {
 		var req struct {
-			UserID int64 `json:"user_id"`
+			UserID string `json:"user_id"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.UserID <= 0 {
+		if err := c.ShouldBindJSON(&req); err != nil || req.UserID == "" {
 			httpx.GinErr(c, http.StatusBadRequest, 40010, "user_id required")
 			return
 		}
@@ -507,8 +507,8 @@ func registerInternalAPI(r *gin.Engine, p Puller, stats Stats, token string) {
 	internal := r.Group("/internal", auth)
 
 	internal.GET("/alerts", func(c *gin.Context) {
-		userID, err := strconv.ParseInt(c.Query("user_id"), 10, 64)
-		if err != nil || userID <= 0 {
+		userID := c.Query("user_id")
+		if userID == "" {
 			httpx.GinErr(c, http.StatusBadRequest, 40004, "invalid user_id")
 			return
 		}

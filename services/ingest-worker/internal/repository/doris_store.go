@@ -52,7 +52,7 @@ func (s *DorisStore) InsertAlertEvents(ctx context.Context, rows []AlertEventRow
 // AlertEventRow 归档行。
 type AlertEventRow struct {
 	EventID    string
-	RuleID     int64
+	RuleID     string
 	Version    int64
 	Market     string
 	Symbol     string

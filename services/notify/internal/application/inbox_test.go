@@ -19,7 +19,7 @@ type fakeStore struct {
 	markedSent []string
 }
 
-func (f *fakeStore) RuleByID(context.Context, int64) (*RuleRow, error) { return f.rule, nil }
+func (f *fakeStore) RuleByID(context.Context, string) (*RuleRow, error) { return f.rule, nil }
 func (f *fakeStore) InsertAlertRecords(_ context.Context, rs []*domain.AlertRecord) (int64, error) {
 	f.inserted = append(f.inserted, rs...)
 	return int64(len(rs)), nil
@@ -34,7 +34,7 @@ type fakeRoute struct {
 	slots []uint32
 }
 
-func (f *fakeRoute) GatewayOfUser(context.Context, int64) (string, error) { return f.gw, nil }
+func (f *fakeRoute) GatewayOfUser(context.Context, string) (string, error) { return f.gw, nil }
 func (f *fakeRoute) SlotsOfGateway(context.Context, string) ([]uint32, error) {
 	return f.slots, nil
 }
@@ -50,23 +50,23 @@ func newTestInbox(store *fakeStore, route *fakeRoute, pub *fakePublisher) *Inbox
 	return NewInboxService(store, route, pub, slog.Default(), obs.NewMetrics(), 72*time.Hour)
 }
 
-func testEvent(id string, ruleID int64) *hqv1.AlertEvent {
+func testEvent(id, ruleID string) *hqv1.AlertEvent {
 	return &hqv1.AlertEvent{EventId: id, RuleId: ruleID, TriggerTs: time.Now().UnixMilli()}
 }
 
 func TestInboxOnlineUserDelivered(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: 5, UserID: 42}}
+	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
 	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
 	pub := &fakePublisher{}
 	svc := newTestInbox(store, route, pub)
 
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r5-v1-w100", 5)); err != nil {
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.inserted) != 1 {
 		t.Fatalf("want 1 record inserted, got %d", len(store.inserted))
 	}
-	if want := contract.DeliveryID("r5-v1-w100", 42); store.inserted[0].DeliveryID != want {
+	if want := contract.DeliveryID("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000042"); store.inserted[0].DeliveryID != want {
 		t.Fatalf("delivery_id mismatch: got %s want %s", store.inserted[0].DeliveryID, want)
 	}
 	if pub.published != 1 {
@@ -78,12 +78,12 @@ func TestInboxOnlineUserDelivered(t *testing.T) {
 }
 
 func TestInboxOfflineUserStaysPending(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: 5, UserID: 42}}
+	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
 	route := &fakeRoute{gw: "", slots: nil} // 不在线
 	pub := &fakePublisher{}
 	svc := newTestInbox(store, route, pub)
 
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r5-v1-w100", 5)); err != nil {
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.inserted) != 1 {
@@ -98,12 +98,12 @@ func TestInboxOfflineUserStaysPending(t *testing.T) {
 }
 
 func TestInboxGatewayWithoutSlotsStaysPending(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: 5, UserID: 42}}
+	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
 	route := &fakeRoute{gw: "ws-a", slots: nil} // 实例无租约槽位
 	pub := &fakePublisher{}
 	svc := newTestInbox(store, route, pub)
 
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r5-v1-w100", 5)); err != nil {
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
 		t.Fatal(err)
 	}
 	if pub.published != 0 || len(store.markedSent) != 0 {
@@ -115,7 +115,7 @@ func TestInboxMissingRuleSkips(t *testing.T) {
 	store := &fakeStore{rule: nil}
 	svc := newTestInbox(store, &fakeRoute{}, &fakePublisher{})
 
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r99-v1-w100", 99)); err != nil {
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000099-v1-w100", "01900000-0000-7000-8000-000000000099")); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.inserted) != 0 {

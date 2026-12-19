@@ -43,7 +43,7 @@ export interface KlineBar {
 export interface AlertPush {
   deliveryId: string;
   eventId: string;
-  ruleId: number;
+  ruleId: string;
   symbol: string;
   title: string;
   detail: string;
@@ -54,7 +54,7 @@ export interface AlertPush {
 export interface AlertRecord {
   delivery_id: string;
   event_id: string;
-  rule_id: number;
+  rule_id: string;
   market: string;
   symbol: string;
   title: string;
@@ -64,7 +64,7 @@ export interface AlertRecord {
 
 /** 预警规则（alert_rule） */
 export interface AlertRule {
-  id?: number;
+  id?: string;
   market: string;
   symbol: string;
   ruleType: string;
@@ -231,8 +231,8 @@ export interface AIQueryResp {
 // ---- 策略雷达（动态选股池 Hook，docs/14 P2-3）与开发者 Webhook 配置 ----
 
 export interface StrategyRadar {
-  id: number;
-  userId: number;
+  id: string;
+  userId: string;
   name: string;
   market: string;
   conditionJson: string;
@@ -258,20 +258,20 @@ export interface CreateRadarInput {
   sortBy?: string;
   intervalSec?: number;
   channelPrefer?: string;
-  endpointIds?: number[];
+  endpointIds?: string[];
   tradingHoursOnly?: boolean;
   cooldownSec?: number;
 }
 
 export interface RadarTriggerLog {
-  id: number;
-  radarId: number;
-  userId: number;
+  id: string;
+  radarId: string;
+  userId: string;
   eventType: string;
   symbolsJson: string;
   hitCount: number;
   channel: string;
-  endpointId?: number | null;
+  endpointId?: string | null;
   endpointName?: string | null;
   delivered: number;
   statusCode?: number | null;
@@ -281,7 +281,7 @@ export interface RadarTriggerLog {
 }
 
 export interface WebhookEndpointView {
-  id: number;
+  id: string;
   name: string;
   endpointType: "webhook" | "feishu" | "dd" | "wecom";
   url: string;

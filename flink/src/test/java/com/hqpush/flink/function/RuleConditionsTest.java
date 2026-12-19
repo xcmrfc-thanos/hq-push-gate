@@ -16,7 +16,7 @@ class RuleConditionsTest {
 
     private static RuleMsg rule(String type, String condition) throws Exception {
         return RuleMsg.newBuilder()
-                .setRuleId(1).setVersion(1).setOp("UPSERT")
+                .setRuleId("01900000-0000-7000-8000-000000000001").setVersion(1).setOp("UPSERT")
                 .setMarket(Market.A_SHARE).setSymbol("600000")
                 .setType(com.hqpush.contract.hqv1.RuleType.valueOf(type))
                 .setCondition(condition).setCooldownSec(60)

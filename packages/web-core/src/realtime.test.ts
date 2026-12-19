@@ -26,7 +26,7 @@ class FakeWS {
 const record = (id: string, ts: string): AlertRecord => ({
   delivery_id: id,
   event_id: "e",
-  rule_id: 1,
+  rule_id: "01900000-0000-7000-8000-000000000001",
   market: "A_SHARE",
   symbol: "600000",
   title: id,

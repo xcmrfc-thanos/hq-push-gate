@@ -18,15 +18,15 @@ import (
 
 // Store alert-inbox 持久化接口（PostgreSQL 适配实现）。
 type Store interface {
-	RuleByID(ctx context.Context, id int64) (*RuleRow, error)
+	RuleByID(ctx context.Context, id string) (*RuleRow, error)
 	InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error)
 	MarkSent(ctx context.Context, deliveryIDs []string) error
 }
 
 // RuleRow 规则查询结果（避免 repository 类型泄漏进 application 的循环依赖）。
 type RuleRow struct {
-	ID            int64
-	UserID        int64
+	ID            string
+	UserID        string
 	Market        string
 	Symbol        string
 	ChannelPrefer string // sms|email|""（""=继承 user_vip.channel_default，docs/10 §3.3）
@@ -34,7 +34,7 @@ type RuleRow struct {
 
 // RouteIndex 投递路由接口（Redis 适配实现）。
 type RouteIndex interface {
-	GatewayOfUser(ctx context.Context, userID int64) (string, error)
+	GatewayOfUser(ctx context.Context, userID string) (string, error)
 	SlotsOfGateway(ctx context.Context, gatewayID string) ([]uint32, error)
 }
 
@@ -52,7 +52,7 @@ type InboxService struct {
 	window    time.Duration
 	delivered *prometheus.CounterVec
 	offline   *prometheus.CounterVec
-	onDeliver func(ctx context.Context, d *hqv1.AlertDelivery, ruleID int64, prefer string) // 渠道通知钩子（Dispatcher，prefer=订阅级偏好）
+	onDeliver func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) // 渠道通知钩子（Dispatcher，prefer=订阅级偏好）
 }
 
 func NewInboxService(store Store, route RouteIndex, pub Publisher, log *slog.Logger, m *obs.Metrics, window time.Duration) *InboxService {
@@ -65,7 +65,7 @@ func NewInboxService(store Store, route RouteIndex, pub Publisher, log *slog.Log
 
 // SetDeliverHook 注册渠道通知钩子（main 装配 Dispatcher.Dispatch；落库后触发，
 // ruleID=关联规则，prefer=订阅级渠道偏好 alert_rule.channel_prefer）。
-func (s *InboxService) SetDeliverHook(fn func(ctx context.Context, d *hqv1.AlertDelivery, ruleID int64, prefer string)) {
+func (s *InboxService) SetDeliverHook(fn func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string)) {
 	s.onDeliver = fn
 }
 
@@ -77,7 +77,7 @@ func (s *InboxService) SetDeliverHook(fn func(ctx context.Context, d *hqv1.Alert
 func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEvent) error {
 	rule, err := s.store.RuleByID(ctx, evt.RuleId)
 	if err != nil {
-		return fmt.Errorf("query rule %d: %w", evt.RuleId, err)
+		return fmt.Errorf("query rule %s: %w", evt.RuleId, err)
 	}
 	if rule == nil {
 		// 规则已删除：事件无投递对象，记录后直接提交（不进死信）
@@ -129,7 +129,7 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 func (s *InboxService) deliverOne(ctx context.Context, d *hqv1.AlertDelivery) (bool, error) {
 	gw, err := s.route.GatewayOfUser(ctx, d.UserId)
 	if err != nil {
-		return false, fmt.Errorf("route lookup user %d: %w", d.UserId, err)
+		return false, fmt.Errorf("route lookup user %s: %w", d.UserId, err)
 	}
 	if gw == "" {
 		s.offline.WithLabelValues().Inc()

@@ -103,7 +103,7 @@ def seed_env_file(cur, path: Path) -> None:
         "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
         "RETURNING id",
         (name, base_url, enc, extra_json, 1))
-    pid = int(cur.fetchone()[0])
+    pid = cur.fetchone()[0]
 
     cur.execute(
         "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, weight, max_tokens, enabled) "
@@ -112,8 +112,8 @@ def seed_env_file(cur, path: Path) -> None:
         "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
         "enabled = EXCLUDED.enabled RETURNING id",
         (pid, model_id, model_id, "chat", 1, 2048, 1))
-    mid = int(cur.fetchone()[0])
-    print("seeded provider id=%d name=%s; model id=%d model_id=%s" % (pid, name, mid, model_id))
+    mid = cur.fetchone()[0]
+    print("seeded provider id=%s name=%s; model id=%s model_id=%s" % (pid, name, mid, model_id))
 
 
 def seed_providers_file(cur, path: Path) -> None:
@@ -135,7 +135,7 @@ def seed_providers_file(cur, path: Path) -> None:
             "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
             "RETURNING id",
             (name, base_url, enc, extra_json, enabled))
-        pid = int(cur.fetchone()[0])
+        pid = cur.fetchone()[0]
 
         for m in item.get("models", []):
             model_id = str(m["model_id"])
@@ -153,8 +153,8 @@ def seed_providers_file(cur, path: Path) -> None:
                 "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
                 "enabled = EXCLUDED.enabled RETURNING id",
                 (pid, model_id, model_name, model_type, weight, max_tokens, menabled))
-            mid = int(cur.fetchone()[0])
-            print("seeded provider id=%d name=%s; model id=%d model_id=%s"
+            mid = cur.fetchone()[0]
+            print("seeded provider id=%s name=%s; model id=%s model_id=%s"
                   % (pid, name, mid, model_id))
 
 
@@ -166,12 +166,12 @@ def verify(cur) -> None:
             masked = mask_secret(decrypt(enc))
         except SecretError as exc:
             masked = "<undecryptable: %s>" % exc
-        print("  [%d] %s enabled=%d base=%s key=%s" % (pid, name, enabled, base_url, masked))
+        print("  [%s] %s enabled=%d base=%s key=%s" % (pid, name, enabled, base_url, masked))
     cur.execute("SELECT id, provider_id, model_id, model_name, model_type, weight, enabled "
                 "FROM llm_model ORDER BY id")
     print("== models ==")
     for row in cur.fetchall():
-        print("  [%d] provider=%d %s (%s, w=%d) enabled=%d  %s"
+        print("  [%s] provider=%s %s (%s, w=%d) enabled=%d  %s"
               % (row[0], row[1], row[2], row[4], row[5], row[6], row[3]))
 
 

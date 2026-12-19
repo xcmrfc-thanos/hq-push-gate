@@ -6,7 +6,7 @@ spring:
     name: biz-service
   datasource:
     # 127.0.0.1 明确 IPv4：本机 ::1 可能被代理进程占用，localhost 双栈解析不稳定
-    url: jdbc:postgresql://${HQ_PG_HOST:127.0.0.1}:${HQ_PG_PORT:23001}/${HQ_PG_DB:hqpush}
+    url: jdbc:postgresql://${HQ_PG_HOST:127.0.0.1}:${HQ_PG_PORT:23001}/${HQ_PG_DB:hqpush}?stringtype=unspecified # uuid 列以字符串参数绑定（MyBatis StringTypeHandler）
     username: ${HQ_PG_USER:hqpush}
     password: ${HQ_PG_PASSWORD:hqpush}
   data:

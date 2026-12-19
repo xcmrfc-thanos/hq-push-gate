@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"log/slog"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 // SlotSink 槽位消息出口：由 Hub 处理（行情分发、告警投递）。
 type SlotSink interface {
 	DispatchQuote(symKey string, q wsproto.QuotePush) int
-	DeliverAlert(userID int64, a wsproto.AlertPush) bool
+	DeliverAlert(userID string, a wsproto.AlertPush) bool
 	DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush) int
 }
 
@@ -194,17 +193,15 @@ func pct(last, preClose float64) float64 {
 
 // ruleFromEventID 从 event_id（r{rule}-v{ver}-w{win}）解析规则 ID；
 // AlertDelivery 契约不携带 rule_id（docs/04 §1），WS 协议的 ruleId 由 event_id 还原。
-func ruleFromEventID(eventID string) int64 {
-	if len(eventID) < 2 || eventID[0] != 'r' {
-		return 0
+func ruleFromEventID(eventID string) string {
+	// 格式：r{uuid-v7}-v{version}-w{window}；UUID 自身含 "-"，用 "-v" 定位分隔。
+	if !strings.HasPrefix(eventID, "r") {
+		return ""
 	}
-	end := strings.IndexByte(eventID[1:], '-')
-	if end < 0 {
-		return 0
+	rest := eventID[1:]
+	end := strings.Index(rest, "-v")
+	if end <= 0 {
+		return ""
 	}
-	n, err := strconv.ParseInt(eventID[1:1+end], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return n
+	return rest[:end]
 }

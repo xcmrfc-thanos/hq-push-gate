@@ -44,7 +44,7 @@ public class AuthController {
     @PostMapping("/logout")
     public Map<String, Object> logout(@RequestHeader("Authorization") String authorization,
                                       @RequestBody(required = false) Map<String, String> body) {
-        long uid = currentUid(authorization);
+        String uid = currentUid(authorization);
         // 前端传入当前 access token，以便写 jti 黑名单（已过期可不传）
         String accessToken = authorization != null && authorization.startsWith("Bearer ")
                 ? authorization.substring(7) : null;
@@ -55,11 +55,11 @@ public class AuthController {
     /** 演示辅助：仅用于联调生成 WS token；生产环境不允许。 */
     @GetMapping("/ws-token")
     public Map<String, Object> wsToken(@RequestHeader("Authorization") String authorization) {
-        long uid = currentUid(authorization);
+        String uid = currentUid(authorization);
         return ok(Map.of("ws_token", tokens.issueAccess(uid)));
     }
 
-    long currentUid(String authorization) {
+    String currentUid(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) {
             throw new AuthService.UnauthorizedException("missing bearer token");
         }

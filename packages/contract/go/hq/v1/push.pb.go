@@ -78,9 +78,10 @@ func (RuleType) EnumDescriptor() ([]byte, []int) {
 
 // 规则广播（Flink broadcast stream 消费）。
 // 冻结约束：不得携带 user_ids，用户订阅由业务库和 Redis 索引维护。
+// rule_id 为 UUIDv7 标准带横线字符串（ADR-044）。
 type RuleMsg struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	RuleId        int64                  `protobuf:"varint,1,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	RuleId        string                 `protobuf:"bytes,1,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
 	Version       int64                  `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"` // 单调递增，幂等去重
 	Op            string                 `protobuf:"bytes,3,opt,name=op,proto3" json:"op,omitempty"`            // UPSERT / DELETE
 	Market        Market                 `protobuf:"varint,4,opt,name=market,proto3,enum=hq.v1.Market" json:"market,omitempty"`
@@ -122,11 +123,11 @@ func (*RuleMsg) Descriptor() ([]byte, []int) {
 	return file_hq_v1_push_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *RuleMsg) GetRuleId() int64 {
+func (x *RuleMsg) GetRuleId() string {
 	if x != nil {
 		return x.RuleId
 	}
-	return 0
+	return ""
 }
 
 func (x *RuleMsg) GetVersion() int64 {
@@ -178,11 +179,11 @@ func (x *RuleMsg) GetCooldownSec() int32 {
 	return 0
 }
 
-// 告警事件（notify 消费）。event_id = rule_id + rule_version + trigger_window
+// 告警事件（notify 消费）。event_id = "r" + rule_id + "-v" + rule_version + "-w" + trigger_window
 type AlertEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	EventId       string                 `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
-	RuleId        int64                  `protobuf:"varint,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
+	RuleId        string                 `protobuf:"bytes,2,opt,name=rule_id,json=ruleId,proto3" json:"rule_id,omitempty"`
 	Version       int64                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
 	Market        Market                 `protobuf:"varint,4,opt,name=market,proto3,enum=hq.v1.Market" json:"market,omitempty"`
 	Symbol        string                 `protobuf:"bytes,5,opt,name=symbol,proto3" json:"symbol,omitempty"`
@@ -230,11 +231,11 @@ func (x *AlertEvent) GetEventId() string {
 	return ""
 }
 
-func (x *AlertEvent) GetRuleId() int64 {
+func (x *AlertEvent) GetRuleId() string {
 	if x != nil {
 		return x.RuleId
 	}
-	return 0
+	return ""
 }
 
 func (x *AlertEvent) GetVersion() int64 {
@@ -279,12 +280,12 @@ func (x *AlertEvent) GetTriggerTs() int64 {
 	return 0
 }
 
-// 一次事件面向一个用户的投递。delivery_id = event_id + user_id
+// 一次事件面向一个用户的投递。delivery_id = event_id + ":u" + user_id
 type AlertDelivery struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DeliveryId    string                 `protobuf:"bytes,1,opt,name=delivery_id,json=deliveryId,proto3" json:"delivery_id,omitempty"`
 	EventId       string                 `protobuf:"bytes,2,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
-	UserId        int64                  `protobuf:"varint,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	UserId        string                 `protobuf:"bytes,3,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
 	Market        Market                 `protobuf:"varint,4,opt,name=market,proto3,enum=hq.v1.Market" json:"market,omitempty"`
 	Symbol        string                 `protobuf:"bytes,5,opt,name=symbol,proto3" json:"symbol,omitempty"`
 	Title         string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"`
@@ -338,11 +339,11 @@ func (x *AlertDelivery) GetEventId() string {
 	return ""
 }
 
-func (x *AlertDelivery) GetUserId() int64 {
+func (x *AlertDelivery) GetUserId() string {
 	if x != nil {
 		return x.UserId
 	}
-	return 0
+	return ""
 }
 
 func (x *AlertDelivery) GetMarket() Market {
@@ -546,7 +547,7 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\n" +
 	"\x10hq/v1/push.proto\x12\x05hq.v1\x1a\x12hq/v1/common.proto\x1a\x12hq/v1/market.proto\"\xf1\x01\n" +
 	"\aRuleMsg\x12\x17\n" +
-	"\arule_id\x18\x01 \x01(\x03R\x06ruleId\x12\x18\n" +
+	"\arule_id\x18\x01 \x01(\tR\x06ruleId\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12\x0e\n" +
 	"\x02op\x18\x03 \x01(\tR\x02op\x12%\n" +
 	"\x06market\x18\x04 \x01(\x0e2\r.hq.v1.MarketR\x06market\x12\x16\n" +
@@ -557,7 +558,7 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\n" +
 	"AlertEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x17\n" +
-	"\arule_id\x18\x02 \x01(\x03R\x06ruleId\x12\x18\n" +
+	"\arule_id\x18\x02 \x01(\tR\x06ruleId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\x03R\aversion\x12%\n" +
 	"\x06market\x18\x04 \x01(\x0e2\r.hq.v1.MarketR\x06market\x12\x16\n" +
 	"\x06symbol\x18\x05 \x01(\tR\x06symbol\x12\x14\n" +
@@ -570,7 +571,7 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\vdelivery_id\x18\x01 \x01(\tR\n" +
 	"deliveryId\x12\x19\n" +
 	"\bevent_id\x18\x02 \x01(\tR\aeventId\x12\x17\n" +
-	"\auser_id\x18\x03 \x01(\x03R\x06userId\x12%\n" +
+	"\auser_id\x18\x03 \x01(\tR\x06userId\x12%\n" +
 	"\x06market\x18\x04 \x01(\x0e2\r.hq.v1.MarketR\x06market\x12\x16\n" +
 	"\x06symbol\x18\x05 \x01(\tR\x06symbol\x12\x14\n" +
 	"\x05title\x18\x06 \x01(\tR\x05title\x12\x1f\n" +

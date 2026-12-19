@@ -50,7 +50,7 @@ public class AdminController {
             return ApiResult.err(40301, "bench disabled");
         }
         int count = Math.min(Math.max(body.getOrDefault("count", 100), 1), 10000);
-        List<Long> ids = admin.createUsers(count);
+        List<String> ids = admin.createUsers(count);
         return ApiResult.ok(Map.of("created", ids.size(), "ids", ids));
     }
 
@@ -62,7 +62,7 @@ public class AdminController {
         if (!benchEnabled) {
             return ApiResult.err(40301, "bench disabled");
         }
-        long userId = ((Number) body.get("userId")).longValue();
+        String userId = String.valueOf(body.get("userId"));
         int count = Math.min(Math.max((int) (Number) body.getOrDefault("count", 100), 1), 100000);
         return ApiResult.ok(
                 Map.of("created", admin.createRules(userId, count)));

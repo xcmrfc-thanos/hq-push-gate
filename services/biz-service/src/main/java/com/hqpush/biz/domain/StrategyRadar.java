@@ -5,8 +5,8 @@ import java.util.Date;
 /** 策略雷达实体（strategy_radar，V12；docs/14 P2-3 动态选股池 Hook）。 */
 public class StrategyRadar {
 
-    private long id;
-    private long userId;
+    private String id;
+    private String userId;
     private String name;
     private String market;
     private String conditionJson;
@@ -24,10 +24,10 @@ public class StrategyRadar {
     private Date createdAt;
     private Date updatedAt;
 
-    public long getId() { return id; }
-    public void setId(long id) { this.id = id; }
-    public long getUserId() { return userId; }
-    public void setUserId(long userId) { this.userId = userId; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getMarket() { return market; }

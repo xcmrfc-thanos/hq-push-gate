@@ -43,7 +43,7 @@ class OpenApiVerifierTest {
 
         verifier = new OpenApiVerifier(devs, redis, usage);
         DeveloperConfig dev = new DeveloperConfig();
-        dev.setUserId(7);
+        dev.setUserId("01900000-0000-7000-8000-000000000007");
         dev.setAccessKey(AK);
         dev.setAppSecret(SECRET); // legacy 明文形态
         when(devs.findByAccessKey(AK)).thenReturn(dev);

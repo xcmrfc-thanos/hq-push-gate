@@ -87,7 +87,7 @@ function renderFilterTags(filtersJson?: string | null) {
 function RadarLogsDrawer({ radar, onClose }: { radar: StrategyRadar | null; onClose: () => void }) {
   const notify = useNotify();
   const logs = useRadarLogs(radar?.id ?? null);
-  const replay = useReplayRadarLog(radar?.id ?? 0);
+  const replay = useReplayRadarLog(radar?.id ?? "");
 
   return (
     <Drawer

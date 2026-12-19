@@ -30,7 +30,7 @@ public class CommerceService {
 
     /** 套餐读取（无记录按 free 默认值，docs/10 §3.1）。B22：优先 Redis 缓存（VipCache），
      *  未命中回源 PostgreSQL 并回填（配额按 tier() 推导，与落库值一致——档位硬编码于业务层）。 */
-    public UserVip planOf(long userId) {
+    public UserVip planOf(String userId) {
         String pt = cache.planType(userId);
         if (pt != null) {
             return VipCache.materialize(userId, pt);
@@ -44,7 +44,7 @@ public class CommerceService {
         return v;
     }
 
-    private static UserVip freeUserVip(long userId) {
+    private static UserVip freeUserVip(String userId) {
         UserVip v = new UserVip();
         v.setUserId(userId);
         v.setPlanType("free");
@@ -69,7 +69,7 @@ public class CommerceService {
 
     /** 管理端发放/变更套餐（操作审计留痕，operator=管理端标识）。 */
     @Transactional
-    public UserVip grant(long userId, String planType, Date expire, String operator) {
+    public UserVip grant(String userId, String planType, Date expire, String operator) {
         if (!tierSupported(planType)) {
             throw new RuleService.BadRequestException("plan_type must be free|vip1|vip2|vip3");
         }
@@ -85,19 +85,19 @@ public class CommerceService {
         vip.upsert(v);
         cache.set(userId, planType, expire); // B22：套餐变更即时写入缓存（复核器 5min 内生效）
         audit.insert(operator == null || operator.isBlank() ? "admin" : operator, "grant_plan", "user",
-                String.valueOf(userId), "plan=" + planType + " expire=" + (expire == null ? "-" : expire));
+                userId, "plan=" + planType + " expire=" + (expire == null ? "-" : expire));
         return v;
     }
 
     /** 自助绑定（用户面，JWT）：email/phone 严格格式校验（违规即 400）。 */
-    public void bindEmail(long userId, String email) {
+    public void bindEmail(String userId, String email) {
         if (email == null || !EMAIL.matcher(email).matches()) {
             throw new RuleService.BadRequestException("invalid email");
         }
         users.updateEmail(userId, email);
     }
 
-    public void bindPhone(long userId, String phone) {
+    public void bindPhone(String userId, String phone) {
         if (phone == null || !PHONE.matcher(phone).matches()) {
             throw new RuleService.BadRequestException("invalid phone (1[3-9]xxxxxxxxx)");
         }
@@ -107,7 +107,7 @@ public class CommerceService {
     /** 自助绑定钉钉/飞书群机器人（格式 URL|secret|keyword；空字符串解绑）。
      *  channelDefault 可选（sms|email|dd|feishu，docs/10 §3.1）——绑定 IM 后即可切默认通道，
      *  打通 dispatcher 的 dd/feishu 路径（Step1 D10-3 死路径修复）。 */
-    public void bindWebhooks(long userId, String dingtalk, String feishu, String channelDefault) {
+    public void bindWebhooks(String userId, String dingtalk, String feishu, String channelDefault) {
         dingtalk = safeWebhook(dingtalk);
         feishu = safeWebhook(feishu);
         String cd = channelDefault == null || channelDefault.isBlank() ? null : channelDefault.trim();
@@ -135,9 +135,9 @@ public class CommerceService {
      *  由 CommerceScheduler 定时触发；每用户一条审计记录。 */
     public int expireOverdue() {
         java.util.Date now = new java.util.Date();
-        java.util.List<Long> expired = vip.findExpired(now);
+        java.util.List<String> expired = vip.findExpired(now);
         int n = 0;
-        for (long uid : expired) {
+        for (String uid : expired) {
             Tier t = tier("free");
             UserVip v = new UserVip();
             v.setUserId(uid);
@@ -148,7 +148,7 @@ public class CommerceService {
             v.setChannelDefault("email");
             vip.upsert(v);
             cache.set(uid, "free", null); // B22：降级即时写缓存，ws-gateway 复核器下周期摘权
-            audit.insert("scheduler", "expire_downgrade", "user", String.valueOf(uid), "expire_time passed -> free");
+            audit.insert("scheduler", "expire_downgrade", "user", uid, "expire_time passed -> free");
             n++;
         }
         return n;

@@ -25,14 +25,14 @@ public class AlertsController {
     public Map<String, Object> pull(@RequestHeader("Authorization") String authorization,
                                     @RequestParam(defaultValue = "0") long cursor,
                                     @RequestParam(defaultValue = "50") int limit) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return alerts.pull(uid, cursor, limit);
     }
 
     @PostMapping("/ack")
     public Map<String, Object> ack(@RequestHeader("Authorization") String authorization,
                                    @RequestBody Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         boolean updated = alerts.ack(uid, body.get("delivery_id"));
         return ApiResult.ok(Map.of("updated", updated));
     }

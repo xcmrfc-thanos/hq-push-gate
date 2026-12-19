@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { call } from "@/shared/api/client";
 
 export interface ChannelRow {
-  id: number;
+  id: string;
   channel: "mail" | "sms";
   name: string;
   enabled: boolean;
@@ -43,13 +43,13 @@ export const useChannels = () =>
 
 export const usePutMail = () =>
   useInvalidatingMutation(
-    (cfg: MailConfigReq) => call<{ id: number }>("/notify", "/internal/v1/channels/mail", { method: "PUT", json: cfg }),
+    (cfg: MailConfigReq) => call<{ id: string }>("/notify", "/internal/v1/channels/mail", { method: "PUT", json: cfg }),
     [KEY],
   );
 
 export const usePutSms = () =>
   useInvalidatingMutation(
-    (cfg: SmsConfigReq) => call<{ id: number }>("/notify", "/internal/v1/channels/sms", { method: "PUT", json: cfg }),
+    (cfg: SmsConfigReq) => call<{ id: string }>("/notify", "/internal/v1/channels/sms", { method: "PUT", json: cfg }),
     [KEY],
   );
 

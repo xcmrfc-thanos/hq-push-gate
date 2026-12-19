@@ -17,7 +17,7 @@ import java.util.UUID;
 
 /**
  * JWT 签发、校验与吊销（HS256）。
- * claim 契约（docs/11 §7.1）：sub=uid、uid=数值、typ=access|refresh、key=consumer-key、jti=UUID。
+ * claim 契约（docs/11 §7.1）：sub=uid（UUIDv7 字符串）、uid=UUIDv7 字符串、typ=access|refresh、key=consumer-key、jti=UUID。
  *
  * 吊销策略（修复：原无吊销机制）：
  * - access token：jti 黑名单（Redis key: revoke:access:{jti}，TTL = 剩余有效期）；
@@ -51,7 +51,7 @@ public class TokenService {
         this.redis = redis;
     }
 
-    public String issueAccess(long uid) {
+    public String issueAccess(String uid) {
         return build(uid, accessTtl, "access");
     }
 
@@ -59,14 +59,14 @@ public class TokenService {
      * 签发 refresh token 并写 Redis 白名单（覆盖写，旧 refresh token 立即失效）。
      * 调用方无需再写 Redis，统一在此完成，防止遗漏。
      */
-    public String issueRefresh(long uid) {
+    public String issueRefresh(String uid) {
         String token = build(uid, refreshTtl, "refresh");
         redis.opsForValue().set(PREFIX_REFRESH + uid, sha256(token), refreshTtl);
         return token;
     }
 
     /** 校验并返回 uid；type 为期望类型（access/refresh）；access 额外检查 jti 黑名单。 */
-    public long verify(String token, String type) {
+    public String verify(String token, String type) {
         Claims claims = Jwts.parser().verifyWith(key).build()
                 .parseSignedClaims(token).getPayload();
         if (!type.equals(claims.get("typ", String.class))) {
@@ -78,20 +78,27 @@ public class TokenService {
                 throw new IllegalArgumentException("token revoked");
             }
         }
-        return Long.parseLong(claims.getSubject());
+        String uid = claims.getSubject();
+        if (uid == null || uid.isBlank()) {
+            throw new IllegalArgumentException("missing uid");
+        }
+        return uid;
     }
 
     /**
      * 校验 refresh token 并做白名单比对（返回 uid）；比对失败抛异常（token 已吊销或已轮换）。
      * 不在此处删除白名单，由 AuthService.refresh() 在签发新 token 时覆盖写入（issueRefresh 内完成）。
      */
-    public long verifyRefresh(String token) {
+    public String verifyRefresh(String token) {
         Claims claims = Jwts.parser().verifyWith(key).build()
                 .parseSignedClaims(token).getPayload();
         if (!"refresh".equals(claims.get("typ", String.class))) {
             throw new IllegalArgumentException("token type mismatch");
         }
-        long uid = Long.parseLong(claims.getSubject());
+        String uid = claims.getSubject();
+        if (uid == null || uid.isBlank()) {
+            throw new IllegalArgumentException("missing uid");
+        }
         String stored = redis.opsForValue().get(PREFIX_REFRESH + uid);
         if (stored == null || !stored.equals(sha256(token))) {
             throw new IllegalArgumentException("refresh token revoked or rotated");
@@ -114,13 +121,13 @@ public class TokenService {
     }
 
     /** 吊销 refresh token（logout / 改密 / 被踢出时调用）。 */
-    public void revokeRefresh(long uid) {
+    public void revokeRefresh(String uid) {
         redis.delete(PREFIX_REFRESH + uid);
     }
 
-    private String build(long uid, Duration ttl, String type) {
+    private String build(String uid, Duration ttl, String type) {
         return Jwts.builder()
-                .subject(String.valueOf(uid))
+                .subject(uid)
                 .claims(Map.of("typ", type, "uid", uid, "key", consumerKey,
                         "jti", UUID.randomUUID().toString()))
                 .issuedAt(new Date())

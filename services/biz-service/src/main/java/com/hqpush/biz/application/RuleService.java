@@ -11,6 +11,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 预警规则用例：CRUD 与 outbox 写入同事务（docs/08 §7.2：规则广播过大 -> RuleMsg 不带 user_ids）。
@@ -29,7 +30,7 @@ public class RuleService {
     }
 
     /** H5 入口配额（docs/10 §3.2）：共享总量+1 ≤ h5_max_sub（防 H5/API 叠加绕过）。 */
-    private void checkH5Quota(long userId) {
+    private void checkH5Quota(String userId) {
         UserVip p = vip.findByUserId(userId);
         int h5Max = p == null ? 5 : p.getH5MaxSub();
         int total = mapper.countActiveByUser(userId);
@@ -38,24 +39,24 @@ public class RuleService {
         }
     }
 
-    public List<AlertRule> list(long userId) {
+    public List<AlertRule> list(String userId) {
         return mapper.listByUser(userId);
     }
 
-    public AlertRule get(long userId, long id) {
+    public AlertRule get(String userId, String id) {
         AlertRule rule = mapper.findById(id);
-        if (rule == null || rule.getUserId() != userId) {
+        if (rule == null || !Objects.equals(rule.getUserId(), userId)) {
             throw new NotFoundException("rule not found");
         }
         return rule;
     }
 
     @Transactional
-    public AlertRule create(long userId, AlertRule in) {
+    public AlertRule create(String userId, AlertRule in) {
         validate(in);
         mapper.lockUser(userId); // 对 user 行加 FOR UPDATE，同用户并发建规则串行化（修复配额竞争）
         checkH5Quota(userId);
-        // id 由 AUTO_INCREMENT 回填（修复 MAX+1 并发撞键）
+        // id 由 PostgreSQL uuidv7() 默认值回填
         in.setUserId(userId);
         if (in.getCooldownSec() <= 0) {
             in.setCooldownSec(60);
@@ -67,7 +68,7 @@ public class RuleService {
     }
 
     @Transactional
-    public AlertRule update(long userId, long id, AlertRule in) {
+    public AlertRule update(String userId, String id, AlertRule in) {
         AlertRule cur = get(userId, id);
         if (in.getRuleType() == null || in.getRuleType().isBlank()) {
             in.setRuleType(cur.getRuleType());
@@ -81,7 +82,7 @@ public class RuleService {
     }
 
     @Transactional
-    public AlertRule updateStatus(long userId, long id, int status) {
+    public AlertRule updateStatus(String userId, String id, int status) {
         AlertRule cur = get(userId, id);
         mapper.updateStatus(id, status == 1 ? 1 : 0);
         cur.setStatus(status == 1 ? 1 : 0);
@@ -90,14 +91,14 @@ public class RuleService {
     }
 
     @Transactional
-    public void delete(long userId, long id) {
+    public void delete(String userId, String id) {
         get(userId, id);
         mapper.delete(id);
         OutboxEvent e = new OutboxEvent();
         e.setAggregateId(id);
         e.setEventType("RULE_DELETE");
         e.setEventKey("rule:" + id + ":v" + System.currentTimeMillis());
-        e.setPayload("{\"ruleId\":" + id + ",\"op\":\"DELETE\"}");
+        e.setPayload("{\"ruleId\":\"" + id + "\",\"op\":\"DELETE\"}");
         mapper.insertOutbox(e);
     }
 
@@ -116,8 +117,8 @@ public class RuleService {
         }
     }
 
-    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 AUTO_INCREMENT 回填，不再手传。 */
-    private void outbox(long ruleId, String eventType, AlertRule rule) {
+    /** outbox payload 与 RuleMsg 公共契约对齐；id 由 uuidv7() 回填，不再手传。 */
+    private void outbox(String ruleId, String eventType, AlertRule rule) {
         ObjectNode payload = om.createObjectNode()
                 .put("ruleId", ruleId)
                 .put("version", rule.getVersion())
@@ -128,7 +129,7 @@ public class RuleService {
                 .put("condition", rule.getCondition())
                 .put("cooldownSec", rule.getCooldownSec());
         OutboxEvent e = new OutboxEvent();
-        // id 不设置，由 AUTO_INCREMENT 回填
+        // id 不设置，由 uuidv7() 回填
         e.setAggregateId(ruleId);
         e.setEventType(eventType);
         e.setEventKey("rule:" + ruleId + ":v" + rule.getVersion());

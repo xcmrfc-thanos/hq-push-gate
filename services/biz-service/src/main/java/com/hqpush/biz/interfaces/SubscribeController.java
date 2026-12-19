@@ -29,7 +29,7 @@ public class SubscribeController {
     @PostMapping
     public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
                                       @RequestBody Map<String, Object> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         String stockCode = (String) body.get("stockCode");
         Double rise = body.get("riseThreshold") == null ? null
                 : ((Number) body.get("riseThreshold")).doubleValue();
@@ -51,7 +51,7 @@ public class SubscribeController {
     @DeleteMapping
     public Map<String, Object> delete(@RequestHeader("Authorization") String authorization,
                                       @RequestParam String subscribeKey) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         subscribe.unsubscribeByKey(uid, subscribeKey);
         return ApiResult.ok();
     }
@@ -59,7 +59,7 @@ public class SubscribeController {
     /** 订阅列表（source=api）。 */
     @GetMapping
     public Map<String, Object> list(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(subscribe.listApi(uid));
     }
 }

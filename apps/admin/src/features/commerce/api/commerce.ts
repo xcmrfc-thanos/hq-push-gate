@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { call } from "@/shared/api/client";
 
 export interface GrantPlanReq {
-  userId: number;
+  userId: string;
   planType: string;
   expireTime?: number;
   operator: string;

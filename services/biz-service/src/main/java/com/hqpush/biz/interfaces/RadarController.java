@@ -25,14 +25,14 @@ public class RadarController {
 
     @GetMapping
     public Map<String, Object> list(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(radars.list(uid));
     }
 
     @PostMapping
     public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
                                       @RequestBody Map<String, Object> body) throws Exception {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         String name = asStr(body.get("name"));
         String market = asStr(body.get("market"));
         String condJson = toJsonStr(body.get("condition"));
@@ -42,7 +42,7 @@ public class RadarController {
         String channelPrefer = asStr(body.get("channelPrefer"));
         Integer cooldownSec = asInt(body.get("cooldownSec"));
         boolean tradingHoursOnly = Boolean.TRUE.equals(body.get("tradingHoursOnly"));
-        java.util.List<Long> endpointIds = asLongList(body.get("endpointIds"));
+        java.util.List<String> endpointIds = asStringList(body.get("endpointIds"));
         StrategyRadar created = radars.create(
                 uid, name, market, condJson, filtersJson, sortBy, intervalSec,
                 channelPrefer, endpointIds, tradingHoursOnly, cooldownSec);
@@ -51,51 +51,51 @@ public class RadarController {
 
     @PatchMapping("/{id}/status")
     public Map<String, Object> updateStatus(@RequestHeader("Authorization") String authorization,
-                                            @PathVariable("id") long id,
+                                            @PathVariable("id") String id,
                                             @RequestBody Map<String, Integer> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         int status = body.getOrDefault("status", 0);
         return ApiResult.ok(radars.updateStatus(uid, id, status));
     }
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable("id") long id) {
-        long uid = authHelper.currentUid(authorization);
+                                      @PathVariable("id") String id) {
+        String uid = authHelper.currentUid(authorization);
         radars.delete(uid, id);
         return ApiResult.ok();
     }
 
     @PostMapping("/{id}/run")
     public Map<String, Object> runNow(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable("id") long id) {
-        long uid = authHelper.currentUid(authorization);
+                                      @PathVariable("id") String id) {
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(radars.runNow(uid, id));
     }
 
     @GetMapping("/{id}/logs")
     public Map<String, Object> logs(@RequestHeader("Authorization") String authorization,
-                                    @PathVariable("id") long id) {
-        long uid = authHelper.currentUid(authorization);
+                                    @PathVariable("id") String id) {
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(radars.listLogs(uid, id));
     }
 
     @PostMapping("/{id}/logs/{logId}/replay")
     public Map<String, Object> replayLog(@RequestHeader("Authorization") String authorization,
-                                         @PathVariable("id") long id,
-                                         @PathVariable("logId") long logId) {
-        long uid = authHelper.currentUid(authorization);
+                                         @PathVariable("id") String id,
+                                         @PathVariable("logId") String logId) {
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(radars.replayLog(uid, id, logId));
     }
 
-    private static java.util.List<Long> asLongList(Object o) {
+    private static java.util.List<String> asStringList(Object o) {
         if (!(o instanceof java.util.List<?> list)) {
             return java.util.List.of();
         }
-        java.util.List<Long> out = new java.util.ArrayList<>();
+        java.util.List<String> out = new java.util.ArrayList<>();
         for (Object item : list) {
-            if (item instanceof Number n) {
-                out.add(n.longValue());
+            if (item != null) {
+                out.add(String.valueOf(item));
             }
         }
         return out;

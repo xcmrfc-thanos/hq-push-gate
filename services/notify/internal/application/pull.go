@@ -15,7 +15,7 @@ type PullService struct {
 
 // PullStore application 侧需要的持久化接口。
 type PullStore interface {
-	PullPending(ctx context.Context, userID, cursor int64, limit int, now time.Time, window time.Duration) ([]*domain.AlertRecord, error)
+	PullPending(ctx context.Context, userID string, cursor int64, limit int, now time.Time, window time.Duration) ([]*domain.AlertRecord, error)
 	Ack(ctx context.Context, deliveryID string) (bool, error)
 }
 
@@ -24,7 +24,7 @@ func NewPullService(store PullStore, window time.Duration) *PullService {
 }
 
 // Pull 返回补拉窗口内未 ACK 未过期的投递（按 delivery_id 幂等，客户端去重）。
-func (s *PullService) Pull(ctx context.Context, userID, cursor int64, limit int) ([]*domain.AlertRecord, error) {
+func (s *PullService) Pull(ctx context.Context, userID string, cursor int64, limit int) ([]*domain.AlertRecord, error) {
 	return s.store.PullPending(ctx, userID, cursor, limit, time.Now(), s.window)
 }
 

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { call } from "@/shared/api/client";
 
 export interface FewshotSample {
-  id: number;
+  id: string;
   question: string;
   condition_json: string | null;
   source: string;
@@ -35,7 +35,7 @@ export const useFewshotStats = () =>
 
 export const usePatchFewshot = () =>
   useInvalidatingMutation(
-    ({ id, ...patch }: { id: number; status?: FewshotStatus; condition_json?: string }) =>
+    ({ id, ...patch }: { id: string; status?: FewshotStatus; condition_json?: string }) =>
       call<null>("/ai", `/internal/v1/fewshot/${id}`, { method: "PATCH", json: patch }),
     [KEY],
   );

@@ -29,7 +29,7 @@ public class DeveloperService {
     public record Issued(DeveloperConfig cfg, String plainSecret) {
     }
 
-    public DeveloperConfig getByUser(long userId) {
+    public DeveloperConfig getByUser(String userId) {
         return devs.findByUser(userId);
     }
 
@@ -38,7 +38,7 @@ public class DeveloperService {
     }
 
     @Transactional
-    public Issued create(long userId, String pushMode, String hookUrl) {
+    public Issued create(String userId, String pushMode, String hookUrl) {
         if (devs.findByUser(userId) != null) {
             throw new RuleService.BadRequestException("developer config exists (use rotate)");
         }
@@ -46,7 +46,7 @@ public class DeveloperService {
     }
 
     @Transactional
-    public Issued rotate(long userId) {
+    public Issued rotate(String userId) {
         DeveloperConfig cur = devs.findByUser(userId);
         if (cur == null) {
             throw new RuleService.NotFoundException("developer config not found");
@@ -58,7 +58,7 @@ public class DeveloperService {
     }
 
     @Transactional
-    public void updatePush(long userId, String pushMode, String hookUrl) {
+    public void updatePush(String userId, String pushMode, String hookUrl) {
         DeveloperConfig cur = devs.findByUser(userId);
         if (cur == null) {
             throw new RuleService.NotFoundException("developer config not found");
@@ -72,7 +72,7 @@ public class DeveloperService {
         devs.updatePush(userId, pushMode, hookUrl == null ? "" : hookUrl);
     }
 
-    private Issued doIssue(long userId, String pushMode, String hookUrl, boolean rotate) {
+    private Issued doIssue(String userId, String pushMode, String hookUrl, boolean rotate) {
         String plain = newAppSecret();
         DeveloperConfig c = new DeveloperConfig();
         c.setUserId(userId);

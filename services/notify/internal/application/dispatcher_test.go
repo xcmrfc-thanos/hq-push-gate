@@ -19,18 +19,18 @@ type fakeDispatchStore struct {
 	developer *DeveloperRow
 }
 
-func (f *fakeDispatchStore) VipByID(context.Context, int64) (*VipRow, error) {
+func (f *fakeDispatchStore) VipByID(context.Context, string) (*VipRow, error) {
 	if f.vip == nil {
 		return nil, nil
 	}
 	return f.vip, nil
 }
-func (f *fakeDispatchStore) EmailOfUser(context.Context, int64) (string, error) { return f.email, nil }
+func (f *fakeDispatchStore) EmailOfUser(context.Context, string) (string, error) { return f.email, nil }
 func (f *fakeDispatchStore) InsertSendLogs(_ context.Context, logs []*SendLogRow) error {
 	f.logs = append(f.logs, logs...)
 	return f.logErr
 }
-func (f *fakeDispatchStore) DeveloperByUser(context.Context, int64) (*DeveloperRow, error) {
+func (f *fakeDispatchStore) DeveloperByUser(context.Context, string) (*DeveloperRow, error) {
 	return f.developer, nil
 }
 
@@ -48,7 +48,7 @@ func (f *fakeChSender) Send(context.Context, channel.OutboundMessage) (string, e
 
 func delivery() *hqv1.AlertDelivery {
 	return &hqv1.AlertDelivery{
-		EventId: "evt-1", UserId: 7, Market: hqv1.Market_A_SHARE,
+		EventId: "evt-1", UserId: "01900000-0000-7000-8000-000000000007", Market: hqv1.Market_A_SHARE,
 		Symbol: "600000", Title: "测试告警", DetailJson: `{"changeRate":2.0}`, TriggerTs: 1788600000000,
 	}
 }
@@ -64,7 +64,7 @@ func newTestDispatcher(vip *VipRow, mail, sms, dd, feishu channel.Sender) (*Disp
 func TestEmailDefaultOnlyMail(t *testing.T) {
 	mail, sms := &fakeChSender{name: "mail"}, &fakeChSender{name: "sms"}
 	d, store := newTestDispatcher(&VipRow{PlanType: "free", ChannelDefault: "email"}, mail, sms, nil, nil)
-	d.Dispatch(context.Background(), delivery(), 0, "")
+	d.Dispatch(context.Background(), delivery(), "", "")
 	if mail.n != 1 || sms.n != 0 {
 		t.Fatalf("邮件默认：mail=%d sms=%d，期望 1/0", mail.n, sms.n)
 	}
@@ -78,7 +78,7 @@ func TestDingtalkBoundSendsIMPlusMail(t *testing.T) {
 	d, store := newTestDispatcher(&VipRow{
 		PlanType: "vip1", ChannelDefault: "dd", DingtalkWebhook: "https://oapi.dingtalk.com/robot/send?access_token=x",
 	}, mail, nil, dd, nil)
-	d.Dispatch(context.Background(), delivery(), 0, "")
+	d.Dispatch(context.Background(), delivery(), "", "")
 	if dd.n != 1 || mail.n != 1 {
 		t.Fatalf("钉钉绑定：dd=%d mail=%d，期望 1/1（IM+邮件备份）", dd.n, mail.n)
 	}
@@ -90,7 +90,7 @@ func TestDingtalkBoundSendsIMPlusMail(t *testing.T) {
 func TestDingtalkUnboundDegradesToMail(t *testing.T) {
 	mail := &fakeChSender{name: "mail"}
 	d, store := newTestDispatcher(&VipRow{PlanType: "vip1", ChannelDefault: "dd"}, mail, nil, nil, nil)
-	d.Dispatch(context.Background(), delivery(), 0, "")
+	d.Dispatch(context.Background(), delivery(), "", "")
 	if mail.n != 1 {
 		t.Fatalf("未绑定降级：mail=%d 期望 1", mail.n)
 	}
@@ -105,7 +105,7 @@ func TestFreeUserSMSDenied(t *testing.T) {
 	mail, sms := &fakeChSender{name: "mail"}, &fakeChSender{name: "sms"}
 	// 免费用户 allow_sms=false，即使误配 channel_default=sms 也降级
 	d, _ := newTestDispatcher(&VipRow{PlanType: "free", ChannelDefault: "sms"}, mail, sms, nil, nil)
-	d.Dispatch(context.Background(), delivery(), 0, "")
+	d.Dispatch(context.Background(), delivery(), "", "")
 	if sms.n != 0 {
 		t.Fatalf("免费用户短信应被拒绝，实际发送 %d 条", sms.n)
 	}
@@ -117,7 +117,7 @@ func TestFreeUserSMSDenied(t *testing.T) {
 func TestNoVipRowDefaultsToEmail(t *testing.T) {
 	mail := &fakeChSender{name: "mail"}
 	d, _ := newTestDispatcher(nil, mail, nil, nil, nil) // vip==nil → 免费口径
-	d.Dispatch(context.Background(), delivery(), 0, "")
+	d.Dispatch(context.Background(), delivery(), "", "")
 	if mail.n != 1 {
 		t.Fatalf("无套餐默认邮件，mail=%d", mail.n)
 	}
@@ -129,7 +129,7 @@ func TestSubscribePreferOverridesUserDefault(t *testing.T) {
 	d, _ := newTestDispatcher(&VipRow{
 		PlanType: "vip1", ChannelDefault: "email", DingtalkWebhook: "https://oapi.dingtalk.com/robot?access_token=x",
 	}, mail, nil, dd, nil)
-	d.Dispatch(context.Background(), delivery(), 901, "dd")
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "dd")
 	if dd.n != 1 || mail.n != 1 {
 		t.Fatalf("订阅级覆盖：dd=%d mail=%d，期望 1/1", dd.n, mail.n)
 	}
@@ -139,7 +139,7 @@ func TestSubscribePreferUnboundDegradesToMail(t *testing.T) {
 	// 订阅级偏好 feishu 但未绑定飞书 → 降级邮件
 	mail := &fakeChSender{name: "mail"}
 	d, _ := newTestDispatcher(&VipRow{PlanType: "vip1", ChannelDefault: "email"}, mail, nil, nil, nil)
-	d.Dispatch(context.Background(), delivery(), 901, "feishu")
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "feishu")
 	if mail.n != 1 {
 		t.Fatalf("未绑定飞书应降级邮件，mail=%d", mail.n)
 	}
@@ -154,7 +154,7 @@ func TestDeveloperWebhookSendLog(t *testing.T) {
 	d := NewDispatcher(store, &fakeChSender{name: "mail"}, nil, nil, nil,
 		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
 	d.send(context.Background(), "webhook", hook, channel.OutboundMessage{
-		UserID: 7, EventID: "evt-1", RuleID: 42, Recipient: "https://dev.example.com/hook", Body: "{}"}, false)
+		UserID: "01900000-0000-7000-8000-000000000007", EventID: "evt-1", RuleID: "01900000-0000-7000-8000-000000000005", Recipient: "https://dev.example.com/hook", Body: "{}"}, false)
 	if hook.n != 1 {
 		t.Fatalf("webhook send 应记录 1 次，got %d", hook.n)
 	}
@@ -170,7 +170,7 @@ func TestDeveloperWebhookInvalidURLSkipped(t *testing.T) {
 	mail := &fakeChSender{name: "mail"}
 	d := NewDispatcher(store, mail, nil, nil, nil,
 		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
-	d.Dispatch(context.Background(), delivery(), 42, "")
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "")
 	for _, l := range store.logs {
 		if l.Channel == "webhook" {
 			t.Fatal("私网 hook_url 不应触发 webhook 投递")

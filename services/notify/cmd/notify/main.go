@@ -87,7 +87,7 @@ func main() {
 	dispatcher := application.NewDispatcher(pgStore, mailSender, smsSender,
 		channel.NewIMSender("dd"), channel.NewIMSender("feishu"), breaker,
 		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics)
-	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID int64, prefer string) {
+	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) {
 		dispatcher.Dispatch(ctx, d, ruleID, prefer)
 	})
 

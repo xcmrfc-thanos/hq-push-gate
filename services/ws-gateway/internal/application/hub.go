@@ -12,7 +12,7 @@ import (
 
 // Conn 一条客户端连接的服务端状态。
 type Conn struct {
-	UserID    int64
+	UserID    string
 	Subs      *domain.Subs
 	Quotes    *domain.QuoteBuffer
 	AlertCh   chan wsproto.AlertPush
@@ -33,14 +33,14 @@ func (c *Conn) CloseOnceClose() { c.CloseOnce.Do(func() { close(c.Done) }) }
 // "仅命中连接"——20 万连接目标下逐 tick 扫描全部连接是不可接受的 CPU 开销。
 type Hub struct {
 	mu       sync.RWMutex
-	conns    map[int64]map[*Conn]struct{}
+	conns    map[string]map[*Conn]struct{}
 	symIndex map[string]map[*Conn]struct{}
 	total    *TotalGauge
 }
 
 func NewHub(total *TotalGauge) *Hub {
 	return &Hub{
-		conns:    make(map[int64]map[*Conn]struct{}),
+		conns:    make(map[string]map[*Conn]struct{}),
 		symIndex: make(map[string]map[*Conn]struct{}),
 		total:    total,
 	}
@@ -119,7 +119,7 @@ func (h *Hub) Count() int {
 }
 
 // UserConns 返回某用户的全部连接（快照）。
-func (h *Hub) UserConns(userID int64) []*Conn {
+func (h *Hub) UserConns(userID string) []*Conn {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	set := h.conns[userID]
@@ -165,7 +165,7 @@ func (h *Hub) DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush)
 
 // DeliverAlert 告警分发：高优先级通道（独立于行情缓冲，docs/07 §5.1）。
 // 用户不在线/不在本实例返回 false（记录保持 PENDING，等待补拉）。
-func (h *Hub) DeliverAlert(userID int64, a wsproto.AlertPush) bool {
+func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
 	for _, c := range h.UserConns(userID) {
 		select {
 		case c.AlertCh <- a:
@@ -179,10 +179,10 @@ func (h *Hub) DeliverAlert(userID int64, a wsproto.AlertPush) bool {
 }
 
 // UserIDs 当前在线用户列表（快照）。
-func (h *Hub) UserIDs() []int64 {
+func (h *Hub) UserIDs() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]int64, 0, len(h.conns))
+	out := make([]string, 0, len(h.conns))
 	for uid := range h.conns {
 		out = append(out, uid)
 	}

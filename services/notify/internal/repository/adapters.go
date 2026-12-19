@@ -19,7 +19,7 @@ type alertStore struct{ m *PGStore }
 
 func NewAlertStore(m *PGStore) application.Store { return &alertStore{m: m} }
 
-func (a *alertStore) RuleByID(ctx context.Context, id int64) (*application.RuleRow, error) {
+func (a *alertStore) RuleByID(ctx context.Context, id string) (*application.RuleRow, error) {
 	r, err := a.m.RuleByID(ctx, id)
 	if err != nil || r == nil {
 		return nil, err
@@ -49,7 +49,7 @@ type ruleBcastPublisher struct{ w *kafkax.Writer }
 func NewRuleBcastPublisher(w *kafkax.Writer) *ruleBcastPublisher { return &ruleBcastPublisher{w: w} }
 
 func (p *ruleBcastPublisher) PublishRuleDelete(ctx context.Context, msg *hqv1.RuleMsg) error {
-	return p.w.PublishProto(ctx, contract.TopicRuleBcast, strconv.FormatInt(msg.RuleId, 10), msg)
+	return p.w.PublishProto(ctx, contract.TopicRuleBcast, msg.RuleId, msg)
 }
 
 func (p *kafkaPublisher) PublishAlert(ctx context.Context, gatewayID string, slot uint32, d *hqv1.AlertDelivery) error {

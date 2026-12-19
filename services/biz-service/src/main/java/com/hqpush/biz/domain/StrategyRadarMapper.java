@@ -16,16 +16,16 @@ public interface StrategyRadarMapper {
             + "created_at AS createdAt, updated_at AS updatedAt";
 
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE user_id = #{userId} ORDER BY id DESC LIMIT 100")
-    List<StrategyRadar> listByUser(@Param("userId") long userId);
+    List<StrategyRadar> listByUser(@Param("userId") String userId);
 
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE id = #{id}")
-    StrategyRadar findById(@Param("id") long id);
+    StrategyRadar findById(@Param("id") String id);
 
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE status = 1 ORDER BY id ASC LIMIT 500")
     List<StrategyRadar> listActive();
 
     @Select("SELECT COUNT(*) FROM strategy_radar WHERE user_id = #{userId}")
-    int countByUser(@Param("userId") long userId);
+    int countByUser(@Param("userId") String userId);
 
     @Insert("INSERT INTO strategy_radar (user_id, name, market, condition_json, filters_json, sort_by, "
             + "interval_sec, channel_prefer, endpoint_ids_json, trading_hours_only, cooldown_sec, status) "
@@ -35,14 +35,14 @@ public interface StrategyRadarMapper {
     int insert(StrategyRadar radar);
 
     @Update("UPDATE strategy_radar SET status = #{status} WHERE id = #{id}")
-    int updateStatus(@Param("id") long id, @Param("status") int status);
+    int updateStatus(@Param("id") String id, @Param("status") int status);
 
     @Update("UPDATE strategy_radar SET last_run_at = NOW(), last_hit_count = #{hitCount}, "
             + "last_hits_json = CAST(#{hitsJson} AS jsonb) WHERE id = #{id}")
-    int updateRunState(@Param("id") long id, @Param("hitCount") int hitCount, @Param("hitsJson") String hitsJson);
+    int updateRunState(@Param("id") String id, @Param("hitCount") int hitCount, @Param("hitsJson") String hitsJson);
 
     @Delete("DELETE FROM strategy_radar WHERE id = #{id}")
-    int delete(@Param("id") long id);
+    int delete(@Param("id") String id);
 
     @Insert("INSERT INTO radar_trigger_log (radar_id, user_id, event_type, symbols_json, hit_count, "
             + "channel, endpoint_id, endpoint_name, delivered, status_code, latency_ms, error_msg) "
@@ -57,7 +57,7 @@ public interface StrategyRadarMapper {
             + "status_code AS statusCode, latency_ms AS latencyMs, error_msg AS errorMsg, "
             + "triggered_at AS triggeredAt "
             + "FROM radar_trigger_log WHERE radar_id = #{radarId} ORDER BY id DESC LIMIT 50")
-    List<RadarTriggerLog> listLogs(@Param("radarId") long radarId);
+    List<RadarTriggerLog> listLogs(@Param("radarId") String radarId);
 
     @Select("SELECT id, radar_id AS radarId, user_id AS userId, event_type AS eventType, "
             + "symbols_json AS symbolsJson, hit_count AS hitCount, channel, "
@@ -65,5 +65,5 @@ public interface StrategyRadarMapper {
             + "status_code AS statusCode, latency_ms AS latencyMs, error_msg AS errorMsg, "
             + "triggered_at AS triggeredAt "
             + "FROM radar_trigger_log WHERE id = #{id}")
-    RadarTriggerLog findLogById(@Param("id") long id);
+    RadarTriggerLog findLogById(@Param("id") String id);
 }

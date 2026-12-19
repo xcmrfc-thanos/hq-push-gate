@@ -23,10 +23,10 @@ import (
 
 // DispatchStore 决策器持久化接口（PostgreSQL 适配实现）。
 type DispatchStore interface {
-	VipByID(ctx context.Context, userID int64) (*VipRow, error)
-	EmailOfUser(ctx context.Context, userID int64) (string, error)
+	VipByID(ctx context.Context, userID string) (*VipRow, error)
+	EmailOfUser(ctx context.Context, userID string) (string, error)
 	InsertSendLogs(ctx context.Context, logs []*SendLogRow) error
-	DeveloperByUser(ctx context.Context, userID int64) (*DeveloperRow, error)
+	DeveloperByUser(ctx context.Context, userID string) (*DeveloperRow, error)
 }
 
 // DeveloperRow 开发者推送配置（api_developer_config，docs/10 §6 L3 开放层）。
@@ -47,8 +47,8 @@ type VipRow struct {
 
 // SendLogRow 发送记录（notify_send_log）。
 type SendLogRow struct {
-	UserID        int64
-	RuleID        int64
+	UserID        string
+	RuleID        string
 	EventID       string
 	Channel       string // mail|sms
 	Provider      string
@@ -100,7 +100,7 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 // 不向上返回错误（告警 WS 主链路不因渠道失败回滚，WS 投递由 InboxService 负责）。
 // preferOverride：订阅级渠道偏好（alert_rule.channel_prefer，docs/10 §3.3），
 // 空 = 继承 user_vip.channel_default。
-func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID int64, preferOverride string) {
+func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string, preferOverride string) {
 	vip, err := d.store.VipByID(ctx, delivery.UserId)
 	if err != nil {
 		d.log.Error("dispatch query vip failed", "user_id", delivery.UserId, "err", err)
@@ -176,7 +176,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 
 // maybeWebhook 开发者 webhook 投递：签名 POST 事件 JSON 到 hook_url（2xx 成功，失败仅落库）。
 // 事件契约（docs/10 §6.2/§6.3）：eventType=alarm_event + eventId/ruleId/userId/market/symbol/title/detail/triggerTs。
-func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID int64) {
+func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string) {
 	dev, err := d.store.DeveloperByUser(ctx, delivery.UserId)
 	if err != nil || dev == nil || dev.PushMode != "webhook" || dev.HookURL == "" {
 		return
@@ -242,7 +242,7 @@ func (d *Dispatcher) send(ctx context.Context, name string, s channel.Sender,
 		d.breaker.Confirm(ctx, name, msg.UserID)
 	}
 	row := &SendLogRow{
-		UserID: msg.UserID, EventID: msg.EventID,
+		UserID: msg.UserID, RuleID: msg.RuleID, EventID: msg.EventID,
 		Channel: name, Provider: s.Name(), Recipient: msg.Recipient,
 		ProviderMsgID: id, Status: "SENT",
 	}

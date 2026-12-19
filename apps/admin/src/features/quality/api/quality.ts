@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { call } from "@/shared/api/client";
 
 export interface DeliveryRuleStat {
-  rule_id: number;
+  rule_id: string;
   market: string;
   symbol: string;
   pending: number;

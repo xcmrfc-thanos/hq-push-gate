@@ -15,7 +15,7 @@ import (
 // UserVipReader 权益读取（repository.RedisUserVipStore 实现；接口定在消费方避免包环）。
 type UserVipReader interface {
 	// PlanType 返回用户套餐（free|vip1|vip2|vip3）；无缓存/格式非法返回 ("", false)。
-	PlanType(ctx context.Context, uid int64) (string, bool)
+	PlanType(ctx context.Context, uid string) (string, bool)
 }
 
 // EntitlementReconciler 在线连接权益复核器。

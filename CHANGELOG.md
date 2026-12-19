@@ -3,6 +3,14 @@
 本项目遵循 [Semantic Versioning](https://semver.org/) 与 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 版本号单一事实源为仓库根目录 [VERSION](VERSION)，发布镜像使用不可变 tag `v<semver>-<short-sha>`（禁止覆盖式 `latest`）。
 
+## [Unreleased]
+
+### Changed
+- **全栈主键统一 UUIDv7（ADR-044）**：PostgreSQL 业务主键与引用列（`migrations/postgres/V1__init.sql` 基线）统一为 `UUID DEFAULT uuidv7()`，标准带横线小写字符串；Proto `RuleMsg.rule_id` / `AlertEvent.rule_id` / `AlertDelivery.user_id`、JWT `uid` claim、WS `ruleId`、Go/Java/Python 服务与 PC/H5/Admin 前端类型同步改为字符串；`alert_cursor_seq` 补拉游标保持 BIGINT。
+- **文档同步**：`docs/03` 新增 ADR-044，`docs/04` / `docs/10` / `docs/11` / `docs/12` / `docs/13` 与 `README.md` 更新主键与 JWT claim 口径。
+
+---
+
 ## [v0.2.0] - 2026-12-15
 
 ### 核心定位演进（docs/14 & ADR-043）

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
+from uuid import UUID
 
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -65,7 +66,7 @@ class FewshotRepo:
                     async with self._pool.connection() as conn:
                         async with conn.cursor(row_factory=dict_row) as cur:
                             await cur.execute(
-                                "SELECT id, question, condition_json::text AS condition_json, hit_count "
+                                "SELECT id::text, question, condition_json::text AS condition_json, hit_count "
                                 "FROM fewshot_sample "
                                 "WHERE status = 'ACTIVE' AND condition_json IS NOT NULL "
                                 "ORDER BY hit_count DESC, id LIMIT 500")
@@ -94,12 +95,12 @@ class FewshotRepo:
             async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT id FROM fewshot_sample WHERE question = %s ORDER BY id LIMIT 1",
+                        "SELECT id::text FROM fewshot_sample WHERE question = %s ORDER BY id LIMIT 1",
                         (question,))
                     row = await cur.fetchone()
                     if row:
                         await cur.execute(
-                            "UPDATE fewshot_sample SET hit_count = hit_count + 1 WHERE id = %s",
+                            "UPDATE fewshot_sample SET hit_count = hit_count + 1 WHERE id = %s::uuid",
                             (row[0],))
                     else:
                         await cur.execute(
@@ -109,27 +110,27 @@ class FewshotRepo:
         except Exception:  # noqa: BLE001 best-effort，飞轮写入失败不影响主流程
             return
 
-    async def set_status(self, sample_id: int, status: str) -> bool:
+    async def set_status(self, sample_id: UUID, status: str) -> bool:
         if self._pool is None or status not in _VALID_STATUS:
             return False
         try:
             async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
-                    await cur.execute("UPDATE fewshot_sample SET status = %s WHERE id = %s",
+                    await cur.execute("UPDATE fewshot_sample SET status = %s WHERE id = %s::uuid",
                                       (status, sample_id))
                     self.invalidate()
                     return True
         except Exception:  # noqa: BLE001
             return False
 
-    async def set_condition(self, sample_id: int, condition_json: str) -> bool:
+    async def set_condition(self, sample_id: UUID, condition_json: str) -> bool:
         if self._pool is None:
             return False
         try:
             async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "UPDATE fewshot_sample SET condition_json = %s::jsonb, status = 'PENDING' WHERE id = %s",
+                        "UPDATE fewshot_sample SET condition_json = %s::jsonb, status = 'PENDING' WHERE id = %s::uuid",
                         (condition_json, sample_id))
                     self.invalidate()
                     return True
@@ -144,13 +145,13 @@ class FewshotRepo:
                 async with conn.cursor(row_factory=dict_row) as cur:
                     if status:
                         await cur.execute(
-                            "SELECT id, question, condition_json::text AS condition_json, source, status, "
+                            "SELECT id::text, question, condition_json::text AS condition_json, source, status, "
                             "hit_count, created_at "
                             "FROM fewshot_sample WHERE status = %s ORDER BY id DESC LIMIT %s",
                             (status, int(limit)))
                     else:
                         await cur.execute(
-                            "SELECT id, question, condition_json::text AS condition_json, source, status, "
+                            "SELECT id::text, question, condition_json::text AS condition_json, source, status, "
                             "hit_count, created_at "
                             "FROM fewshot_sample ORDER BY id DESC LIMIT %s", (int(limit),))
                     return [dict(r) for r in await cur.fetchall()]

@@ -16,7 +16,7 @@ type fakeDevLookup struct {
 	row *application.DeveloperRow
 }
 
-func (f fakeDevLookup) DeveloperByUser(_ context.Context, _ int64) (*application.DeveloperRow, error) {
+func (f fakeDevLookup) DeveloperByUser(_ context.Context, _ string) (*application.DeveloperRow, error) {
 	return f.row, nil
 }
 
@@ -30,7 +30,7 @@ func TestHookTestEndpoint_AuthAndValidation(t *testing.T) {
 	}}, "tok-123")
 
 	// 无 token -> 401
-	req := httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":1}`))
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":"01900000-0000-7000-8000-000000000001"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
@@ -38,7 +38,7 @@ func TestHookTestEndpoint_AuthAndValidation(t *testing.T) {
 	}
 
 	// 内网地址被 SSRF 校验拒绝 -> 400 / code=40010
-	req = httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":1}`))
+	req = httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":"01900000-0000-7000-8000-000000000001"}`))
 	req.Header.Set("X-Internal-Token", "tok-123")
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
@@ -56,7 +56,7 @@ func TestHookTestEndpoint_AuthAndValidation(t *testing.T) {
 	// 未配置 hook_url -> 400
 	r2 := gin.New()
 	RegisterHookTest(r2, fakeDevLookup{row: nil}, "tok-123")
-	req = httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":9}`))
+	req = httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/test", bytes.NewBufferString(`{"user_id":"01900000-0000-7000-8000-000000000009"}`))
 	req.Header.Set("X-Internal-Token", "tok-123")
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
@@ -72,13 +72,13 @@ type fakeRadarStore struct {
 	email string
 }
 
-func (f fakeRadarStore) DeveloperByUser(_ context.Context, _ int64) (*application.DeveloperRow, error) {
+func (f fakeRadarStore) DeveloperByUser(_ context.Context, _ string) (*application.DeveloperRow, error) {
 	return f.dev, nil
 }
-func (f fakeRadarStore) VipByID(_ context.Context, _ int64) (*application.VipRow, error) {
+func (f fakeRadarStore) VipByID(_ context.Context, _ string) (*application.VipRow, error) {
 	return f.vip, nil
 }
-func (f fakeRadarStore) EmailOfUser(_ context.Context, _ int64) (string, error) {
+func (f fakeRadarStore) EmailOfUser(_ context.Context, _ string) (string, error) {
 	return f.email, nil
 }
 
@@ -92,7 +92,7 @@ func TestRadarHookEndpoint_ValidationAndSummary(t *testing.T) {
 
 	// 缺少 symbols -> 400
 	req := httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/radar",
-		bytes.NewBufferString(`{"user_id":1,"radar_id":5,"radar_name":"测试","channel":"webhook","symbols":[]}`))
+		bytes.NewBufferString(`{"user_id":"01900000-0000-7000-8000-000000000001","radar_id":"01900000-0000-7000-8000-000000000005","radar_name":"测试","channel":"webhook","symbols":[]}`))
 	req.Header.Set("X-Internal-Token", "tok-radar")
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -103,7 +103,7 @@ func TestRadarHookEndpoint_ValidationAndSummary(t *testing.T) {
 
 	// 未绑定飞书 -> 400
 	req = httptest.NewRequest(http.MethodPost, "/internal/v1/hooks/radar",
-		bytes.NewBufferString(`{"user_id":1,"radar_id":5,"radar_name":"测试","channel":"feishu","symbols":[{"symbol":"600519","name":"贵州茅台","last":1500,"pct":3.2}]}`))
+		bytes.NewBufferString(`{"user_id":"01900000-0000-7000-8000-000000000001","radar_id":"01900000-0000-7000-8000-000000000005","radar_name":"测试","channel":"feishu","symbols":[{"symbol":"600519","name":"贵州茅台","last":1500,"pct":3.2}]}`))
 	req.Header.Set("X-Internal-Token", "tok-radar")
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()

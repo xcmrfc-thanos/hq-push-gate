@@ -13,13 +13,13 @@ public interface WebhookEndpointMapper {
             + "created_at AS createdAt, updated_at AS updatedAt";
 
     @Select("SELECT " + COLS + " FROM user_webhook_endpoint WHERE user_id = #{userId} ORDER BY id DESC LIMIT 50")
-    List<WebhookEndpoint> listByUser(@Param("userId") long userId);
+    List<WebhookEndpoint> listByUser(@Param("userId") String userId);
 
     @Select("SELECT " + COLS + " FROM user_webhook_endpoint WHERE id = #{id}")
-    WebhookEndpoint findById(@Param("id") long id);
+    WebhookEndpoint findById(@Param("id") String id);
 
     @Select("SELECT COUNT(*) FROM user_webhook_endpoint WHERE user_id = #{userId}")
-    int countByUser(@Param("userId") long userId);
+    int countByUser(@Param("userId") String userId);
 
     @Insert("INSERT INTO user_webhook_endpoint (user_id, name, endpoint_type, url, secret, "
             + "template_body, trading_hours_only, enabled) "
@@ -34,5 +34,5 @@ public interface WebhookEndpointMapper {
     int update(WebhookEndpoint ep);
 
     @Delete("DELETE FROM user_webhook_endpoint WHERE id = #{id}")
-    int delete(@Param("id") long id);
+    int delete(@Param("id") String id);
 }

@@ -9,9 +9,9 @@ import (
 
 // OutboundMessage 出站消息（渠道无关的规范化载荷）。
 type OutboundMessage struct {
-	UserID    int64  // 接收用户
+	UserID    string // 接收用户（UUIDv7）
 	EventID   string // 关联告警事件
-	RuleID    int64  // 关联规则（0=系统级，如退订确认）
+	RuleID    string // 关联规则（空串=系统级，如退订确认）
 	Subject   string // 邮件主题
 	Body      string // 正文（纯文本；邮件适配器附加风险提示与退订说明）
 	Recipient string // 收件地址（邮箱/手机号/hook_url；空则由适配器按 UserID 回查）

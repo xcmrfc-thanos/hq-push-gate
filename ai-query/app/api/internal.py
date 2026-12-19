@@ -10,6 +10,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+from uuid import UUID
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -57,7 +58,7 @@ async def list_providers(request: Request):
     async with pool.connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT id, name, base_url, api_key_enc, extra, enabled FROM llm_provider ORDER BY id")
+                "SELECT id::text, name, base_url, api_key_enc, extra, enabled FROM llm_provider ORDER BY id")
             providers = [
                 {
                     "id": r[0], "name": r[1], "base_url": r[2],
@@ -66,7 +67,7 @@ async def list_providers(request: Request):
                 } for r in await cur.fetchall()
             ]
             await cur.execute(
-                "SELECT id, provider_id, model_id, model_name, model_type, weight, max_tokens, enabled "
+                "SELECT id::text, provider_id::text, model_id, model_name, model_type, weight, max_tokens, enabled "
                 "FROM llm_model ORDER BY provider_id, id")
             models = [
                 {"id": r[0], "provider_id": r[1], "model_id": r[2], "model_name": r[3],
@@ -106,7 +107,7 @@ async def create_provider(req: ProviderReq, request: Request):
                 return _err(40902, f"provider exists: {req.name}", 409)
             await cur.execute(
                 "INSERT INTO llm_provider (name, base_url, api_key_enc, extra, enabled) "
-                "VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                "VALUES (%s,%s,%s,%s,%s) RETURNING id::text",
                 (req.name, base_url, enc, extra_json, 1 if req.enabled else 0))
             next_id = (await cur.fetchone())[0]
     _repo(request).invalidate()
@@ -121,7 +122,7 @@ class ProviderPatch(BaseModel):
 
 
 @router.put("/providers/{provider_id}")
-async def update_provider(provider_id: int, req: ProviderPatch, request: Request):
+async def update_provider(provider_id: UUID, req: ProviderPatch, request: Request):
     ok, code = _guard(request)
     if not ok:
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
@@ -159,7 +160,7 @@ async def update_provider(provider_id: int, req: ProviderPatch, request: Request
 
 
 class ModelReq(BaseModel):
-    provider_id: int
+    provider_id: UUID
     model_id: str = Field(min_length=1, max_length=128)
     model_name: str = Field(min_length=1, max_length=128)
     model_type: str = Field(default="chat")
@@ -185,7 +186,7 @@ async def create_model(req: ModelReq, request: Request):
                 return _err(40401, "provider not found", 404)
             await cur.execute(
                 "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, "
-                "weight, max_tokens, enabled) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "weight, max_tokens, enabled) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id::text",
                 (req.provider_id, req.model_id, req.model_name, req.model_type,
                  req.weight, req.max_tokens, 1 if req.enabled else 0))
             next_id = (await cur.fetchone())[0]
@@ -200,7 +201,7 @@ class ModelPatch(BaseModel):
 
 
 @router.put("/models/{model_id}")
-async def update_model(model_id: int, req: ModelPatch, request: Request):
+async def update_model(model_id: UUID, req: ModelPatch, request: Request):
     ok, code = _guard(request)
     if not ok:
         return _err(code, "unauthorized", 401 if code == 40103 else 403)
@@ -269,7 +270,7 @@ class FewshotPatch(BaseModel):
 
 
 @fewshot_router.patch("/{sample_id}")
-async def patch_fewshot(sample_id: int, req: FewshotPatch, request: Request):
+async def patch_fewshot(sample_id: UUID, req: FewshotPatch, request: Request):
     fs, err = _guarded_pool(request)
     if err is not None:
         return err

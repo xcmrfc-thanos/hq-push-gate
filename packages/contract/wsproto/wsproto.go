@@ -45,7 +45,7 @@ type QuotePush struct {
 type AlertPush struct {
 	DeliveryID string `json:"deliveryId"`
 	EventID    string `json:"eventId"`
-	RuleID     int64  `json:"ruleId"`
+	RuleID     string `json:"ruleId"`
 	Symbol     string `json:"symbol"`
 	Title      string `json:"title"`
 	Detail     string `json:"detail"`

@@ -27,10 +27,12 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("ApiClient", () => {
   it("从会话钩子注入 Bearer token 并解出 data", async () => {
-    const fetchMock = vi.fn(async (_req: Request) => json({ code: 0, msg: "ok", data: [{ id: 1 }] }));
+    const fetchMock = vi.fn(async (_req: Request) =>
+      json({ code: 0, msg: "ok", data: [{ id: "01900000-0000-7000-8000-000000000001" }] }),
+    );
     const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
 
-    await expect(api.listRules()).resolves.toEqual([{ id: 1 }]);
+    await expect(api.listRules()).resolves.toEqual([{ id: "01900000-0000-7000-8000-000000000001" }]);
     const req = fetchMock.mock.calls[0][0];
     expect(req.url).toBe(`${BASE}/api/v1/rules`);
     expect(req.headers.get("Authorization")).toBe("Bearer a1");

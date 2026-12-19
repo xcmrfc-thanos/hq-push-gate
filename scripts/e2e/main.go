@@ -71,7 +71,7 @@ func main() {
 			if topic == "alert_event" {
 				var e hqv1.AlertEvent
 				if proto.Unmarshal(m.Value, &e) == nil {
-					fmt.Printf("[alert] id=%s rule=%d ver=%d %s:%s title=%s ts=%d\n",
+					fmt.Printf("[alert] id=%s rule=%s ver=%d %s:%s title=%s ts=%d\n",
 						e.EventId, e.RuleId, e.Version, e.Market, e.Symbol, e.Title, e.TriggerTs)
 					_ = r.CommitMessages(ctx, m)
 					continue

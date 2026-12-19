@@ -25,7 +25,7 @@ public class VipCache {
     }
 
     /** 读缓存套餐；无缓存/格式非法返回 null；expire 已过按 free（与 ws-gateway 判定一致）。 */
-    public String planType(long userId) {
+    public String planType(String userId) {
         String v = redis.opsForValue().get(PREFIX + userId);
         if (v == null || v.isEmpty()) {
             return null;
@@ -54,13 +54,13 @@ public class VipCache {
     }
 
     /** 写缓存（grant / expireOverdue / planOf 回填共用；expire=null 表示无期限）。 */
-    public void set(long userId, String planType, Date expire) {
+    public void set(String userId, String planType, Date expire) {
         long exp = expire == null ? 0 : expire.getTime() / 1000;
         redis.opsForValue().set(PREFIX + userId, planType + "|" + (exp == 0 ? "" : exp), TTL);
     }
 
     /** 由套餐档位物化 UserVip（配额按 docs/10 §3.1 硬编码档位推导；expire 不落对象，到期判定在 planType 已处理）。 */
-    public static com.hqpush.biz.domain.UserVip materialize(long userId, String planType) {
+    public static com.hqpush.biz.domain.UserVip materialize(String userId, String planType) {
         CommerceService.Tier t = CommerceService.tier(planType);
         com.hqpush.biz.domain.UserVip v = new com.hqpush.biz.domain.UserVip();
         v.setUserId(userId);

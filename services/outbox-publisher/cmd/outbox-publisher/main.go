@@ -136,7 +136,7 @@ func main() {
 // 重复发布无害：Flink 按 (rule_id, version) 幂等覆盖。
 func publishRule(ctx context.Context, w *kafkax.Writer, r *repository.OutboxRow) error {
 	var p struct {
-		RuleID      int64  `json:"ruleId"`
+		RuleID      string `json:"ruleId"`
 		Version     int64  `json:"version"`
 		Op          string `json:"op"`
 		Market      string `json:"market"`

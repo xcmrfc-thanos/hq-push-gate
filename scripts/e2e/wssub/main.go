@@ -17,7 +17,7 @@ import (
 func main() {
 	addr := flag.String("addr", "ws://127.0.0.1:23024/ws", "ws-gateway 地址")
 	secret := flag.String("secret", "dev-jwt-secret", "HS256 密钥（正式 token）")
-	uid := flag.Int("uid", 1, "用户 uid（推送按投递归属路由到对应连接）")
+	uid := flag.String("uid", "00000000-0000-7000-8000-000000000001", "用户 uid（UUIDv7，推送按投递归属路由到对应连接）")
 	duration := flag.Duration("duration", 90*time.Second, "订阅时长")
 	flag.Parse()
 
@@ -80,12 +80,12 @@ func hmacSha256(key []byte, data string) []byte {
 	return m.Sum(nil)
 }
 
-// signJWT 与 ws-bench 同款（uid=1, exp/typ/sub/key 全 claim）。
-func signJWT(secret string, uid int) string {
+// signJWT 与 ws-bench 同款（uid=UUIDv7, exp/typ/sub/key 全 claim）。
+func signJWT(secret string, uid string) string {
 	b64 := func(b []byte) string { return base64RawURL(b) }
 	now := time.Now().Unix()
 	head := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	payload := b64([]byte(fmt.Sprintf(`{"uid":%d,"sub":"%d","exp":%d,"typ":"access","key":"hqweb-key"}`, uid, uid, now+3600)))
+	payload := b64([]byte(fmt.Sprintf(`{"uid":"%s","sub":"%s","exp":%d,"typ":"access","key":"hqweb-key"}`, uid, uid, now+3600)))
 	mac := hmacSha256([]byte(secret), head+"."+payload)
 	return head + "." + payload + "." + b64(mac)
 }

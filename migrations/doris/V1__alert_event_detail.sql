@@ -1,7 +1,7 @@
 -- Doris 告警明细表（U2 启用 Doris 时执行；U0/U1 关闭 Doris，docs/08 §3.0）
 CREATE TABLE alert_event_detail (
-  event_id     VARCHAR(64) NOT NULL COMMENT 'rule_id + rule_version + trigger_window',
-  rule_id      BIGINT NOT NULL,
+  event_id     VARCHAR(128) NOT NULL COMMENT 'r{rule_id}-v{rule_version}-w{trigger_window}',
+  rule_id      VARCHAR(36) NOT NULL,
   rule_version BIGINT NOT NULL,
   market       VARCHAR(16) NOT NULL,
   symbol       VARCHAR(32) NOT NULL,

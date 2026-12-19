@@ -44,7 +44,15 @@ function setup(deduper = new DeliveryDeduper()) {
 
 const alert = (id: string) => ({
   type: "alert",
-  data: { deliveryId: id, eventId: "e", ruleId: 1, symbol: "A_SHARE:600000", title: "t", detail: "", ts: 1 },
+  data: {
+    deliveryId: id,
+    eventId: "e",
+    ruleId: "01900000-0000-7000-8000-000000000001",
+    symbol: "A_SHARE:600000",
+    title: "t",
+    detail: "",
+    ts: 1,
+  },
 });
 
 beforeEach(() => {

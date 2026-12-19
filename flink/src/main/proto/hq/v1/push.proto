@@ -20,8 +20,9 @@ enum RuleType {
 
 // 规则广播（Flink broadcast stream 消费）。
 // 冻结约束：不得携带 user_ids，用户订阅由业务库和 Redis 索引维护。
+// rule_id 为 UUIDv7 标准带横线字符串（ADR-044）。
 message RuleMsg {
-  int64  rule_id      = 1;
+  string rule_id      = 1;
   int64  version      = 2;   // 单调递增，幂等去重
   string op           = 3;   // UPSERT / DELETE
   Market market       = 4;
@@ -31,10 +32,10 @@ message RuleMsg {
   int32  cooldown_sec = 8;   // 防抖冷却
 }
 
-// 告警事件（notify 消费）。event_id = rule_id + rule_version + trigger_window
+// 告警事件（notify 消费）。event_id = "r" + rule_id + "-v" + rule_version + "-w" + trigger_window
 message AlertEvent {
   string event_id     = 1;
-  int64  rule_id      = 2;
+  string rule_id      = 2;
   int64  version      = 3;
   Market market       = 4;
   string symbol       = 5;
@@ -43,11 +44,11 @@ message AlertEvent {
   int64  trigger_ts   = 8;
 }
 
-// 一次事件面向一个用户的投递。delivery_id = event_id + user_id
+// 一次事件面向一个用户的投递。delivery_id = event_id + ":u" + user_id
 message AlertDelivery {
   string delivery_id  = 1;
   string event_id     = 2;
-  int64  user_id      = 3;
+  string user_id      = 3;
   Market market       = 4;
   string symbol       = 5;
   string title        = 6;

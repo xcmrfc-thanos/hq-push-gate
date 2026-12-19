@@ -72,10 +72,10 @@ class ChannelState:
         self._mem[key] = (val + 1, exp)
         return val + 1
 
-    async def fail_count_incr(self, ch_id: int) -> int:
+    async def fail_count_incr(self, ch_id: str) -> int:
         return await self._incr(f"llm:ch:{ch_id}:fail")
 
-    async def cooldown(self, ch_id: int, seconds: int) -> None:
+    async def cooldown(self, ch_id: str, seconds: int) -> None:
         key = f"llm:ch:{ch_id}:cooldown"
         if self._rdb is not None:
             try:
@@ -86,7 +86,7 @@ class ChannelState:
         import time as _t
         self._mem[key] = (1, _t.monotonic() + max(0.001, seconds))
 
-    async def in_cooldown(self, ch_id: int) -> bool:
+    async def in_cooldown(self, ch_id: str) -> bool:
         key = f"llm:ch:{ch_id}:cooldown"
         if self._rdb is not None:
             try:
@@ -97,7 +97,7 @@ class ChannelState:
         val, exp = self._mem.get(key, (0, 0.0))
         return val > 0 and _t.monotonic() <= exp
 
-    async def reset(self, ch_id: int) -> None:
+    async def reset(self, ch_id: str) -> None:
         for key in (f"llm:ch:{ch_id}:fail", f"llm:ch:{ch_id}:cooldown"):
             if self._rdb is not None:
                 try:
@@ -149,7 +149,7 @@ class LLMGateway:
         self._quota = quota or Quota(None, 0, 0)
         self._cfg = cfg or GatewayConfig()
         self._sem = asyncio.Semaphore(self._cfg.max_concurrency)
-        self._cur_weight: dict[int, int] = {}  # 平滑加权轮询游标（nginx 算法）
+        self._cur_weight: dict[str, int] = {}  # 平滑加权轮询游标（nginx 算法）
 
     async def complete(self, system: str, user: str, max_tokens: int = 300,
                        client_ip: str | None = None) -> tuple[str, str]:
@@ -161,7 +161,7 @@ class LLMGateway:
         ]
         if not channels:
             raise LLMError("no available llm channel")
-        tried_ids: set[int] = set()
+        tried_ids: set[str] = set()
         last_err: LLMError | None = None
         for ch in self._order(channels):
             if len(tried_ids) >= self._cfg.max_attempts:

@@ -33,7 +33,7 @@ public class CommerceController {
         if (!admin.tokenOk(token)) {
             throw new IllegalArgumentException("unauthorized");
         }
-        long userId = Long.parseLong(String.valueOf(body.get("userId")));
+        String userId = String.valueOf(body.get("userId"));
         String plan = String.valueOf(body.get("planType"));
         Date expire = body.get("expireTime") == null ? null
                 : new Date(Long.parseLong(String.valueOf(body.get("expireTime"))));
@@ -46,7 +46,7 @@ public class CommerceController {
     @PutMapping("/api/v1/me/bindings/email")
     public Map<String, Object> bindEmail(@RequestHeader("Authorization") String authorization,
                                          @RequestBody Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         commerce.bindEmail(uid, body.get("email"));
         return ApiResult.ok();
     }
@@ -54,7 +54,7 @@ public class CommerceController {
     @PutMapping("/api/v1/me/bindings/phone")
     public Map<String, Object> bindPhone(@RequestHeader("Authorization") String authorization,
                                          @RequestBody Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         commerce.bindPhone(uid, body.get("phone"));
         return ApiResult.ok();
     }
@@ -62,14 +62,14 @@ public class CommerceController {
     @PutMapping("/api/v1/me/bindings/webhooks")
     public Map<String, Object> bindWebhooks(@RequestHeader("Authorization") String authorization,
                                             @RequestBody Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         commerce.bindWebhooks(uid, body.get("dingtalk"), body.get("feishu"), body.get("channelDefault"));
         return ApiResult.ok();
     }
 
     @GetMapping("/api/v1/me/plan")
     public Map<String, Object> plan(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(commerce.planOf(uid));
     }
 }

@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { call } from "@/shared/api/client";
 
 export interface LlmProvider {
-  id: number;
+  id: string;
   name: string;
   base_url: string;
   /** 服务端已脱敏（mask_secret） */
@@ -13,8 +13,8 @@ export interface LlmProvider {
 }
 
 export interface LlmModel {
-  id: number;
-  provider_id: number;
+  id: string;
+  provider_id: string;
   model_id: string;
   model_name: string;
   model_type: string;
@@ -30,7 +30,7 @@ export interface NewProvider {
 }
 
 export interface NewModel {
-  provider_id: number;
+  provider_id: string;
   model_id: string;
   model_name: string;
   model_type?: string;
@@ -48,13 +48,13 @@ export const useLlmCatalog = () =>
 
 export const useCreateProvider = () =>
   useInvalidatingMutation(
-    (p: NewProvider) => call<{ id: number }>("/ai", "/internal/v1/llm/providers", { method: "POST", json: p }),
+    (p: NewProvider) => call<{ id: string }>("/ai", "/internal/v1/llm/providers", { method: "POST", json: p }),
     [KEY],
   );
 
 export const useCreateModel = () =>
   useInvalidatingMutation(
-    (m: NewModel) => call<{ id: number }>("/ai", "/internal/v1/llm/models", { method: "POST", json: m }),
+    (m: NewModel) => call<{ id: string }>("/ai", "/internal/v1/llm/models", { method: "POST", json: m }),
     [KEY],
   );
 

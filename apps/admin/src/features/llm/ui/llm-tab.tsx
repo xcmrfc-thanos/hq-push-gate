@@ -35,7 +35,7 @@ export function LlmTab() {
 
   const addModel = (v: NewModel) =>
     createModel.mutate(
-      { ...v, provider_id: Number(v.provider_id), weight: Number(v.weight ?? 1) },
+      { ...v, provider_id: v.provider_id, weight: Number(v.weight ?? 1) },
       {
         onSuccess: () => {
           notify.success("模型已入库");
@@ -138,7 +138,7 @@ export function LlmTab() {
               title: "提供商",
               dataIndex: "provider_id",
               width: 120,
-              render: (id: number) => providers.find((p) => p.id === id)?.name ?? id,
+              render: (id: string) => providers.find((p) => p.id === id)?.name ?? id,
             },
             { title: "模型 ID", dataIndex: "model_id" },
             { title: "展示名", dataIndex: "model_name", width: 160 },

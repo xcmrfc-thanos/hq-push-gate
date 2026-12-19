@@ -2,7 +2,6 @@ package application
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -50,10 +49,10 @@ func (s *SubIndex) Unsubscribe(ctx context.Context, symKeys ...string) error {
 }
 
 // Touch 心跳续期：conn:{userId} 与订阅摘要 TTL。
-func (s *SubIndex) Touch(ctx context.Context, userIDs []int64, symKeys []string) error {
+func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string) error {
 	pipe := s.r.Pipeline()
 	for _, uid := range userIDs {
-		pipe.Set(ctx, contract.RedisConnPrefix+strconv.FormatInt(uid, 10), s.gatewayID, s.ttl)
+		pipe.Set(ctx, contract.RedisConnPrefix+uid, s.gatewayID, s.ttl)
 	}
 	if len(symKeys) > 0 {
 		pipe.Expire(ctx, contract.RedisGwSubsPrefix+s.gatewayID, s.ttl)

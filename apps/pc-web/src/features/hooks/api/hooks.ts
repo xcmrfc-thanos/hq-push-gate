@@ -14,23 +14,23 @@ export const useCreateRadar = () =>
 
 export const useToggleRadar = () =>
   useInvalidatingMutation(
-    ({ id, status }: { id: number; status: number }) => api.updateRadarStatus(id, status),
+    ({ id, status }: { id: string; status: number }) => api.updateRadarStatus(id, status),
     [queryKeys.radars()],
   );
 
-export const useDeleteRadar = () => useInvalidatingMutation((id: number) => api.deleteRadar(id), [queryKeys.radars()]);
+export const useDeleteRadar = () => useInvalidatingMutation((id: string) => api.deleteRadar(id), [queryKeys.radars()]);
 
-export const useRunRadar = () => useInvalidatingMutation((id: number) => api.runRadar(id), [queryKeys.radars()]);
+export const useRunRadar = () => useInvalidatingMutation((id: string) => api.runRadar(id), [queryKeys.radars()]);
 
-export const useRadarLogs = (radarId: number | null) =>
+export const useRadarLogs = (radarId: string | null) =>
   useQuery({
-    queryKey: queryKeys.radarLogs(radarId ?? 0),
-    queryFn: ({ signal }) => api.listRadarLogs(radarId as number, { signal }),
+    queryKey: queryKeys.radarLogs(radarId ?? ""),
+    queryFn: ({ signal }) => api.listRadarLogs(radarId as string, { signal }),
     enabled: radarId !== null,
   });
 
-export const useReplayRadarLog = (radarId: number) =>
-  useInvalidatingMutation((logId: number) => api.replayRadarLog(radarId, logId), [queryKeys.radarLogs(radarId)]);
+export const useReplayRadarLog = (radarId: string) =>
+  useInvalidatingMutation((logId: string) => api.replayRadarLog(radarId, logId), [queryKeys.radarLogs(radarId)]);
 
 export const useHookEndpoints = () =>
   useQuery({
@@ -43,14 +43,14 @@ export const useCreateHookEndpoint = () =>
 
 export const useUpdateHookEndpoint = () =>
   useInvalidatingMutation(
-    ({ id, input }: { id: number; input: WebhookEndpointInput }) => api.updateHookEndpoint(id, input),
+    ({ id, input }: { id: string; input: WebhookEndpointInput }) => api.updateHookEndpoint(id, input),
     [queryKeys.hookEndpoints()],
   );
 
 export const useDeleteHookEndpoint = () =>
-  useInvalidatingMutation((id: number) => api.deleteHookEndpoint(id), [queryKeys.hookEndpoints()]);
+  useInvalidatingMutation((id: string) => api.deleteHookEndpoint(id), [queryKeys.hookEndpoints()]);
 
-export const useTestHookEndpoint = () => useMutation({ mutationFn: (id: number) => api.testHookEndpoint(id) });
+export const useTestHookEndpoint = () => useMutation({ mutationFn: (id: string) => api.testHookEndpoint(id) });
 
 export const useDeveloperConfig = () =>
   useQuery({

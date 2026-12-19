@@ -21,14 +21,14 @@ public class WebhookEndpointController {
 
     @GetMapping
     public Map<String, Object> list(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(endpoints.listMasked(uid));
     }
 
     @PostMapping
     public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
                                       @RequestBody Map<String, Object> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(endpoints.create(
                 uid,
                 str(body.get("name")),
@@ -41,9 +41,9 @@ public class WebhookEndpointController {
 
     @PutMapping("/{id}")
     public Map<String, Object> update(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable("id") long id,
+                                      @PathVariable("id") String id,
                                       @RequestBody Map<String, Object> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         int enabled = Boolean.FALSE.equals(body.get("enabled")) ? 0 : 1;
         return ApiResult.ok(endpoints.update(
                 uid, id,
@@ -58,16 +58,16 @@ public class WebhookEndpointController {
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable("id") long id) {
-        long uid = authHelper.currentUid(authorization);
+                                      @PathVariable("id") String id) {
+        String uid = authHelper.currentUid(authorization);
         endpoints.delete(uid, id);
         return ApiResult.ok();
     }
 
     @PostMapping("/{id}/test")
     public Map<String, Object> test(@RequestHeader("Authorization") String authorization,
-                                    @PathVariable("id") long id) {
-        long uid = authHelper.currentUid(authorization);
+                                    @PathVariable("id") String id) {
+        String uid = authHelper.currentUid(authorization);
         return endpoints.testEndpoint(uid, id);
     }
 

@@ -17,8 +17,8 @@ type RedisRoute struct{ r *redis.Client }
 func NewRedisRoute(r *redis.Client) *RedisRoute { return &RedisRoute{r: r} }
 
 // GatewayOfUser 用户当前连接所在实例；空串表示不在线。
-func (s *RedisRoute) GatewayOfUser(ctx context.Context, userID int64) (string, error) {
-	v, err := s.r.Get(ctx, contract.RedisConnPrefix+strconv.FormatInt(userID, 10)).Result()
+func (s *RedisRoute) GatewayOfUser(ctx context.Context, userID string) (string, error) {
+	v, err := s.r.Get(ctx, contract.RedisConnPrefix+userID).Result()
 	if err == redis.Nil {
 		return "", nil
 	}

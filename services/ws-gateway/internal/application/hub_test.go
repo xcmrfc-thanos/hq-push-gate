@@ -8,7 +8,7 @@ import (
 )
 
 // newDispatchConn 反向索引分发测试用的完整连接（复用 reconciler_test 的构造器补齐通道）。
-func newDispatchConn(uid int64) *Conn {
+func newDispatchConn(uid string) *Conn {
 	c := newTestConn(uid, domain.PlanFree)
 	c.Subs = domain.NewSubs(200)
 	c.Quotes = domain.NewQuoteBuffer()
@@ -46,7 +46,7 @@ func symSet(h *Hub) map[string]bool {
 
 func TestDispatchQuoteHitsIndexedOnly(t *testing.T) {
 	h := newTestHub()
-	a, b := newDispatchConn(1), newDispatchConn(2)
+	a, b := newDispatchConn("01900000-0000-7000-8000-000000000001"), newDispatchConn("01900000-0000-7000-8000-000000000002")
 	h.Register(a)
 	h.Register(b)
 	link(h, a, "m:600000")
@@ -65,7 +65,7 @@ func TestDispatchQuoteHitsIndexedOnly(t *testing.T) {
 
 func TestUnlinkRemovesDispatchTarget(t *testing.T) {
 	h := newTestHub()
-	a := newDispatchConn(1)
+	a := newDispatchConn("01900000-0000-7000-8000-000000000001")
 	h.Register(a)
 	link(h, a, "m:600000")
 	a.Subs.Remove("m:600000")
@@ -81,7 +81,7 @@ func TestUnlinkRemovesDispatchTarget(t *testing.T) {
 
 func TestUnregisterCleansIndex(t *testing.T) {
 	h := newTestHub()
-	a := newDispatchConn(1)
+	a := newDispatchConn("01900000-0000-7000-8000-000000000001")
 	h.Register(a)
 	link(h, a, "m:300750")
 	h.Unregister(a)
@@ -95,7 +95,7 @@ func TestUnregisterCleansIndex(t *testing.T) {
 
 func TestDispatchKlineRequiresSymbolAndPeriod(t *testing.T) {
 	h := newTestHub()
-	a := newDispatchConn(1)
+	a := newDispatchConn("01900000-0000-7000-8000-000000000001")
 	h.Register(a)
 	link(h, a, "m:600000")
 	a.KlineSubs.Add("1")
@@ -113,7 +113,7 @@ func TestDispatchKlineRequiresSymbolAndPeriod(t *testing.T) {
 
 func TestSymbolsReflectsIndexKeys(t *testing.T) {
 	h := newTestHub()
-	a, b := newDispatchConn(1), newDispatchConn(2)
+	a, b := newDispatchConn("01900000-0000-7000-8000-000000000001"), newDispatchConn("01900000-0000-7000-8000-000000000002")
 	h.Register(a)
 	h.Register(b)
 	link(h, a, "m:600000")
@@ -127,7 +127,7 @@ func TestSymbolsReflectsIndexKeys(t *testing.T) {
 
 func TestSubsLimitPartialThenStop(t *testing.T) {
 	h := newTestHub()
-	a := newDispatchConn(1)
+	a := newDispatchConn("01900000-0000-7000-8000-000000000001")
 	a.Subs = domain.NewSubs(2) // 收紧上限验证部分接纳
 	h.Register(a)
 

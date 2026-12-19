@@ -34,7 +34,7 @@ type quoteData []struct {
 type alertData struct {
 	DeliveryID string `json:"deliveryId"`
 	EventID    string `json:"eventId"`
-	RuleID     int64  `json:"ruleId"`
+	RuleID     string `json:"ruleId"`
 	Symbol     string `json:"symbol"`
 	Title      string `json:"title"`
 	TS         int64  `json:"ts"`
@@ -56,11 +56,12 @@ func main() {
 
 	for u := 1; u <= *users; u++ {
 		wg.Add(1)
-		go func(uid int) {
+		go func(n int) {
 			defer wg.Done()
-			token := *tokenPrefix + jsonInt(uid) // U0 联测 token；正式环境为 JWT
+			uid := benchUUID(n)
+			token := *tokenPrefix + uid // 联调前缀 token；正式环境为 JWT
 			if *secret != "" {
-				token = signJWT(*secret, int64(uid))
+				token = signJWT(*secret, uid)
 			}
 			u := url.Values{}
 			u.Set("token", token)
@@ -74,7 +75,7 @@ func main() {
 				c, _, err := websocket.DefaultDialer.Dial(*addr+"?"+u.Encode(), nil)
 				if err != nil {
 					if attempt == 0 { // 首次失败打印原因，便于诊断
-						log.Printf("dial failed (uid=%d): %v", uid, err)
+						log.Printf("dial failed (uid=%s): %v", uid, err)
 					}
 					// 指数退避 1s/2s/...上限 64s，连接成功后归零
 					backoff := time.Duration(1<<min(attempt, 6)) * time.Second
@@ -100,7 +101,7 @@ func main() {
 	log.Printf("ws-bench done: conns=%d quotes=%d klines=%d alerts=%d acks=%d", conns, quotes, klines, alerts, acks)
 }
 
-func runConn(c *websocket.Conn, uid, nSymbols int, channels string, quotes, alerts, acks, klines *int64, stop chan struct{}) {
+func runConn(c *websocket.Conn, uid string, nSymbols int, channels string, quotes, alerts, acks, klines *int64, stop chan struct{}) {
 	defer c.Close()
 	subs := make([]string, 0, nSymbols)
 	for i := 0; i < nSymbols; i++ {
@@ -137,7 +138,7 @@ func runConn(c *websocket.Conn, uid, nSymbols int, channels string, quotes, aler
 		}
 		_, data, err := c.ReadMessage()
 		if err != nil {
-			log.Printf("read failed (uid=%d): %v", uid, err)
+			log.Printf("read failed (uid=%s): %v", uid, err)
 			return
 		}
 		var m serverMsg
@@ -167,19 +168,19 @@ func runConn(c *websocket.Conn, uid, nSymbols int, channels string, quotes, aler
 	}
 }
 
-func jsonInt(v int) string {
-	b, _ := json.Marshal(v)
-	return string(b)
+// benchUUID 生成压测用 UUIDv7 形态标识（仅满足格式与唯一性，不要求真实时间单调）。
+func benchUUID(n int) string {
+	return fmt.Sprintf("01900000-0000-7000-8000-%012x", n)
 }
 
 // signJWT 签发 HS256 token（claims: uid/exp/typ，docs/11 §7.1 契约与 ws-gateway JWTAuth 对齐；stdlib 无新增依赖）。
-func signJWT(secret string, uid int64) string {
+func signJWT(secret string, uid string) string {
 	b64 := func(b []byte) string {
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
 	now := time.Now().Unix()
 	head := b64([]byte(`{"alg":"HS256","typ":"JWT"}`))
-	payload := b64([]byte(fmt.Sprintf(`{"uid":%d,"sub":"%d","exp":%d,"typ":"access","key":"hqweb-key"}`, uid, uid, now+3600)))
+	payload := b64([]byte(fmt.Sprintf(`{"uid":"%s","sub":"%s","exp":%d,"typ":"access","key":"hqweb-key"}`, uid, uid, now+3600)))
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(head + "." + payload))
 	return head + "." + payload + "." + b64(mac.Sum(nil))

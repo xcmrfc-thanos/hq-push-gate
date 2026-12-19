@@ -34,7 +34,7 @@ public class AlertProxyService {
     }
 
     @SuppressWarnings("unchecked")
-    public Map<String, Object> pull(long userId, long cursor, int limit) {
+    public Map<String, Object> pull(String userId, long cursor, int limit) {
         return notify.get()
                 .uri(b -> b.path("/internal/alerts")
                         .queryParam("user_id", userId)
@@ -46,7 +46,7 @@ public class AlertProxyService {
     }
 
     @SuppressWarnings("unchecked")
-    public boolean ack(long userId, String deliveryId) {
+    public boolean ack(String userId, String deliveryId) {
         Map<String, Object> resp = notify.post()
                 .uri("/internal/alerts/ack")
                 .header("Content-Type", "application/json")
@@ -58,7 +58,7 @@ public class AlertProxyService {
 
     /** 触发一次带 v2 签名的 Webhook 连通性测试（POST /internal/v1/hooks/test，docs/14 P1-4）。 */
     @SuppressWarnings("unchecked")
-    public Map<String, Object> testWebhook(long userId) {
+    public Map<String, Object> testWebhook(String userId) {
         return notify.post()
                 .uri("/internal/v1/hooks/test")
                 .header("Content-Type", "application/json")

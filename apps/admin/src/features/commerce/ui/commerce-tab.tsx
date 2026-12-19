@@ -1,9 +1,9 @@
-import { Button, Card, Form, InputNumber, Select, Typography } from "antd";
+import { Button, Card, Form, Input, InputNumber, Select, Typography } from "antd";
 import { useNotify } from "@/shared/ui/notify";
 import { useGrantPlan } from "../api/commerce";
 
 interface GrantForm {
-  userId: number;
+  userId: string;
   planType: string;
   expireTime?: number;
 }
@@ -15,7 +15,7 @@ export function CommerceTab() {
 
   const submit = (v: GrantForm) =>
     grant.mutate(
-      { userId: Number(v.userId), planType: v.planType, expireTime: v.expireTime ?? undefined, operator: "admin-ui" },
+      { userId: v.userId.trim(), planType: v.planType, expireTime: v.expireTime ?? undefined, operator: "admin-ui" },
       {
         onSuccess: () => {
           notify.success("套餐已发放（admin_audit_log 留痕）");
@@ -29,7 +29,7 @@ export function CommerceTab() {
     <Card title="套餐发放（/api/v1/admin/commerce/grant，X-Internal-Token + 审计）">
       <Form<GrantForm> form={form} layout="inline" onFinish={submit} initialValues={{ planType: "vip1" }}>
         <Form.Item name="userId" rules={[{ required: true, message: "用户 ID" }]}>
-          <InputNumber placeholder="用户 ID" min={1} />
+          <Input placeholder="用户 UUID" />
         </Form.Item>
         <Form.Item name="planType">
           <Select

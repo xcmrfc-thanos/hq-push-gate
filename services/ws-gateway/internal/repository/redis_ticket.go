@@ -4,7 +4,6 @@ package repository
 
 import (
 	"context"
-	"strconv"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -14,15 +13,11 @@ type RedisTicketStore struct{ rdb *redis.Client }
 
 func NewRedisTicketStore(rdb *redis.Client) *RedisTicketStore { return &RedisTicketStore{rdb: rdb} }
 
-func (s *RedisTicketStore) Take(ctx context.Context, ticket string) (int64, bool) {
+func (s *RedisTicketStore) Take(ctx context.Context, ticket string) (string, bool) {
 	// GETDEL 原子取删（Redis 6.2+）：GET+DEL 两步非原子，并发时两个请求都能 GET 到同一 ticket
 	v, err := s.rdb.GetDel(ctx, "open:ws:"+ticket).Result()
 	if err != nil || v == "" {
-		return 0, false
+		return "", false
 	}
-	uid, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || uid <= 0 {
-		return 0, false
-	}
-	return uid, true
+	return v, true
 }

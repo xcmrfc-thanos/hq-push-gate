@@ -26,7 +26,7 @@ public class RulesController {
 
     @GetMapping
     public Map<String, Object> list(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         List<AlertRule> data = rules.list(uid);
         return ApiResult.ok(data);
     }
@@ -34,29 +34,29 @@ public class RulesController {
     @PostMapping
     public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
                                       @RequestBody AlertRule rule) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(rules.create(uid, rule));
     }
 
     @PutMapping("/{id}")
     public Map<String, Object> update(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable long id, @RequestBody AlertRule rule) {
-        long uid = authHelper.currentUid(authorization);
+                                      @PathVariable String id, @RequestBody AlertRule rule) {
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(rules.update(uid, id, rule));
     }
 
     @PatchMapping("/{id}/status")
     public Map<String, Object> updateStatus(@RequestHeader("Authorization") String authorization,
-                                            @PathVariable long id, @RequestBody Map<String, Integer> body) {
-        long uid = authHelper.currentUid(authorization);
+                                            @PathVariable String id, @RequestBody Map<String, Integer> body) {
+        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(
                 rules.updateStatus(uid, id, body.getOrDefault("status", 1)));
     }
 
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@RequestHeader("Authorization") String authorization,
-                                      @PathVariable long id) {
-        long uid = authHelper.currentUid(authorization);
+                                      @PathVariable String id) {
+        String uid = authHelper.currentUid(authorization);
         rules.delete(uid, id);
         return ApiResult.ok(Map.of());
     }

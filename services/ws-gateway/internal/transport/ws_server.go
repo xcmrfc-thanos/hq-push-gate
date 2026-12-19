@@ -20,12 +20,12 @@ import (
 
 // Authenticator Upgrade 阶段业务授权（docs/07 §5.3：ws-gateway 二次校验短期 token）。
 type Authenticator interface {
-	VerifyToken(token string) (userID int64, err error)
+	VerifyToken(token string) (userID string, err error)
 }
 
 // TicketStore 开发者 WS 票据存取（Redis 实现：open:ws:{ticket} → uid，60s TTL，取后即焚）。
 type TicketStore interface {
-	Take(ctx context.Context, ticket string) (uid int64, ok bool)
+	Take(ctx context.Context, ticket string) (uid string, ok bool)
 }
 
 // TicketAuth 开发者 WS 票据分支（docs/11 §5.2，B18-3）：token 形如 tk_<hex> 时走票据，
@@ -39,16 +39,16 @@ func NewTicketAuth(inner Authenticator, store TicketStore) *TicketAuth {
 	return &TicketAuth{inner: inner, store: store}
 }
 
-func (a *TicketAuth) VerifyToken(token string) (int64, error) {
+func (a *TicketAuth) VerifyToken(token string) (string, error) {
 	if len(token) > 3 && token[:3] == "tk_" {
 		if a.store == nil {
-			return 0, errors.New("ticket auth unavailable")
+			return "", errors.New("ticket auth unavailable")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		uid, ok := a.store.Take(ctx, token)
 		if !ok {
-			return 0, errors.New("invalid or expired ticket")
+			return "", errors.New("invalid or expired ticket")
 		}
 		return uid, nil
 	}
@@ -61,7 +61,7 @@ type JWTAuth struct{ secret []byte }
 
 func NewJWTAuth(secret string) *JWTAuth { return &JWTAuth{secret: []byte(secret)} }
 
-func (a *JWTAuth) VerifyToken(token string) (int64, error) {
+func (a *JWTAuth) VerifyToken(token string) (string, error) {
 	t, err := jwt.Parse(token, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, errors.New("unexpected signing method")
@@ -69,20 +69,20 @@ func (a *JWTAuth) VerifyToken(token string) (int64, error) {
 		return a.secret, nil
 	})
 	if err != nil || !t.Valid {
-		return 0, errors.New("invalid token")
+		return "", errors.New("invalid token")
 	}
 	claims, ok := t.Claims.(jwt.MapClaims)
 	if !ok {
-		return 0, errors.New("invalid claims")
+		return "", errors.New("invalid claims")
 	}
 	if typ, _ := claims["typ"].(string); typ != "access" {
-		return 0, errors.New("token type must be access")
+		return "", errors.New("token type must be access")
 	}
-	uid, ok := claims["uid"].(float64)
-	if !ok || uid <= 0 {
-		return 0, errors.New("missing uid")
+	uid, ok := claims["uid"].(string)
+	if !ok || uid == "" {
+		return "", errors.New("missing uid")
 	}
-	return int64(uid), nil
+	return uid, nil
 }
 
 // SubscriptionOps 订阅变更（application.SubIndex 适配）。
@@ -137,7 +137,7 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveConn 单连接生命周期：读循环（本 goroutine）+ 写循环（独立 goroutine）。
-func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID int64) {
+func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID string) {
 	// B22 建连读取行情权益（Redis user_vip 缓存；未命中按 free，复核器周期兜底）
 	planType := domain.PlanFree
 	if s.userVip != nil {

@@ -5,8 +5,8 @@ import java.util.Date;
 /** 多端点 Hook 配置实体（user_webhook_endpoint，V13；docs/14 P3-1）。 */
 public class WebhookEndpoint {
 
-    private long id;
-    private long userId;
+    private String id;
+    private String userId;
     private String name;
     private String endpointType; // webhook|feishu|dd|wecom
     private String url;
@@ -17,10 +17,10 @@ public class WebhookEndpoint {
     private Date createdAt;
     private Date updatedAt;
 
-    public long getId() { return id; }
-    public void setId(long id) { this.id = id; }
-    public long getUserId() { return userId; }
-    public void setUserId(long userId) { this.userId = userId; }
+    public String getId() { return id; }
+    public void setId(String id) { this.id = id; }
+    public String getUserId() { return userId; }
+    public void setUserId(String userId) { this.userId = userId; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getEndpointType() { return endpointType; }

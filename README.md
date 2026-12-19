@@ -49,7 +49,7 @@
 - 🛡️ **开放平台** — AK/SK 接入 + 防重放签名；应用 CRUD + WS ticket 换取；边缘 JWT 门控；`/open/v1` 独立告警订阅面向第三方开放。
 - 💳 **商业化闭环** — 套餐/配额/计量/`user_vip` 写路径（grant、到期降级、planOf 回填）全链路实现；管理端可视化运营。
 - 🤖 **AI 智能选股** — LLM 网关多渠道配置化；NL2Condition 白名单条件模型（防幻觉、数值有界）→ 参数化 SQL 查 ClickHouse；支持价格/涨跌幅/成交量/成交额/涨跌幅区间五类条件自然语言解析；few-shot 数据飞轮越用越准；结果缓存 30 分钟。
-- 🔒 **安全加固** — BCrypt(cost=12) 口令哈希；JWT access/refresh 双 token + jti 吊销（access 黑名单 + refresh uid→hash 白名单）；WS ticket GETDEL 原子防重放；outbox 幂等投递；PostgreSQL 18 IDENTITY 自增主键防并发撞键。
+- 🔒 **安全加固** — BCrypt(cost=12) 口令哈希；JWT access/refresh 双 token + jti 吊销（access 黑名单 + refresh uid→hash 白名单）；WS ticket GETDEL 原子防重放；outbox 幂等投递；PostgreSQL 18 主键统一 UUIDv7（`uuidv7()`，标准带横线字符串）防枚举与并发撞键。
 - 🧪 **工程质量** — CI 四门禁（Go/Java/Python/Web）；buf/Protobuf 契约冻结 + ADR 治理；PostgreSQL 18 / ClickHouse 版本化迁移；Prometheus + Grafana 指标与告警。
 
 ## 🏗️ 总体架构

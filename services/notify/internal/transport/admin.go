@@ -39,7 +39,7 @@ func RegisterChannelAdmin(r *gin.Engine, d ChannelAdminDeps) {
 		defer rows.Close()
 		items := make([]map[string]any, 0, 4)
 		for rows.Next() {
-			var id int64
+			var id string
 			var ch, name, enc string
 			var enabled int
 			if err := rows.Scan(&id, &ch, &name, &enc, &enabled); err != nil {
@@ -145,7 +145,7 @@ func putChannelConfigGin(c *gin.Context, d ChannelAdminDeps, ch string,
 		enabled = 0
 	}
 	ctx := context.Background()
-	var id int64
+	var id string
 	if err := d.DB.QueryRowContext(ctx,
 		`INSERT INTO notify_channel (channel, name, config_enc, enabled)
 		 VALUES ($1, $2, $3, $4)

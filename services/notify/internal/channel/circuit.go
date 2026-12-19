@@ -44,7 +44,7 @@ func cstEOD() time.Duration {
 var cstLoc = time.FixedZone("CST", 8*3600)
 
 // Allow 判断渠道当前是否可用（只读检查，不计数；计数在 Confirm 成功发送后）。
-func (b *CircuitBreaker) Allow(ctx context.Context, ch string, userID int64) bool {
+func (b *CircuitBreaker) Allow(ctx context.Context, ch string, userID string) bool {
 	if b == nil || b.rdb == nil {
 		return true // 无 Redis 降级为不限（保告警优先）
 	}
@@ -58,17 +58,17 @@ func (b *CircuitBreaker) Allow(ctx context.Context, ch string, userID int64) boo
 			return false
 		}
 	}
-	if userID > 0 {
+	if userID != "" {
 		switch ch {
 		case "mail":
 			if b.limits.MailUserDaily > 0 {
-				if n, err := b.rdb.Get(ctx, fmt.Sprintf("rl:mail:user:%d:%s", userID, cstNow().Format("20060102"))).Int64(); err == nil && n >= b.limits.MailUserDaily {
+				if n, err := b.rdb.Get(ctx, fmt.Sprintf("rl:mail:user:%s:%s", userID, cstNow().Format("20060102"))).Int64(); err == nil && n >= b.limits.MailUserDaily {
 					return false
 				}
 			}
 		case "sms":
 			if b.limits.SmsUserDaily > 0 {
-				if n, err := b.rdb.Get(ctx, fmt.Sprintf("rl:sms:user:%d:%s", userID, cstNow().Format("20060102"))).Int64(); err == nil && n >= b.limits.SmsUserDaily {
+				if n, err := b.rdb.Get(ctx, fmt.Sprintf("rl:sms:user:%s:%s", userID, cstNow().Format("20060102"))).Int64(); err == nil && n >= b.limits.SmsUserDaily {
 					return false
 				}
 			}
@@ -78,7 +78,7 @@ func (b *CircuitBreaker) Allow(ctx context.Context, ch string, userID int64) boo
 }
 
 // Confirm 成功发送后计数（INCR 并对当日键设置过期）。
-func (b *CircuitBreaker) Confirm(ctx context.Context, ch string, userID int64) {
+func (b *CircuitBreaker) Confirm(ctx context.Context, ch string, userID string) {
 	if b == nil || b.rdb == nil {
 		return
 	}
@@ -88,8 +88,8 @@ func (b *CircuitBreaker) Confirm(ctx context.Context, ch string, userID int64) {
 	}
 	b.rdb.Incr(ctx, dayKey(ch))
 	b.rdb.Expire(ctx, dayKey(ch), eod)
-	if userID > 0 {
-		uk := fmt.Sprintf("rl:%s:user:%d:%s", ch, userID, cstNow().Format("20060102"))
+	if userID != "" {
+		uk := fmt.Sprintf("rl:%s:user:%s:%s", ch, userID, cstNow().Format("20060102"))
 		b.rdb.Incr(ctx, uk)
 		b.rdb.Expire(ctx, uk, eod)
 	}

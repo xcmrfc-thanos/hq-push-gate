@@ -72,7 +72,7 @@ interface RadarDraftForm {
   name: string;
   intervalSec: number;
   channelPrefer: string;
-  endpointIds?: number[];
+  endpointIds?: string[];
   tradingHoursOnly?: boolean;
 }
 

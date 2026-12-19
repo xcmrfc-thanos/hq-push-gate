@@ -52,7 +52,7 @@ class ChannelRepo:
                 async with conn.cursor(row_factory=dict_row) as cur:
                     await cur.execute(
                         """
-SELECT m.id AS model_db_id, p.name AS provider_name, p.base_url,
+SELECT m.id::text AS model_db_id, p.name AS provider_name, p.base_url,
        p.api_key_enc, p.extra, m.model_id, m.weight, m.max_tokens
 FROM llm_model m
 JOIN llm_provider p ON p.id = m.provider_id
@@ -70,7 +70,7 @@ ORDER BY m.weight DESC, m.id
         for r in rows:
             try:
                 out.append(Channel(
-                    model_db_id=int(r["model_db_id"]),
+                    model_db_id=str(r["model_db_id"]),
                     name=f"{r['provider_name']}/{r['model_id']}",
                     base_url=validate_base_url(str(r["base_url"]), allow_private=True),
                     api_key=decrypt(str(r["api_key_enc"])),

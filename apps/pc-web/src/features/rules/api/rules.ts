@@ -10,8 +10,8 @@ export const useCreateRule = () =>
 
 export const useUpdateRuleStatus = () =>
   useInvalidatingMutation(
-    ({ id, enabled }: { id: number; enabled: boolean }) => api.updateRuleStatus(id, enabled ? 1 : 0),
+    ({ id, enabled }: { id: string; enabled: boolean }) => api.updateRuleStatus(id, enabled ? 1 : 0),
     [queryKeys.rules()],
   );
 
-export const useDeleteRule = () => useInvalidatingMutation((id: number) => api.deleteRule(id), [queryKeys.rules()]);
+export const useDeleteRule = () => useInvalidatingMutation((id: string) => api.deleteRule(id), [queryKeys.rules()]);

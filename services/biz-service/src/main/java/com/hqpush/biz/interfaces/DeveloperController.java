@@ -27,7 +27,7 @@ public class DeveloperController {
 
     @GetMapping("/config")
     public Map<String, Object> get(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         DeveloperConfig c = devs.getByUser(uid);
         if (c == null) {
             return ApiResult.err(40401, "developer config not found (POST to create)");
@@ -42,7 +42,7 @@ public class DeveloperController {
     @PostMapping("/config")
     public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
                                       @RequestBody(required = false) Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         body = body == null ? Map.of() : body;
         var issued = devs.create(uid, body.get("pushMode"), body.get("hookUrl"));
         return ApiResult.ok(Map.of(
@@ -53,7 +53,7 @@ public class DeveloperController {
 
     @PostMapping("/config/rotate")
     public Map<String, Object> rotate(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         var issued = devs.rotate(uid);
         return ApiResult.ok(Map.of(
                 "access_key", issued.cfg().getAccessKey(),
@@ -63,7 +63,7 @@ public class DeveloperController {
     @PutMapping("/config/push")
     public Map<String, Object> updatePush(@RequestHeader("Authorization") String authorization,
                                           @RequestBody Map<String, String> body) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         devs.updatePush(uid, body.get("pushMode"), body.get("hookUrl"));
         return ApiResult.ok();
     }
@@ -71,7 +71,7 @@ public class DeveloperController {
     /** 一键发送带 HMAC v2 签名的 Webhook 测试事件（hook_ping），返回对端状态码与耗时。 */
     @PostMapping("/config/test")
     public Map<String, Object> testHook(@RequestHeader("Authorization") String authorization) {
-        long uid = authHelper.currentUid(authorization);
+        String uid = authHelper.currentUid(authorization);
         DeveloperConfig c = devs.getByUser(uid);
         if (c == null || c.getHookUrl() == null || c.getHookUrl().isBlank()) {
             return ApiResult.err(40010, "webhook hook_url not configured");

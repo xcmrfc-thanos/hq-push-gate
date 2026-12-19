@@ -18,7 +18,7 @@ const UserVipPrefix = "user_vip:"
 // UserVipStore 权益读取（复核器/建连用）。
 type UserVipStore interface {
 	// PlanType 返回用户套餐（free|vip1|vip2|vip3）；无缓存/格式非法返回 ("", false)。
-	PlanType(ctx context.Context, uid int64) (string, bool)
+	PlanType(ctx context.Context, uid string) (string, bool)
 }
 
 // RedisUserVipStore UserVipStore 的 Redis 实现。
@@ -26,8 +26,8 @@ type RedisUserVipStore struct{ rdb *redis.Client }
 
 func NewRedisUserVipStore(rdb *redis.Client) *RedisUserVipStore { return &RedisUserVipStore{rdb: rdb} }
 
-func (s *RedisUserVipStore) PlanType(ctx context.Context, uid int64) (string, bool) {
-	v, err := s.rdb.Get(ctx, UserVipPrefix+strconv.FormatInt(uid, 10)).Result()
+func (s *RedisUserVipStore) PlanType(ctx context.Context, uid string) (string, bool) {
+	v, err := s.rdb.Get(ctx, UserVipPrefix+uid).Result()
 	if err != nil || v == "" {
 		return "", false
 	}
