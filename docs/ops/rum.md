@@ -52,7 +52,7 @@ VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 
 | 字段 | 类型 | 适用 type | 说明 |
 |---|---|---|---|
-| `app` | string | 全部 | `pc-web` / `h5`（服务端规整为小写 `[a-z0-9_-]{1,32}`，非法回落 `unknown`） |
+| `app` | string | 全部 | `pc-web` / `pc` / `h5` / `admin`（服务端白名单，其他值统一回落 `other`，防止公共端点高基数标签 DoS） |
 | `type` | string | 全部 | `page_load` / `first_screen` / `js_error` / `unhandledrejection` / `api_failure` |
 | `ts` | number | 全部 | 客户端时间戳（ms），服务端仅接收不用于计算 |
 | `path` | string | 全部 | 当前页面 pathname（前端已剥离 query，≤256） |
