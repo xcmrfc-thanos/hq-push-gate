@@ -18,6 +18,8 @@ class AuthServiceTest {
     private UserMapper users;
     private TokenService tokens;
     private LoginAttemptService attempts;
+    private RateLimiter rateLimiter;
+    private CaptchaVerifier captcha;
     private AuthService auth;
 
     @BeforeEach
@@ -25,7 +27,9 @@ class AuthServiceTest {
         users = Mockito.mock(UserMapper.class);
         tokens = Mockito.mock(TokenService.class);
         attempts = Mockito.mock(LoginAttemptService.class);
-        auth = new AuthService(users, tokens, attempts);
+        rateLimiter = Mockito.mock(RateLimiter.class);
+        captcha = Mockito.mock(CaptchaVerifier.class);
+        auth = new AuthService(users, tokens, attempts, rateLimiter, captcha);
     }
 
     private User user(String id, String rawPassword) {
@@ -65,6 +69,31 @@ class AuthServiceTest {
         assertEquals("access", out.get("access_token"));
         assertEquals("refresh", out.get("refresh_token"));
         verify(attempts).clear("alice");
+    }
+
+    @Test
+    void captchaFailureBlocksLoginBeforeCredentialCheck() {
+        doThrow(new RuleService.BadRequestException("captcha verification failed"))
+                .when(captcha).verify("bad-token", "1.2.3.4");
+        var ex = assertThrows(RuleService.BadRequestException.class,
+                () -> auth.login("alice", "secret1", "bad-token", "1.2.3.4"));
+        assertTrue(ex.getMessage().contains("captcha"));
+        verify(users, never()).findByUsername(anyString());
+        verify(attempts, never()).checkLocked(anyString());
+    }
+
+    @Test
+    void captchaAndRateLimitAppliedOnRegister() {
+        when(users.findByUsername("newuser")).thenReturn(null);
+        when(tokens.issueAccess(anyString())).thenReturn("a");
+        when(tokens.issueRefresh(anyString())).thenReturn("r");
+        doThrow(new RateLimiter.RateLimitExceededException(42))
+                .when(rateLimiter).checkAuthAccount("newuser");
+        var ex = assertThrows(RateLimiter.RateLimitExceededException.class,
+                () -> auth.register("newuser", "secret1", "tok", "1.2.3.4"));
+        assertEquals(42, ex.retryAfterSeconds());
+        verify(captcha).verify("tok", "1.2.3.4");
+        verify(users, never()).insert(any());
     }
 
     @Test

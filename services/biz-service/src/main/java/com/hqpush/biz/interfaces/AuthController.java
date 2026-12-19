@@ -5,9 +5,11 @@ import com.hqpush.biz.application.ApiResult;
 
 import com.hqpush.biz.application.TokenService;
 import com.hqpush.biz.domain.UserMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Map;
 
 /** 鉴权入口（POST /api/v1/auth/*，docs/04 §6）。 */
@@ -26,13 +28,35 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public Map<String, Object> register(@RequestBody Map<String, String> body) {
-        return ok(auth.register(body.get("username"), body.get("password")));
+    public Map<String, Object> register(@RequestBody(required = false) Map<String, String> body,
+                                        HttpServletRequest http) {
+        body = body == null ? Map.of() : body;
+        return ok(auth.register(body.get("username"), body.get("password"),
+                captchaToken(body), clientIp(http)));
     }
 
     @PostMapping("/login")
-    public Map<String, Object> login(@RequestBody Map<String, String> body) {
-        return ok(auth.login(body.get("username"), body.get("password")));
+    public Map<String, Object> login(@RequestBody(required = false) Map<String, String> body,
+                                     HttpServletRequest http) {
+        body = body == null ? Map.of() : body;
+        return ok(auth.login(body.get("username"), body.get("password"),
+                captchaToken(body), clientIp(http)));
+    }
+
+    /** 兼容字段名：captcha_token / captchaToken / turnstile_token / cf-turnstile-response。 */
+    static String captchaToken(Map<String, String> body) {
+        for (String k : List.of("captcha_token", "captchaToken", "turnstile_token", "cf-turnstile-response")) {
+            String v = body.get(k);
+            if (v != null && !v.isBlank()) {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    /** 仅取直连 remoteAddr；XFF 信任链由边缘/网关按可信代理列表处理（docs/ops/anti-abuse.md）。 */
+    static String clientIp(HttpServletRequest http) {
+        return http == null ? null : http.getRemoteAddr();
     }
 
     @PostMapping("/refresh")

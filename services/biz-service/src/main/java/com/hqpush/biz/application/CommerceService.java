@@ -59,12 +59,15 @@ public class CommerceService {
     private final UserMapper users;
     private final AuditMapper audit;
     private final VipCache cache;
+    private final RateLimiter rateLimiter;
 
-    public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache) {
+    public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
+                           RateLimiter rateLimiter) {
         this.vip = vip;
         this.users = users;
         this.audit = audit;
         this.cache = cache;
+        this.rateLimiter = rateLimiter;
     }
 
     /** 管理端发放/变更套餐（操作审计留痕，operator=管理端标识）。 */
@@ -89,8 +92,9 @@ public class CommerceService {
         return v;
     }
 
-    /** 自助绑定（用户面，JWT）：email/phone 严格格式校验（违规即 400）。 */
+    /** 自助绑定（用户面，JWT）：email/phone 严格格式校验（违规即 400）+ Redis 按账号/手机号限频。 */
     public void bindEmail(String userId, String email) {
+        rateLimiter.checkAccountAction(userId);
         if (email == null || !EMAIL.matcher(email).matches()) {
             throw new RuleService.BadRequestException("invalid email");
         }
@@ -98,9 +102,11 @@ public class CommerceService {
     }
 
     public void bindPhone(String userId, String phone) {
+        rateLimiter.checkAccountAction(userId);
         if (phone == null || !PHONE.matcher(phone).matches()) {
             throw new RuleService.BadRequestException("invalid phone (1[3-9]xxxxxxxxx)");
         }
+        rateLimiter.checkPhone(phone);
         users.updatePhone(userId, phone);
     }
 
@@ -108,6 +114,7 @@ public class CommerceService {
      *  channelDefault 可选（sms|email|dd|feishu，docs/10 §3.1）——绑定 IM 后即可切默认通道，
      *  打通 dispatcher 的 dd/feishu 路径（Step1 D10-3 死路径修复）。 */
     public void bindWebhooks(String userId, String dingtalk, String feishu, String channelDefault) {
+        rateLimiter.checkAccountAction(userId);
         dingtalk = safeWebhook(dingtalk);
         feishu = safeWebhook(feishu);
         String cd = channelDefault == null || channelDefault.isBlank() ? null : channelDefault.trim();

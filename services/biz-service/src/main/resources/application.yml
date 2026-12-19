@@ -20,6 +20,20 @@ mybatis:
 
 hq:
   profile: ${HQ_PROFILE:dev}
+  auth:
+    lockout:
+      max-failures: ${HQ_AUTH_LOCKOUT_MAX_FAILURES:5}
+      window-seconds: ${HQ_AUTH_LOCKOUT_WINDOW_SECONDS:900}
+      lock-seconds: ${HQ_AUTH_LOCKOUT_LOCK_SECONDS:900}
+  rate-limit:
+    auth-account-per-minute: ${HQ_RL_AUTH_ACCOUNT_PER_MIN:20}
+    account-action-per-minute: ${HQ_RL_ACCOUNT_ACTION_PER_MIN:60}
+    phone-per-hour: ${HQ_RL_PHONE_PER_HOUR:10}
+  captcha:
+    provider: ${HQ_CAPTCHA_PROVIDER:none} # none 仅 dev；prod 强制 turnstile
+    turnstile-secret: ${HQ_TURNSTILE_SECRET:}
+    verify-url: ${HQ_TURNSTILE_VERIFY_URL:https://challenges.cloudflare.com/turnstile/v0/siteverify}
+    timeout-ms: ${HQ_CAPTCHA_TIMEOUT_MS:3000}
   jwt:
     secret: ${HQ_JWT_SECRET:dev-jwt-secret}
     key-id: ${HQ_JWT_KEY_ID:k1} # 当前签发 kid（HQ_JWT_KEYS 非空时忽略）

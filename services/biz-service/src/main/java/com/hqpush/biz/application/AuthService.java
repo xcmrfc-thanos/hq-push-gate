@@ -18,14 +18,26 @@ public class AuthService {
     private final UserMapper users;
     private final TokenService tokens;
     private final LoginAttemptService loginAttempts;
+    private final RateLimiter rateLimiter;
+    private final CaptchaVerifier captcha;
 
-    public AuthService(UserMapper users, TokenService tokens, LoginAttemptService loginAttempts) {
+    public AuthService(UserMapper users, TokenService tokens, LoginAttemptService loginAttempts,
+                       RateLimiter rateLimiter, CaptchaVerifier captcha) {
         this.users = users;
         this.tokens = tokens;
         this.loginAttempts = loginAttempts;
+        this.rateLimiter = rateLimiter;
+        this.captcha = captcha;
     }
 
+    /** 兼容旧调用（无 captcha 参数；仅测试/内部使用，captcha provider=none 时等价）。 */
     public Map<String, Object> register(String username, String password) {
+        return register(username, password, null, null);
+    }
+
+    public Map<String, Object> register(String username, String password, String captchaToken, String clientIp) {
+        captcha.verify(captchaToken, clientIp);
+        rateLimiter.checkAuthAccount(username);
         if (username == null || username.isBlank() || password == null || password.length() < 6) {
             throw new RuleService.BadRequestException("invalid username or password");
         }
@@ -40,7 +52,14 @@ public class AuthService {
         return session(u.getId());
     }
 
+    /** 兼容旧调用（无 captcha 参数）。 */
     public Map<String, Object> login(String username, String password) {
+        return login(username, password, null, null);
+    }
+
+    public Map<String, Object> login(String username, String password, String captchaToken, String clientIp) {
+        captcha.verify(captchaToken, clientIp);
+        rateLimiter.checkAuthAccount(username);
         // 账号锁定：窗口内连续失败达阈值后直接拒绝（即使口令正确也需等待解锁）
         loginAttempts.checkLocked(username);
         User u = users.findByUsername(username);

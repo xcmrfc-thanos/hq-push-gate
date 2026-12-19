@@ -4,6 +4,7 @@ import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.ApiResult;
 import com.hqpush.biz.application.LoginAttemptService;
+import com.hqpush.biz.application.RateLimiter;
 import com.hqpush.biz.application.RuleService;
 import com.hqpush.biz.application.SecretStorageUnavailableException;
 import com.hqpush.biz.application.SubscribeService;
@@ -48,6 +49,15 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
     public Map<String, Object> accountLocked(LoginAttemptService.AccountLockedException e,
                                              jakarta.servlet.http.HttpServletResponse resp) {
+        resp.setHeader("Retry-After", String.valueOf(e.retryAfterSeconds()));
+        return ApiResult.err(42901, e.getMessage());
+    }
+
+    /** 账号/手机号限流（429 + Retry-After 秒，docs/11 §3.3）。 */
+    @ExceptionHandler(RateLimiter.RateLimitExceededException.class)
+    @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
+    public Map<String, Object> rateLimited(RateLimiter.RateLimitExceededException e,
+                                           jakarta.servlet.http.HttpServletResponse resp) {
         resp.setHeader("Retry-After", String.valueOf(e.retryAfterSeconds()));
         return ApiResult.err(42901, e.getMessage());
     }
