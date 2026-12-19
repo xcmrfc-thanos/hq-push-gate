@@ -1,7 +1,9 @@
 package com.hqpush.biz.interfaces;
 
+import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.ApiResult;
+import com.hqpush.biz.application.LoginAttemptService;
 
 import com.hqpush.biz.application.RuleService;
 import com.hqpush.biz.application.SubscribeService;
@@ -25,6 +27,29 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, Object> badRequest(Exception e) {
         return ApiResult.err(40010, e.getMessage());
+    }
+
+    /** 管理面鉴权失败（401）：区分 internal token（40103）与用户 JWT（40101）。 */
+    @ExceptionHandler(AdminGuard.UnauthorizedException.class)
+    @ResponseStatus(HttpStatus.UNAUTHORIZED)
+    public Map<String, Object> adminUnauthorized(AdminGuard.UnauthorizedException e) {
+        return ApiResult.err(e.code(), e.getMessage());
+    }
+
+    /** 已认证但非 ADMIN 角色（403）。 */
+    @ExceptionHandler(AdminGuard.ForbiddenException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public Map<String, Object> adminForbidden(AdminGuard.ForbiddenException e) {
+        return ApiResult.err(40300, e.getMessage());
+    }
+
+    /** 账号连续失败锁定（429 + Retry-After 秒）。 */
+    @ExceptionHandler(LoginAttemptService.AccountLockedException.class)
+    @ResponseStatus(HttpStatus.TOO_MANY_REQUESTS)
+    public Map<String, Object> accountLocked(LoginAttemptService.AccountLockedException e,
+                                             jakarta.servlet.http.HttpServletResponse resp) {
+        resp.setHeader("Retry-After", String.valueOf(e.retryAfterSeconds()));
+        return ApiResult.err(42901, e.getMessage());
     }
 
     @ExceptionHandler({AuthService.UnauthorizedException.class, java.security.GeneralSecurityException.class})

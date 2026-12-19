@@ -17,10 +17,12 @@ public class AuthService {
 
     private final UserMapper users;
     private final TokenService tokens;
+    private final LoginAttemptService loginAttempts;
 
-    public AuthService(UserMapper users, TokenService tokens) {
+    public AuthService(UserMapper users, TokenService tokens, LoginAttemptService loginAttempts) {
         this.users = users;
         this.tokens = tokens;
+        this.loginAttempts = loginAttempts;
     }
 
     public Map<String, Object> register(String username, String password) {
@@ -39,25 +41,33 @@ public class AuthService {
     }
 
     public Map<String, Object> login(String username, String password) {
+        // 账号锁定：窗口内连续失败达阈值后直接拒绝（即使口令正确也需等待解锁）
+        loginAttempts.checkLocked(username);
         User u = users.findByUsername(username);
-        if (u == null || !BCryptHash.verify(password, u.getPasswordHash())) {
+        if (u == null || u.getStatus() != 1 || !BCryptHash.verify(password, u.getPasswordHash())) {
+            loginAttempts.recordFailure(username);
             throw new UnauthorizedException("bad credentials");
         }
         // 存量哈希自动升级：旧 SHA-256 格式登录成功后 rehash 为 BCrypt
         if (BCryptHash.needsRehash(u.getPasswordHash())) {
             users.updatePasswordHash(u.getId(), BCryptHash.of(password));
         }
+        loginAttempts.clear(username);
         return session(u.getId());
     }
 
     public Map<String, Object> refresh(String refreshToken) {
-        String uid;
         try {
-            uid = tokens.verifyRefresh(refreshToken); // 含 Redis 白名单校验
+            TokenService.Session s = tokens.rotateRefresh(refreshToken);
+            return Map.of(
+                    "user_id", s.uid(),
+                    "access_token", s.accessToken(),
+                    "refresh_token", s.refreshToken());
+        } catch (TokenService.RefreshReuseException e) {
+            throw new UnauthorizedException("refresh token reuse detected");
         } catch (Exception e) {
             throw new UnauthorizedException("invalid refresh token");
         }
-        return session(uid); // issueRefresh 内原子覆盖白名单，旧 refresh token 立即失效
     }
 
     /**

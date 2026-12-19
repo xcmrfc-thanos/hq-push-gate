@@ -1,6 +1,6 @@
 package com.hqpush.biz.interfaces;
 
-import com.hqpush.biz.application.AdminService;
+import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.ApiResult;
 
 import com.hqpush.biz.application.CommerceService;
@@ -16,28 +16,28 @@ import java.util.Map;
 public class CommerceController {
 
     private final CommerceService commerce;
-    private final AdminService admin;
+    private final AdminGuard guard;
     private final AuthController authHelper;
 
-    public CommerceController(CommerceService commerce, AdminService admin, AuthController authHelper) {
+    public CommerceController(CommerceService commerce, AdminGuard guard, AuthController authHelper) {
         this.commerce = commerce;
-        this.admin = admin;
+        this.guard = guard;
         this.authHelper = authHelper;
     }
 
     // ---- 管理端 ----
 
     @PostMapping("/api/v1/admin/commerce/grant")
-    public Map<String, Object> grant(@RequestHeader(value = "X-Internal-Token", required = false) String token,
+    public Map<String, Object> grant(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                     @RequestHeader(value = "X-Internal-Token", required = false) String token,
                                      @RequestBody Map<String, Object> body) {
-        if (!admin.tokenOk(token)) {
-            throw new IllegalArgumentException("unauthorized");
-        }
+        // 鉴权：ADMIN JWT 或共享内部口令；操作人取自已认证主体，忽略请求体 operator（防伪审计）
+        AdminGuard.Principal principal = guard.requireAdmin(authorization, token);
         String userId = String.valueOf(body.get("userId"));
         String plan = String.valueOf(body.get("planType"));
         Date expire = body.get("expireTime") == null ? null
                 : new Date(Long.parseLong(String.valueOf(body.get("expireTime"))));
-        UserVip v = commerce.grant(userId, plan, expire, String.valueOf(body.getOrDefault("operator", "admin")));
+        UserVip v = commerce.grant(userId, plan, expire, principal.operator());
         return ApiResult.ok(v);
     }
 
