@@ -182,6 +182,24 @@ spec:
     initdb:
       database: hqpush
       owner: hqpush
+  # 备份与 PITR（docs/13 P0-5）：barmanObjectStore 持续归档 WAL + 每日基线备份；
+  # 桶/桶策略/IAM 由 infra/terraform/modules/s3 创建，Secret 由部署流水线注入（禁止入库）。
+  # ScheduledBackup CR 见 30-jobs/backup.yaml；恢复演练见 docs/ops/backup-restore.md。
+  backup:
+    retentionPolicy: "14d"
+    barmanObjectStore:
+      destinationPath: s3://hq-pg-backup/cnpg
+      s3Credentials:
+        accessKeyId:
+          name: backup-s3-credentials
+          key: access-key-id
+        secretAccessKey:
+          name: backup-s3-credentials
+          key: secret-access-key
+      wal:
+        compression: gzip
+      data:
+        compression: gzip
   storage:
     size: 100Gi
   resources:
