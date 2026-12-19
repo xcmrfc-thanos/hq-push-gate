@@ -1,5 +1,5 @@
 # Gitee Go 发布/部署流水线（docs/13 P0-6）：
-#   tag v<semver> 触发 → 校验 VERSION/Tag/迁移 → 构建并推送 9 个不可变镜像 →
+#   tag v<semver> 触发 → 校验 VERSION/Tag/迁移 → 构建并推送 12 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page） →
 #   预发（staging overlay）→ 生产（prod overlay，需人工审批令牌 PROD_DEPLOY_APPROVAL=approved）。
 # 所需 Secrets、Runner 工具、审批配置与回滚步骤见 docs/ops/cd.md。
 # 镜像仓库默认使用 Gitee/自建 registry 占位；与 GitHub release 一样强制不可变 tag：
@@ -43,7 +43,7 @@ stages:
       steps:
         - step: build@shell
           name: build_push_images
-          displayName: 构建并推送 9 个不可变镜像
+          displayName: 构建并推送 12 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page）
           commands:
             - |
               set -euo pipefail
@@ -82,6 +82,9 @@ stages:
               build_one biz-service deploy/docker/biz.Dockerfile
               build_one ai-query deploy/docker/ai.Dockerfile
               build_one web deploy/docker/web.Dockerfile
+              build_one db-backup scripts/backup/Dockerfile
+              build_one db-migrate scripts/migrate/Dockerfile
+              build_one status-page deploy/status-page/Dockerfile
 
   - stage:
       name: deploy-staging
@@ -108,10 +111,9 @@ stages:
               overlay="${tmp_root}/k8s/overlays/staging"
               (
                 cd "${overlay}"
-                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize edit set image "ghcr.io/hqpush/web=${registry}/hqpush/web:${release_tag}"
                 kustomize build . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
@@ -147,10 +149,9 @@ stages:
               overlay="${tmp_root}/k8s/overlays/prod"
               (
                 cd "${overlay}"
-                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize edit set image "ghcr.io/hqpush/web=${registry}/hqpush/web:${release_tag}"
                 kustomize build . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s

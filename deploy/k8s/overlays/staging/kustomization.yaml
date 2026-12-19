@@ -36,6 +36,12 @@ images:
     newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/web
     newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/db-backup
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/db-migrate
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/status-page
+    newTag: REPLACE_WITH_RELEASE_TAG
 # 预发保持 prod-like 的 fail-closed 配置（HQ_PROFILE=prod 才会触发缺失密钥启动失败），
 # 仅对 infra-endpoints 显式固化，避免基础清单漂移。
 patches:

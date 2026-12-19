@@ -36,6 +36,12 @@ images:
     newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/web
     newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/db-backup
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/db-migrate
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/status-page
+    newTag: REPLACE_WITH_RELEASE_TAG
 # 生产显式固化 HQ_PROFILE=prod（fail-closed 密钥校验），防止基础 ConfigMap 被误改。
 patches:
   - path: patch-prod-config.yaml

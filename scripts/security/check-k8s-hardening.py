@@ -160,7 +160,7 @@ def check_platform() -> None:
             err(f"Namespace/{ns}: 缺少 LimitRange")
 
 
-EXPECTED_IMAGES = (
+BASE_IMAGES = (
     "hq-gateway",
     "quote-push",
     "notify",
@@ -171,6 +171,8 @@ EXPECTED_IMAGES = (
     "ai-query",
     "web",
 )
+# staging/prod 额外包含 infra 的 30-jobs/50-edge 工具镜像（backup/migrate/status-page）
+TOOL_IMAGES = ("db-backup", "db-migrate", "status-page")
 
 
 def check_overlays() -> None:
@@ -199,7 +201,8 @@ def check_overlays() -> None:
         for item in k.get("images") or []:
             if isinstance(item, dict) and item.get("name"):
                 images[item["name"]] = item
-        for svc in EXPECTED_IMAGES:
+        expected_images = BASE_IMAGES + (TOOL_IMAGES if env in ("staging", "prod") else ())
+        for svc in expected_images:
             ref = f"ghcr.io/hqpush/{svc}"
             item = images.get(ref)
             if item is None:

@@ -1,7 +1,7 @@
 # 不可变版本发布流水线（docs/13 P0-6 & deploy/k8s/RUNBOOK-发布与回滚.md）：
 # - 推送 v* Tag（如 git tag -a v0.2.0 -m "..." && git push origin v0.2.0）自动触发；
 # - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本静态校验通过；
-# - 构建并推送 9 个服务镜像到 GHCR，强制使用不可变 tag v<semver>-<short-sha>（不覆盖 latest）。
+# - 构建并推送 12 个镜像（9 个业务服务 + db-backup/db-migrate/status-page）到 GHCR，强制使用不可变 tag v<semver>-<short-sha>（不覆盖 latest）。
 name: release
 
 on:
@@ -84,6 +84,15 @@ jobs:
             dockerfile: deploy/docker/biz.Dockerfile
             build_args: ""
             needs_mvn: true
+          - name: db-backup
+            dockerfile: scripts/backup/Dockerfile
+            build_args: ""
+          - name: db-migrate
+            dockerfile: scripts/migrate/Dockerfile
+            build_args: ""
+          - name: status-page
+            dockerfile: deploy/status-page/Dockerfile
+            build_args: ""
     steps:
       - uses: actions/checkout@v4
       - name: 打包 biz-service JAR
