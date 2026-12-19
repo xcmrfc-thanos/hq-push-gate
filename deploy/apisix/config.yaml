@@ -23,6 +23,7 @@ plugins:
   - prometheus
   - fault-injection
   - redirect # 维护模式跳转（deploy/apisix/maintenance-route.example.yaml）
+  - serverless-post-function # 网关注入可信 X-User-Id（仅用于剥离伪造头 + 从已验证 JWT 取 uid）
 
 plugin_attr:
   prometheus:

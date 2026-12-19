@@ -142,6 +142,50 @@ spec:
         type: jwtAuth
         jwtAuth: { key: hqweb-key }
       plugins:
+        # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约）
+        - name: serverless-post-function
+          enable: true
+          config:
+            functions:
+              - |
+                return function(conf, ctx)
+                  -- 剥离客户端伪造头（大小写不敏感），只允许网关注入可信 uid
+                  local spoof = { "X-User-Id", "X-User-ID", "X-Authenticated-User", "X-Auth-User", "X-Forwarded-User", "X-Uid" }
+                  for _, h in ipairs(spoof) do
+                    ngx.req.clear_header(h)
+                  end
+                  -- jwt-auth 已校验签名/exp（失败请求不会到达上游）；这里从 token payload 取 uid
+                  local token
+                  local auth = ngx.var.http_authorization
+                  if auth then
+                    token = auth:match("^[Bb]earer%s+(.+)$")
+                  end
+                  if not token then
+                    local args = ngx.req.get_uri_args()
+                    if args and type(args.token) == "string" then
+                      token = args.token
+                    end
+                  end
+                  if not token then return end
+                  local _, dot = token:find("%.", 1, true)
+                  if not dot then return end
+                  local rest = token:sub(dot + 1)
+                  local dot2 = rest:find("%.", 1, true)
+                  local payload_b64 = dot2 and rest:sub(1, dot2 - 1) or rest
+                  local b64 = payload_b64:gsub("%-", "+"):gsub("_", "/")
+                  local rem = #b64 % 4
+                  if rem > 0 then b64 = b64 .. string.rep("=", 4 - rem) end
+                  local payload = ngx.decode_base64(b64)
+                  if not payload then return end
+                  local cjson = require("cjson.safe")
+                  local obj = cjson.decode(payload)
+                  if type(obj) ~= "table" then return end
+                  if obj.typ and obj.typ ~= "access" then return end
+                  local uid = obj.uid or obj.sub
+                  if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
+                  if not uid:match("^[0-9a-fA-F%-]+$") then return end
+                  ngx.req.set_header("X-User-Id", uid)
+                end
         - name: limit-count
           enable: true
           config:

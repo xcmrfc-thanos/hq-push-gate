@@ -55,3 +55,30 @@ curl -s http://<apisix-pod-ip>:9091/apisix/prometheus/metrics | grep -E 'apisix_
 - 集群内 APISIX Ingress Controller 对 `ApisixUpstream` v2 CRD 的字段兼容（timeout/healthCheck/retries）需在目标集群 apply 时实测；
 - Redis 共享计数在真实多副本负载下的连接数/延迟；
 - 生产 Redis 认证口令注入与 ACL 收敛。
+
+## 5.可信 X-User-Id 注入（LLM 按用户配额契约，`docs/ops/llm-quota-uid.md`）
+
+`/api/v1/ai/*` 与单机短路径 `/ai/*`（Flink/K8s 无短路径）已接入 `serverless-post-function`（优先级晚于 `jwt-auth`/`proxy-rewrite`）与 `jwt-auth` 配合：
+
+1. **剥离客户端伪造头**：请求进入时清除 `X-User-Id`、`X-User-ID`、`X-Authenticated-User`、`X-Auth-User`、`X-Forwarded-User`、`X-Uid`（`ngx.req.clear_header` 大小写不敏感）；
+2. **从已验证 JWT 取 uid**：`jwt-auth` 校验签名/exp 失败时请求在进入上游前已返回 401；通过后 Lua 从 `Authorization: Bearer`（或 query `token`）解析 JWT payload，取 `uid`（缺省回退 `sub`；若带 `typ` 则必须为 `access`），校验 8~64 位 hex/`-` 后写入单一 `X-User-Id`；
+3. 客户端伪造头/不带 token/refresh token 不会注入 uid；`ai-query` 按 runtime 实现仅信任网关来源的合法 UUID `X-User-Id`，否则回退 IP 配额。
+
+配置位置：
+- standalone：`deploy/apisix/apisix.yaml` 的 `ai-query-api`、`ai-query` 路由 + `deploy/apisix/config.yaml` 插件白名单（`serverless-post-function`）；
+- K8s：`deploy/k8s/50-edge/apisix-routes.yaml` 的 `ai-query`（`ai-query-api`）路由 + `apisix-helm-values.yaml` 插件白名单；
+- 安全边界：`serverless-post-function` 仅允许由 Admin API/CRD 配置（公网 admin 仍 403），启用后在审核路由变更时需重点检查 Lua 内容；仅对 AI 路由启用，不影响其他路由。
+
+验证：
+```bash
+# 伪造 X-User-Id 不应生效（ai-query 侧观察配额键 = token uid）
+curl -s -X POST https://api.hqpush.example.com/api/v1/ai/parse \
+  -H "Authorization: Bearer <access_token>" -H "X-User-Id: 00000000-0000-0000-0000-000000000000" \
+  -H 'content-type: application/json' -d '{"text":"test"}'
+# 无/非法 token 应由 jwt-auth 返回 401，且不会转发到上游
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.hqpush.example.com/api/v1/ai/parse -H 'X-User-Id: forged'
+```
+
+## 6. 密钥轮换宽限（JWT/内部令牌，配合 `docs/ops/secrets-rotation.md`）
+
+详见 `docs/ops/secrets-rotation-gateway.md`：biz-service 以 JWT `kid` 密钥环先切双钥；APISIX `jwt-auth` consumer 目前为单 `secret`（每 consumer 一个密钥），网关在滚动窗口同步切到新 `secret`，旧 access token 在 ≤2h TTL 内首次 401 后由匿名 `/api/v1/auth/refresh` 换取新签 token 自愈；轮换窗口需监控 401 率并避免与发版/维护窗口叠加。`X-Internal-Token` 双令牌由 biz-service 接受新旧，网关侧 `/api/v1/admin/*` 仍 403，不受影响。

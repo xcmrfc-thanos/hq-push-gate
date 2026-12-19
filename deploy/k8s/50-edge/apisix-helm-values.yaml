@@ -20,6 +20,7 @@ configmap:
       - prometheus
       - fault-injection
       - redirect
+      - serverless-post-function
 plugins:
   - prometheus
   - jwt-auth
@@ -29,5 +30,6 @@ plugins:
   - proxy-rewrite
   - fault-injection
   - redirect
+  - serverless-post-function
 serviceMonitor:
   enabled: true # Prometheus Operator 采集网关指标
