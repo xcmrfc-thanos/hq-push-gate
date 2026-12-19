@@ -1,0 +1,161 @@
+# Gitee Go 发布/部署流水线（docs/13 P0-6）：
+#   tag v<semver> 触发 → 校验 VERSION/Tag/迁移 → 构建并推送 9 个不可变镜像 →
+#   预发（staging overlay）→ 生产（prod overlay，需人工审批令牌 PROD_DEPLOY_APPROVAL=approved）。
+# 所需 Secrets、Runner 工具、审批配置与回滚步骤见 docs/ops/cd.md。
+# 镜像仓库默认使用 Gitee/自建 registry 占位；与 GitHub release 一样强制不可变 tag：
+#   v<semver>-<short-sha>（不覆盖 latest）。
+name: cd
+displayName: 发布与多环境部署（staging → prod）
+triggers:
+  push:
+    tags:
+      include:
+        - "v*"
+
+stages:
+  - stage:
+      name: verify
+      displayName: 发布元数据校验
+      steps:
+        - step: build@shell
+          name: verify_release
+          displayName: VERSION/Tag/CHANGELOG + 迁移 + Dockerfile 校验
+          commands:
+            - |
+              set -euo pipefail
+              python3 scripts/migrate/verify_migrations.py
+              bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+              bash scripts/security/verify-pins.sh
+              ver="$(tr -d '[:space:]' < VERSION)"
+              short_sha="$(git rev-parse --short=7 HEAD)"
+              if [ -n "${GITEE_REF_TYPE:-}" ] && [ "${GITEE_REF_TYPE}" = "tag" ]; then
+                if [ "${GITEE_REF_NAME:-}" != "v${ver}" ]; then
+                  echo "ERROR: Git tag (${GITEE_REF_NAME:-}) != VERSION (v${ver})" >&2
+                  exit 1
+                fi
+              fi
+              echo "RELEASE_VERSION=${ver}"
+              echo "RELEASE_TAG=v${ver}-${short_sha}"
+
+  - stage:
+      name: build-images
+      displayName: 构建、扫描、SBOM 与签名
+      steps:
+        - step: build@shell
+          name: build_push_images
+          displayName: 构建并推送 9 个不可变镜像
+          commands:
+            - |
+              set -euo pipefail
+              ver="$(tr -d '[:space:]' < VERSION)"
+              short_sha="$(git rev-parse --short=7 HEAD)"
+              release_tag="v${ver}-${short_sha}"
+              registry="${{ secrets.REGISTRY_HOST }}"
+              if [ -z "${registry}" ]; then echo "ERROR: secrets.REGISTRY_HOST 未配置（见 docs/ops/cd.md）" >&2; exit 1; fi
+              echo "${{ secrets.REGISTRY_PASSWORD }}" | docker login "${registry}" \
+                -u "${{ secrets.REGISTRY_USERNAME }}" --password-stdin
+              build_one() {
+                local name="$1" dockerfile="$2" build_arg="${3:-}"
+                local image="${registry}/hqpush/${name}"
+                local args=()
+                if [ -n "${build_arg}" ]; then args+=(--build-arg "CMD_PATH=${build_arg}"); fi
+                docker build -f "${dockerfile}" "${args[@]}" -t "${image}:${release_tag}" -t "${image}:v${ver}" .
+                docker push "${image}:${release_tag}"
+                docker push "${image}:v${ver}"
+                scripts/security/scan.sh --image "${image}:${release_tag}" --severity HIGH,CRITICAL --exit-code 0 --output "artifacts/trivy-${name}.txt"
+                scripts/security/sbom.sh --image "${image}:${release_tag}" --format cyclonedx-json --output "artifacts/sbom-${name}.cdx.json"
+                if command -v cosign >/dev/null 2>&1; then
+                  cosign sign --yes "${image}:${release_tag}"
+                  cosign sign --yes "${image}:v${ver}"
+                else
+                  echo "WARN: cosign 未安装，跳过签名（发布流水线 Runner 必须预装 cosign，见 docs/ops/cd.md）" >&2
+                fi
+              }
+              mkdir -p artifacts
+              build_one hq-gateway deploy/docker/go.Dockerfile services/hq-gateway/cmd/hq-gateway
+              build_one quote-push deploy/docker/go.Dockerfile services/quote-push/cmd/quote-push
+              build_one notify deploy/docker/go.Dockerfile services/notify/cmd/notify
+              build_one ws-gateway deploy/docker/go.Dockerfile services/ws-gateway/cmd/ws-gateway
+              build_one ingest-worker deploy/docker/go.Dockerfile services/ingest-worker/cmd/ingest-worker
+              build_one outbox-publisher deploy/docker/go.Dockerfile services/outbox-publisher/cmd/outbox-publisher
+              (cd services/biz-service && mvn -q -DskipTests package)
+              build_one biz-service deploy/docker/biz.Dockerfile
+              build_one ai-query deploy/docker/ai.Dockerfile
+              build_one web deploy/docker/web.Dockerfile
+
+  - stage:
+      name: deploy-staging
+      displayName: 部署 staging
+      steps:
+        - step: build@shell
+          name: deploy_staging
+          displayName: kustomize 渲染 staging overlay 并发布
+          commands:
+            - |
+              set -euo pipefail
+              ver="$(tr -d '[:space:]' < VERSION)"
+              short_sha="$(git rev-parse --short=7 HEAD)"
+              release_tag="v${ver}-${short_sha}"
+              registry="${{ secrets.REGISTRY_HOST }}"
+              tmp_kubeconfig="$(mktemp)"
+              trap 'rm -f "${tmp_kubeconfig}"' EXIT
+              umask 077
+              printf '%s' "${{ secrets.KUBECONFIG_STAGING }}" > "${tmp_kubeconfig}"
+              export KUBECONFIG="${tmp_kubeconfig}"
+              tmp_root="$(mktemp -d)"
+              trap 'rm -rf "${tmp_root}" "${tmp_kubeconfig}"' EXIT
+              cp -R deploy/k8s "${tmp_root}/k8s"
+              overlay="${tmp_root}/k8s/overlays/staging"
+              (
+                cd "${overlay}"
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
+                  kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
+                done
+                kustomize edit set image "hqpush/web=${registry}/hqpush/web:${release_tag}"
+                kustomize build . | kubectl apply -f -
+              )
+              kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
+              kubectl -n ns-ai rollout status deploy/ai-query --timeout=180s
+              kubectl -n ns-push rollout status deploy/notify deploy/ws-gateway --timeout=180s
+
+  - stage:
+      name: deploy-prod
+      displayName: 部署 prod（人工审批）
+      steps:
+        - step: build@shell
+          name: deploy_prod
+          displayName: 审批校验 + kustomize 渲染 prod overlay 并发布
+          commands:
+            - |
+              set -euo pipefail
+              if [ "${{ secrets.PROD_DEPLOY_APPROVAL }}" != "approved" ]; then
+                echo "ERROR: prod 发布需人工审批：请在 Gitee Go 生产环境/审批步骤确认后设置 PROD_DEPLOY_APPROVAL=approved（见 docs/ops/cd.md）" >&2
+                exit 1
+              fi
+              ver="$(tr -d '[:space:]' < VERSION)"
+              short_sha="$(git rev-parse --short=7 HEAD)"
+              release_tag="v${ver}-${short_sha}"
+              registry="${{ secrets.REGISTRY_HOST }}"
+              tmp_kubeconfig="$(mktemp)"
+              trap 'rm -f "${tmp_kubeconfig}"' EXIT
+              umask 077
+              printf '%s' "${{ secrets.KUBECONFIG_PROD }}" > "${tmp_kubeconfig}"
+              export KUBECONFIG="${tmp_kubeconfig}"
+              tmp_root="$(mktemp -d)"
+              trap 'rm -rf "${tmp_root}" "${tmp_kubeconfig}"' EXIT
+              cp -R deploy/k8s "${tmp_root}/k8s"
+              overlay="${tmp_root}/k8s/overlays/prod"
+              (
+                cd "${overlay}"
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
+                  kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
+                done
+                kustomize edit set image "hqpush/web=${registry}/hqpush/web:${release_tag}"
+                kustomize build . | kubectl apply -f -
+              )
+              kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
+              kubectl -n ns-ai rollout status deploy/ai-query --timeout=180s
+              kubectl -n ns-push rollout status deploy/notify deploy/ws-gateway --timeout=180s
+              kubectl -n ns-offline rollout status deploy/ingest-worker deploy/outbox-publisher --timeout=180s
+              kubectl -n ns-realtime rollout status deploy/hq-gateway deploy/quote-push --timeout=180s
+              kubectl -n ns-web rollout status deploy/web --timeout=180s
