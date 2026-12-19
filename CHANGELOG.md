@@ -28,6 +28,13 @@
 - **ws-gateway 消费侧 fencing（ADR-046）**：`SlotConsumer` 增加租约归属校验（每秒最多一次读取 Redis `gwslease:{slot}` 校验 `gateway_id` + `fencing_token`），旧实例消息丢弃并计入 stale 指标；`WsPushMsg` 契约保持冻结不加 token 字段。
 - **W3C traceparent 与 OTel Collector/Tempo 接线**：Go `obs` / Java `TraceFilter` / Python `ai-query` HTTP 入口兼容 `traceparent` 并在响应与 Kafka 头同时写 `X-Trace-Id`+`traceparent`；新增 `observability/otel-collector`、`observability/tempo` 配置、Compose/K8s 清单与 Grafana Tempo 数据源。
 - **生产配置固化**：`kafkax.NewWriter` 回归测试固定 `acks=all`/Snappy/批量参数；`docs/13` 明确游标行锁与 `kafka-go` 无幂等生产者的约束及剩余基础设施项。
+
+### Added（2026-12-19 全量待办波）
+- **基础设施/备份**：`scripts/backup/backup.sh` 支持 full/pg_basebackup + SHA256SUMS/manifest + S3/保留/失败 webhook；`scripts/restore/restore.sh` 恢复演练；`30-jobs/backup.yaml`（CNPG ScheduledBackup + backup-logical CronJob）、`migrate-job.yaml`；`operators-cr` barmanObjectStore/Flink HA/S3 Secret；`infra/terraform` VPC/DNS/RDS/S3 骨架；`40-stateful/pgbouncer.yaml` 接入；`docs/ops/backup-restore.md` 等。
+- **TLS/状态页/网关加固**：`50-edge/cert-manager.yaml`（ClusterIssuer/Certificate/ApisixTls）、`deploy/status-page` + maintenance 路由/开关；APISIX upstream 健康检查/超时/重试、Redis 共享 `limit-count`、`/api/v1/ai/*` 可信 `X-User-Id` 注入、匿名 `/api/v1/rum` 路由。
+- **迁移/CI/CD/供应链**：`scripts/migrate/apply.sh` 数值排序/事务/advisory lock/checksum/drift 预检 + `verify_migrations.py` 校验 PG/CK/Doris；`.gitee/workflows/{ci,cd}.yml` + `.github/workflows` 更新；基础镜像 digest pin（含工具镜像）；`scripts/security/{verify-pins,scan,sbom}.sh`；13 镜像矩阵含 `rum-collector`；staging/prod overlay 不可变 tag/补丁与安全上下文/LimitRange/成本标签；Chaos Mesh 清单与压测脚本/HPA values。
+- **可观测性**：Loki+Alloy（Compose/K8s/14d 保留/Grafana datasource）；完整告警（APISIX SLI/磁盘/证书/备份/CNPG/配额/RUM/拨测/熔断）；Grafana 口令 external Secret/env fail-fast；blackbox 外网拨测；`services/rum-collector` + PC/H5 RUM 埋点；on-call/stop-loss/postmortem 文档。
+- **运行时韧性/安全**：`packages/resilience`（熔断/超时/Prometheus）、`packages/featureflags`（百分比/用户哈希灰度）、ws-gateway 连接上限/服务端 ping/SIGTERM 摘流、ai-query JSON 日志 + OTel span/span link + trusted-proxy XFF + 每用户 LLM 配额、Go 6 服务 OTel SDK/OTLP + HTTP/Kafka span、notify PII 脱敏/终态清理/安全非零额度/user-data 内部端点、biz-service JSON 日志 + `micrometer-registry-prometheus`、PG V3 索引与 Doris V2 90d TTL、JWT kid 密钥环/双内部令牌/账号锁定/refresh 轮换/RBAC/captcha/限频/账号导出删除/明文 secret 回填端点。
 - **文档**：`docs/04` 补充 Tick 累计量额与 1m K 线差值口径；`docs/13` 更新已修复项与仍存缺口。
 
 ---

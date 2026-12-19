@@ -105,12 +105,12 @@
 | **P0-1** | 运维接口 `/api/v1/admin/*` 公网暴露 + K8s 缺 `HQ_INTERNAL_TOKEN` / `HQ_PROFILE=prod` | ✅ **已于 2026-12-15 Phase 1（P1-4）修复** | APISIX 403 阻断 + K8s `HQ_PROFILE=prod` + Secret 注入 |
 | **P0-2** | 密码哈希固定盐 SHA-256 | ✅ **已于 12-01 `4edcd50` 修复**（BCrypt cost=12 + 旧哈希登录自动 rehash） | 同步回写 `docs/13` 销项 |
 | **P0-3** | 网络隔离（K8s NetworkPolicy、compose 暴露、Webhook SSRF 重定向/DNS 重绑定） | ✅ **仓库侧已收口（2026-12-15）**：compose 收敛 `127.0.0.1`、Webhook/IM 禁重定向、K8s `network-policies.yaml` 屏蔽私网与云元数据 | 云侧固定出口 IP 与 CNI 实测留作上线集群核验 |
-| **P0-4** | 告警链路断（Alertmanager 占位地址、3 服务缺采集、无日志采集） | ◐ **全服务 Prometheus 采集与探针已补齐（2026-12-15）** | 生产 Alertmanager Webhook URL 与集群日志采集随上线集群注入 |
-| **P0-5** | 备份仅手动本机，缺定时/异地/PITR/恢复演练 | ❌ 待集群落地 | 排入 **U3 上线前基础设施批**（K8s 备份 CronJob + 对象存储归档） |
-| **P0-6** | 无 CD、无 staging/prod overlay、镜像固定 `0.1.0`、Gitee 无流水线 | ◐ **`staging`/`prod` overlay 与 `RUNBOOK-发布与回滚.md` 已落地（2026-12-15）** | Gitee CD 流水线按托管环境配置 |
+| **P0-4** | 告警链路断（Alertmanager 占位地址、3 服务缺采集、无日志采集） | ✅ **仓库侧已收口（2026-12-19 全量待办波）**：全服务指标/探针 + Loki/Alloy 日志采集 + 完整告警（APISIX SLI/磁盘/证书/备份/Kafka lag/Flink/RUM/拨测）+ biz-service Prometheus 依赖 | 生产 Alertmanager Webhook URL 与真实集群观测栈验证（外部注入） |
+| **P0-5** | 备份仅手动本机，缺定时/异地/PITR/恢复演练 | ✅ **仓库侧已收口（2026-12-19 全量待办波）**：`backup.sh` full/basebackup/S3/保留/失败 webhook + `restore.sh` 演练 + CNPG `ScheduledBackup`/CronJob + `barmanObjectStore` + docs/ops/backup-restore.md | 真实对象存储凭据、PITR 与恢复演练上集群执行（外部） |
+| **P0-6** | 无 CD、无 staging/prod overlay、镜像固定 `0.1.0`、Gitee 无流水线 | ✅ **仓库侧已收口（2026-12-19 全量待办波）**：Gitee `.gitee/workflows/{ci,cd}.yml`、GitHub CI/release、13 镜像矩阵（Trivy/SBOM/cosign）、staging/prod overlay 不可变 tag/审批门、CD 复制层级修复 | 真实 Gitee Go Runner/Secrets/KUBECONFIG/审批与发布演练（外部） |
 | **P0-7** | 附录 1~4 数据正确性缺陷（outbox 死信、notify 重投丢消息、主键撞键、配额并发） | ✅ **已于 12-01 `4edcd50` 全部修复**（含附录 5~6 与 Token 吊销；附录 7 于 `7f5b49d` 修复） | 已清零 |
 | **P0-8** | Spring Boot 3.4.2 EOL + 中间件镜像升级 | ✅ **已升级（`5ca0357` + ADR-043）**：Spring Boot `3.5.16` LTS、Go `1.27.4`、OLTP 全量迁移 **PostgreSQL 18**、缓存升级 **Redis 8** | 已清零 |
-| **P0-9** | TLS 自动签发监控 + 状态页/维护页 | ❌ 待修复 | 排入 **U3 上线前基础设施批**（cert-manager Issuer/Certificate 清单 + 网关维护开关） |
+| **P0-9** | TLS 自动签发监控 + 状态页/维护页 | ✅ **仓库侧已收口（2026-12-19 全量待办波）**：cert-manager ClusterIssuer/Certificate/ApisixTls、状态页/维护页 + maintenance ConfigMap/route/toggle、证书到期与备份失败告警 | 真实域名 DNS/ACME 签发与集群实测（外部） |
 
 ### 5.2 `docs/12` 历史功能尾项与环境验证项归口
 
@@ -119,8 +119,14 @@
 | Python 422 校验错误信封 | ✅ **已于 2026-12-15 Phase 1（P1-1）收口**（`RequestValidationError` → HTTP 400 + `{code:40001,msg}`） |
 | T1 日频评估收尾（收盘聚合 + 指标评估） | ✅ **已于 2026-12-15 Phase 2（P2-1）收口**（`compute_daily_indicators.py` 1m 收盘聚合 + 指标宽表 `V3__screener_wide_tables.sql`） |
 | `once` 闭环 / 交易时段 `session` 生效 / 涨停 ST 档（5%） | ✅ **`once`/`session`/`expire_at` 已在 Flink `RuleMatchFunction` 与策略雷达落地（2026-12-15）**；ST 识别已入 `symbol_meta.is_st` |
-| per-user LLM 日配额（替代按伪造风险的 XFF IP 限额） | 待网关透传 uid 后启用（当前维持全局 + 单 IP 日配额） |
+| per-user LLM 日配额（替代按伪造风险的 XFF IP 限额） | ✅ **已落地（2026-12-19）**：APISIX jwt-auth 后注入可信 `X-User-Id`（剥离伪造头），ai-query 仅信任 trusted proxy + `LLM_DAILY_PER_USER=100`，key `llm:quota:user:{uid}:{date}`；无 uid 时回退每 IP/全局配额（`docs/ops/llm-quota-uid.md`） |
 | WS 非法帧错误提示帧 & 开发者 WS 事件报文规范 | ✅ **WS 错误帧 `{type:"error", data:{code,msg}}` 已在 `ws-gateway` 落地（2026-12-15）** |
 | 死信队列重放工具 | ✅ **已落地（2026-12-15）**：`scripts/ops/replay_dlq.py`（outbox 死信重放）+ PC 端投递日志单条重放 |
 | `benchmark-small/large` 集群压测、K8s Operator CR 集群实测、深历史回填、真实商用短信验证 | **保留在 U3 集群验收队列**（依赖多节点集群与外部凭据） |
 | MiniQMT 源、真实支付对接、Doris 过早启用 | **维持暂缓 / 不做**（符合当前“不做交易、CK 单 OLAP 优先”定位） |
+
+### 5.3 2026-12-19 全量待办波收口与剩余外部项
+
+五路分支（infra / ci / obs / bizsec / runtime）已集成至 master 并通过独立校验，覆盖：备份/PITR 清单与恢复脚本、cert-manager + 状态页/维护页、APISIX 健康检查/超时/重试/Redis 共享限流/可信 `X-User-Id`/RUM 路由、迁移加固与 K8s Job、Terraform/S3/Flink HA/PgBouncer、Gitee CI/CD + 供应链（digest pin/Trivy/SBOM/cosign）、工作负载安全上下文/LimitRange/成本标签/Chaos/负载/HPA、Loki+Alloy 日志、完整告警与 Grafana 外部口令、blackbox 外网拨测、RUM 采集服务与 PC/H5 埋点、值班/止损/复盘文档、认证锁定/refresh 轮换/RBAC/密钥轮换/captcha/限频/PII 导出删除/保留期清理/JSON 日志、共享熔断/超时/特性开关/ws-gateway 连接上限与摘流/ai-query+Go OTel Span/可信 XFF/每用户 LLM 配额、对象数据内部导出删除与 notify 安全额度/PII 脱敏。
+
+**剩余仅外部/云侧验证**（详见 `docs/13` 文末）：真实 AWS/Terraform/CNPG/PgBouncer/Strimzi/Flink CR apply、真实域名 ACME/cert-manager、真实对象存储/PITR/恢复演练、Gitee Runner/Secrets/审批与发布演练、真实多地域拨测/RUM 域名、生产 Alertmanager 接收渠道、真实 Flink/kafka-exporter/cert-manager/CNPG 指标名核对、真实短信/邮件/LLM/行情源凭据、节点 nofile/sysctl 下发、真实 Chaos/压测执行、手机号/邮箱静态加密与外部密钥管理、Java OTel Agent 完整 Span、云账单/Kubecost 成本指标。

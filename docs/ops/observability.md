@@ -69,9 +69,9 @@
 ### 3.2 已知缺口（需服务代码或外部组件补齐，不在本次观测配置范围）
 
 1. **Go 服务级 HTTP 错误率/延迟直方图缺失**：`packages/obs` 只提供 `/healthz`、`/readyz`、`/metrics` 与业务 Counter，没有通用 HTTP 请求中间件指标。当前 `hq-edge-sli` 用 APISIX 边缘指标覆盖公网 API；内部服务间调用与 WS 的延迟尚无直方图。后续需在 `packages/obs` 增加 `http_server_request_duration_seconds`/`http_server_requests_total` 并在各服务 Gin 链挂载后，再把 `hq-edge-sli` 扩到服务级。
-2. **biz-service `/actuator/prometheus` 依赖缺失**：`services/biz-service/pom.xml` 仅引入 `spring-boot-starter-actuator`，未引入 `micrometer-registry-prometheus`；Spring Boot 3.5 下 `/actuator/prometheus` 会被暴露但无 Prometheus 注册表（或 404），可能导致 `up{job="biz-service"}` 长期为 0 并误触发 `ServiceDown`。需在 biz-service 增加 `io.micrometer:micrometer-registry-prometheus`（runtime）依赖，或临时把 Prometheus job 的 `metrics_path` 指向可用的 `/actuator/health`（不建议作为长期方案）。
+2. ~~biz-service `/actuator/prometheus` 依赖缺失~~ → **✅ 已修复（2026-12-19）**：`services/biz-service/pom.xml` 已加 `io.micrometer:micrometer-registry-prometheus`（Boot 管理版本），`PrometheusEndpointTest` 覆盖 scrape 输出与 `management.endpoints.web.exposure.include` 含 `prometheus`。
 3. **ai-query 指标**：仅有 `llm_upstream_requests_total`/`llm_upstream_seconds` 与 `/metrics`，无 HTTP 层错误率/延迟；同上。
-4. **Java/Python 文本日志**：Loki 可检索但字段未结构化；Go/Flink 已是 JSON 日志。
+4. ~~Java/Python 文本日志~~ → **✅ 已修复（2026-12-19）**：Go/Python（ai-query）/Java（biz-service）/Flink 均已 JSON 结构化日志并经 Loki+Alloy 采集（见 docs/ops/logging-json.md）。
 5. **生产 Alertmanager Webhook**：`observability/alertmanager/alertmanager.yml` 仍为本地占位 URL，需按环境注入真实通知渠道（钉钉/企微/PagerDuty）。
 6. **Flink/kafka-exporter 指标名**：需在真实 Flink 1.20 / kafka-exporter v1.9.0 运行时用 `curl :9250/metrics` / `:9308/metrics` 再做一次抓取核对（当前规则已做兼容写法）。
 7. **Cost/预算指标**：`hq-cost-budget` 的预算类规则需接入云账单导出或 Kubecost/OpenCost 指标后再按实际名启用（占位指标见规则内注释）。

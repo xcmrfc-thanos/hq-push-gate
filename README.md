@@ -43,14 +43,14 @@
 - 🛰️ **多源行情接入** — 东财快照 / MiniQMT / 内置模拟源 / HTTP 被动接入四路并存，自动容灾切换；协议清洗、Protobuf 标准化；Kafka 瞬断后指数退避自愈（1s→30s），网关进程不退出。
 - ⚡ **Flink 流式计算** — K 线窗口聚合、TA-Lib 技术指标、**百万规则 KeyedState 匹配**；broadcast 流秒级热更新规则；防抖冷却 + at-least-once 幂等；2 JM HA。
 - 🚀 **快照扇出引擎** — quote-push 内存聚合最新价，200ms 合并窗口刷 Redis 热快照，固定槽位路由扇出至 `ws_push`；K 线闭合独立消费组推送，订阅即回补当前 bar。
-- 📡 **海量长连接** — ws-gateway 单实例 20 万连接，HPA 按连接数弹性扩缩，drain 帧 + preStop 优雅下线；订阅/心跳/背压/分级推送全链路内建。
+- 📡 **海量长连接** — ws-gateway 连接上限/服务端 ping/keepalive/SIGTERM 摘流与 preStop 优雅下线（运行时默认上限 20 万，K8s 2Gi 预算配置 5 万并可通过 env/overlay 调整），HPA 按连接数弹性扩缩；订阅/心跳/背压/分级推送全链路内建。
 - 🎟️ **行情权益门控** — free/vip 差频推送（10s vs 3s）+ K 线周期白名单；Redis 套餐缓存 + 5 分钟在线复核，降级与封号下一周期自动生效。
 - 💌 **可靠投递语义** — alert-inbox 状态机（PENDING/SENT/ACKED/EXPIRED）；ACK 确认 + 断线 cursor 补拉；四渠道适配器（邮件/IM/短信/Webhook）带熔断和指数退避重试，失败进可观测死信。
 - 🛡️ **开放平台** — AK/SK 接入 + 防重放签名；应用 CRUD + WS ticket 换取；边缘 JWT 门控；`/open/v1` 独立告警订阅面向第三方开放。
 - 💳 **商业化闭环** — 套餐/配额/计量/`user_vip` 写路径（grant、到期降级、planOf 回填）全链路实现；管理端可视化运营。
 - 🤖 **AI 智能选股** — LLM 网关多渠道配置化；NL2Condition 白名单条件模型（防幻觉、数值有界）→ 参数化 SQL 查 ClickHouse；支持价格/涨跌幅/成交量/成交额/涨跌幅区间五类条件自然语言解析；few-shot 数据飞轮越用越准；结果缓存 30 分钟。
 - 🔒 **安全加固** — BCrypt(cost=12) 口令哈希；JWT access/refresh 双 token + jti 吊销（access 黑名单 + refresh uid→hash 白名单）；WS ticket GETDEL 原子防重放；outbox 幂等投递；PostgreSQL 18 主键统一 UUIDv7（`uuidv7()`，标准带横线字符串）防枚举与并发撞键。
-- 🧪 **工程质量** — CI 四门禁（Go/Java/Python/Web）；buf/Protobuf 契约冻结 + ADR 治理；PostgreSQL 18 / ClickHouse 版本化迁移；Prometheus + Grafana 指标与告警。
+- 🧪 **工程质量** — CI 四门禁（Go/Java/Python/Web）+ Gitee Go CD（13 镜像、Trivy/SBOM/cosign）；buf/Protobuf 契约冻结 + ADR 治理；PostgreSQL 18 / ClickHouse 版本化迁移与加固；Prometheus/Grafana 告警 + Loki/Alloy 日志 + OTel/Tempo 链路 + blackbox 拨测 + RUM。
 
 ## 🏗️ 总体架构
 
@@ -134,13 +134,13 @@ WS 行情通道按 `user_vip.plan_type` 差频（per-conn 合并帧，丢旧保�
 |---|---|
 | `proto/` | 公共消息契约（buf 生成，`make proto-gen`） |
 | `packages/` | Go 共享包（contract、kafkax、obs、configx、httpx、secretx 等）+ 前端共享（@hq/api-client、@hq/web-core） |
-| `services/` | hq-gateway、quote-push、notify、ws-gateway、ingest-worker、outbox-publisher、biz-service（Java） |
+| `services/` | hq-gateway、quote-push、notify、ws-gateway、ingest-worker、outbox-publisher、biz-service（Java）、rum-collector |
 | `flink/` | Flink 规则/K 线作业（Java 17 · Flink 1.20.5） |
 | `apps/` | pc-web（React 19 + AntD + KLineCharts）、h5（React 19 + AntD Mobile）、admin（管理端） |
 | `bench/` | tick 模拟源、WS 压测客户端 |
 | `deploy/` | docker-compose（U0）、k8s、APISIX、初始化脚本 |
 | `migrations/` | PostgreSQL 18 / ClickHouse 版本化迁移 |
-| `observability/` | Prometheus / Grafana 配置 |
+| `observability/` | Prometheus / Grafana / Alertmanager / Loki+Alloy / OTel Collector + Tempo / blackbox 配置 |
 | `scripts/` | K 线回填、对账、迁移 apply、备份/恢复、契约同步 |
 | `ai-query/` | AI 智能选股（NL2Condition + runner + 回归集，FastAPI） |
 | `docs/assets/` | banner / 架构图 / 主链路图（SVG 矢量源文件 + APNG 动图 + 2x PNG 静帧） |
@@ -230,10 +230,9 @@ C→S {"type":"ack","deliveryId":"..."}              # 断线后 GET /api/v1/ale
 
 | 段 | 分配 |
 |---|---|
-| 23001–23020 | 基础设施：PostgreSQL 18 23001 · Redis 8 23002 · Kafka 23003 · CK 23004/23005 · Flink UI 23006 · Prometheus 23007 · Grafana 23008 · Alertmanager 23009 · APISIX 23010/23011/23012 |
-| 23021–23026 | 业务服务：hq-gateway 23021 · quote-push 23022 · notify 23023 · ws-gateway 23024 · outbox-publisher 23025 · biz-service 23026 |
-| 23031–23032 | 前端 dev：pc-web 23031 · h5 23032 |
-| 23041 | ai-query（NL2Condition，FastAPI） |
+| 23001–23020 | 基础设施：PostgreSQL 18 23001 · Redis 8 23002 · Kafka 23003 · CK 23004/23005 · Flink UI 23006 · Prometheus 23007 · Grafana 23008 · Alertmanager 23009 · APISIX 23010/23011/23012 · Doris 23013/23014 |
+| 23021–23027 | 业务服务：hq-gateway 23021 · quote-push 23022 · notify 23023 · ws-gateway 23024 · outbox-publisher 23025 · biz-service 23026 · ingest-worker 23027 |
+| 23030–23043 | 观测/边缘：Flink JM metrics 23030 · Flink TM metrics 23031 · 前端 dev pc-web 23031/h5 23032（本机） · Kafka Exporter 23033 · OTel Collector 23034/23035 · Tempo 23036 · Loki 23037 · Alloy 23038 · blackbox 23039 · status-page 23040 · ai-query 23041 · node-exporter 23042 · rum-collector 23043 |
 
 ### APISIX 边缘网关（U1）
 
