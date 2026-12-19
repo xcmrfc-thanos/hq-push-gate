@@ -1,5 +1,5 @@
 # Prometheus 告警与记录规则（docs/08 §7.1：死信增长、lag、推送成功率、服务下线必须可告警）
-# 注意：消费 lag 类告警（Kafka lag 水位）需 kafka_exporter，U1 接入后补充 lag 规则。
+# Kafka lag / 副本健康由 kafka-exporter（:23033 / :9308）提供。
 groups:
   # ---- 服务可用性 ----
   - name: hq-availability
@@ -148,3 +148,60 @@ groups:
         annotations:
           summary: "Flink 指标准入抓取失败 ({{ $labels.job }})"
           description: "Flink JM/TM metrics reporter 不可达，检查作业是否运行及 9250 端口。"
+
+  # ---- Kafka 消费 lag 与副本健康（kafka-exporter）----
+  - name: hq-kafka
+    rules:
+      - alert: KafkaExporterDown
+        expr: up{job="kafka-exporter"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "kafka-exporter 不可达"
+          description: "kafka-exporter 超过 2 分钟无法抓取，消费 lag 与副本健康将失去监控。"
+
+      - alert: KafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka 消费组积压 ({{ $labels.consumergroup }}/{{ $labels.topic }})"
+          description: "消费组 {{ $labels.consumergroup }} 在 topic {{ $labels.topic }} 的 lag 持续 10 分钟 >1000。"
+
+      - alert: KafkaConsumerLagCritical
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 10000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka 消费组严重积压 ({{ $labels.consumergroup }}/{{ $labels.topic }})"
+          description: "消费组 {{ $labels.consumergroup }} 在 topic {{ $labels.topic }} 的 lag 持续 5 分钟 >10000，需检查消费端阻塞/故障。"
+
+      - alert: KafkaConsumerLagGrowing
+        expr: sum by (consumergroup, topic) (deriv(kafka_consumergroup_lag[15m])) > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka 消费积压持续扩大 ({{ $labels.consumergroup }}/{{ $labels.topic }})"
+          description: "15 分钟窗口内 lag 增速 >10/s，消费能力低于生产速率。"
+
+      - alert: KafkaUnderReplicatedPartitions
+        expr: sum by (topic) (kafka_topic_partition_under_replicated_partition) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka 分区副本不足 ({{ $labels.topic }})"
+          description: "topic {{ $labels.topic }} 存在 under-replicated 分区，broker 可能离线或同步落后。"
+
+      - alert: KafkaOfflinePartitions
+        expr: kafka_controller_kafkacontroller_offline_partitions_count > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka 存在离线分区"
+          description: "controller 报告离线分区，相关 topic 读写将失败。"

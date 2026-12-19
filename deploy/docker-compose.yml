@@ -5,6 +5,7 @@
 #   23001 PostgreSQL 18 | 23002 Redis 8 | 23003 Kafka | 23004 CK HTTP | 23005 CK native
 #   23006 Flink UI | 23007 Prometheus | 23008 Grafana | 23009 Alertmanager
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
+#   23033 Kafka Exporter（kafka_exporter 9308）
 #   23013+ 预留（Doris/Debezium）
 # 业务服务监听端口见各服务 config（23021~23026）；前端 dev 23031/23032。
 name: hq-push-gate
@@ -52,10 +53,12 @@ services:
       # 宿主机回连 LAN IP 会被防火墙拦（实测 i/o timeout，2026-09-07 联调修复）；
       # 容器内客户端（kafka-init）用 BOOTSTRAP=kafka:9092 直连，topics 建好后无需再跑。
       # 迁移 K8s 时按集群 DNS 重配（docs/09 §3.1）。
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:23003
+      KAFKA_LISTENERS: PLAINTEXT://:9092,INTERNAL://:29092,CONTROLLER://:9093
+      # PLAINTEXT 面向宿主机进程（localhost:23003）；INTERNAL 面向 compose 内客户端（kafka:29092）
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:23003,INTERNAL://kafka:29092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -77,10 +80,20 @@ services:
         condition: service_healthy
     extra_hosts: ["host.docker.internal:host-gateway"] # broker 广播地址重定向后仍可连通
     environment:
-      BOOTSTRAP: kafka:9092 # 独立容器内 localhost 指向自身，必须用服务名
+      BOOTSTRAP: kafka:29092 # compose 内走 INTERNAL 监听（PLAINTEXT 广播给宿主机 localhost:23003）
     entrypoint: ["/bin/bash", "/kafka-init.sh"]
     volumes:
       - ./kafka-init.sh:/kafka-init.sh:ro
+
+  # Kafka 消费组 lag / topic 健康指标（Prometheus 抓取，告警见 observability/prometheus/rules.yml）
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.9.0
+    profiles: ["obs"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command: ["--kafka.server=kafka:29092", "--web.listen-address=:9308"]
+    ports: ["23033:9308"]
 
   # 公网入口网关（U1，docs/07 §2）：TLS 终止 + 边缘 JWT + 限流 + 路由；standalone 无 etcd
   # Web 静态托管（pc 在 /、h5 在 /h5/），只经 APISIX 对外（不映射宿主机端口）
