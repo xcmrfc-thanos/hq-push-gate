@@ -13,6 +13,179 @@ groups:
           summary: "服务下线: {{ $labels.job }} ({{ $labels.instance }})"
           description: "实例超过 1 分钟不可抓取，健康检查可能失败。"
 
+  # ---- 边缘 SLI：错误率与延迟（APISIX Prometheus 插件；
+  # Go 服务当前未暴露通用 HTTP 错误率/延迟直方图，公共 API 入口 SLI 以 APISIX 为准，
+  # 服务级指标缺口见 docs/ops/observability.md「指标名核对」）----
+  - name: hq-edge-sli
+    rules:
+      - alert: Api5xxErrorRateHigh
+        expr: |
+          sum(rate(apisix_http_status{code=~"5.."}[5m]))
+            /
+          sum(rate(apisix_http_status[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "公网 API 5xx 错误率 >1%"
+          description: "近 5 分钟 5xx 占比 {{ $value | humanizePercentage }}，检查 APISIX 上游与 biz-service/ai-query 健康。"
+
+      - alert: Api5xxErrorRateCritical
+        expr: |
+          sum(rate(apisix_http_status{code=~"5.."}[5m]))
+            /
+          sum(rate(apisix_http_status[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "公网 API 5xx 错误率 >5%"
+          description: "近 5 分钟 5xx 占比 {{ $value | humanizePercentage }}，按 docs/ops/stop-loss.md 评估止损。"
+
+      - alert: ApiLatencyP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(apisix_http_latency_bucket{type="request"}[5m]))
+          ) > 2000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "公网 API P99 延迟 >2s"
+          description: "APISIX 请求延迟 P99={{ $value }}ms（指标单位毫秒），持续 10 分钟。"
+
+      - alert: ApiLatencyP99Critical
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le) (rate(apisix_http_latency_bucket{type="request"}[5m]))
+          ) > 5000
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "公网 API P99 延迟 >5s"
+          description: "APISIX 请求延迟 P99={{ $value }}ms，用户可感知卡顿，检查 DB/CK/LLM 依赖。"
+
+  # ---- 基础设施容量与观测组件可用性 ----
+  - name: hq-infra-capacity
+    rules:
+      - alert: NodeDiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}) < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点根分区可用空间 <15% ({{ $labels.instance }})"
+          description: "可用比例 {{ $value | humanizePercentage }}，清理日志/镜像或扩容磁盘。"
+
+      - alert: NodeDiskSpaceCritical
+        expr: |
+          (node_filesystem_avail_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}) < 0.08
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "节点根分区可用空间 <8% ({{ $labels.instance }})"
+          description: "可用比例 {{ $value | humanizePercentage }}，磁盘即将写满，按 stop-loss 止损。"
+
+      - alert: NodeInodeUsageHigh
+        expr: |
+          (node_filesystem_files_free{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_files{mountpoint="/", fstype!~"tmpfs|overlay|squashfs"}) < 0.10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点 inode 可用 <10% ({{ $labels.instance }})"
+          description: "inode 使用接近上限，排查小文件/日志堆积。"
+
+      - alert: PvcUsageHigh
+        expr: |
+          (kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PVC 使用率 >85% ({{ $labels.namespace }}/{{ $labels.persistentvolumeclaim }})"
+          description: "PVC 使用率 {{ $value | humanizePercentage }}，扩容或清理数据。"
+
+      - alert: ObservabilityComponentDown
+        expr: up{job=~"loki|alloy|blackbox-exporter|rum-collector|node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "观测组件不可抓取: {{ $labels.job }}"
+          description: "{{ $labels.instance }} 超过 2 分钟不可抓取，日志/拨测/RUM 可观测性可能缺失。"
+
+  # ---- 证书到期（cert-manager 指标；infra 侧提供 cert-manager/Issuer/Certificate）----
+  - name: hq-certificates
+    rules:
+      - alert: CertificateExpiringSoon
+        expr: |
+          (certmanager_certificate_expiration_timestamp_seconds - time()) < 14 * 24 * 3600
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "证书 14 天内到期 ({{ $labels.namespace }}/{{ $labels.name }})"
+          description: "剩余 {{ $value | humanizeDuration }}，检查 cert-manager 自动续期与 Issuer 状态。"
+
+      - alert: CertificateExpiringCritical
+        expr: |
+          (certmanager_certificate_expiration_timestamp_seconds - time()) < 7 * 24 * 3600
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "证书 7 天内到期 ({{ $labels.namespace }}/{{ $labels.name }})"
+          description: "剩余 {{ $value | humanizeDuration }}，续期失败将导致全站 TLS 中断。"
+
+      - alert: CertificateNotReady
+        expr: certmanager_certificate_ready_status{condition="False"} == 1
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "证书未就绪 ({{ $labels.namespace }}/{{ $labels.name }})"
+          description: "cert-manager 报告 Certificate Ready=False，检查 Challenge/Issuer/DNS。"
+
+  # ---- 备份任务失败/过期（kube-state-metrics；备份 CronJob 由 infra/runtime 提供）----
+  - name: hq-backup
+    rules:
+      - alert: BackupJobFailed
+        expr: |
+          kube_job_failed{job_name=~".*backup.*"} > 0
+            or kube_job_status_failed{job_name=~".*backup.*"} > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "备份 Job 失败 ({{ $labels.namespace }}/{{ $labels.job_name }})"
+          description: "备份任务失败，检查 Job 日志与存储/凭据；RPO 可能已突破。"
+
+      - alert: BackupCronJobStale
+        expr: |
+          time() - kube_cronjob_status_last_successful_time{cronjob=~".*backup.*"} > 25 * 3600
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "备份 CronJob 超过 25h 未成功 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
+          description: "最近一次成功时间已超过日备窗口，检查 CronJob 调度/失败历史。"
+
+      - alert: BackupCronJobSuspended
+        expr: kube_cronjob_spec_suspend{cronjob=~".*backup.*"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "备份 CronJob 被挂起 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
+          description: "备份调度被 suspend，确认是否为计划维护，否则恢复调度。"
+
   # ---- 告警可靠性（docs/07 §6 验收线）----
   - name: hq-alert-reliability
     rules:
@@ -197,8 +370,11 @@ groups:
           summary: "Kafka 分区副本不足 ({{ $labels.topic }})"
           description: "topic {{ $labels.topic }} 存在 under-replicated 分区，broker 可能离线或同步落后。"
 
+      # 指标名兼容 kafka_exporter 不同版本的命名变体（offline_partitions_count / offlinepartitionscount）
       - alert: KafkaOfflinePartitions
-        expr: kafka_controller_kafkacontroller_offline_partitions_count > 0
+        expr: |
+          kafka_controller_kafkacontroller_offline_partitions_count > 0
+            or kafka_controller_kafkacontroller_offlinepartitionscount > 0
         for: 1m
         labels:
           severity: critical

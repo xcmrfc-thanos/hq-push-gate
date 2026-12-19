@@ -7,7 +7,7 @@
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
 #   23033 Kafka Exporter（kafka_exporter 9308）
 #   23034 OTel Collector gRPC | 23035 OTel Collector HTTP | 23036 Tempo UI
-#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23040 rum-collector
+#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23040 rum-collector | 23042 node-exporter
 #   23013+ 预留（Doris/Debezium）
 # 业务服务监听端口见各服务 config（23021~23026）；前端 dev 23031/23032。
 name: hq-push-gate
@@ -243,12 +243,28 @@ services:
     volumes:
       - ../observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
 
+  # 主机/PVC 磁盘水位与文件系统指标（node-exporter；磁盘告警数据源）
+  node-exporter:
+    image: prom/node-exporter:v1.9.1
+    profiles: ["obs"]
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)
+    ports: ["23042:9100"]
+    volumes:
+      - /:/host:ro,rslave
+
   grafana:
     image: grafana/grafana:11.6.0
     profiles: ["obs"]
     ports: ["23008:3000"]
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      # 禁止硬编码弱口令：启动前必须注入 GF_SECURITY_ADMIN_PASSWORD（K8s 用 Secret 引用）
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD must be set}
+      GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana
       - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
