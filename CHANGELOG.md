@@ -8,6 +8,7 @@
 ### Changed
 - **全栈主键统一 UUIDv7（ADR-044）**：PostgreSQL 业务主键与引用列（`migrations/postgres/V1__init.sql` 基线）统一为 `UUID DEFAULT uuidv7()`，标准带横线小写字符串；Proto `RuleMsg.rule_id` / `AlertEvent.rule_id` / `AlertDelivery.user_id`、JWT `uid` claim、WS `ruleId`、Go/Java/Python 服务与 PC/H5/Admin 前端类型同步改为字符串；`alert_cursor_seq` 补拉游标保持 BIGINT。
 - **文档同步**：`docs/03` 新增 ADR-044，`docs/04` / `docs/10` / `docs/11` / `docs/12` / `docs/13` 与 `README.md` 更新主键与 JWT claim 口径。
+- **架构评审吸收（文档，ADR-047，不改变代码/部署/契约）**：`docs/03` 新增 ADR-047（分层数据/存储职责、事件驱动热路径、OceanBase/StarRocks/Doris 评估触发条件、Aeron/UDP Multicast/SBE/FPGA/RDMA/内存撮合/orderbook 非目标；明确 Kdb+/DolphinDB/StarRocks/OceanBase/Aeron 等当前未采用）；`docs/04` 新增 §9 事件契约/幂等去重/事件时间与到达时间/背压指标/快照与回放原则（区分已实现与待演进）；`docs/09 §3.8` 增加架构演进边界速查表；`docs/13` 文末新增 E1~E9 架构演进待办（replay→Flink/quote-push 脚本、CK-vs-实时 K 线对账、背压/慢消费者指标、事件排序/去重审计、存储分层与 CK 冷归档等）；`docs/14 §6` 记录演进边界与待办；`docs/00` 与 `README.md` 索引/ADR 计数对齐为 47。
 
 ### Fixed
 - **主链路阻塞与可靠性（二次评审修复）**：

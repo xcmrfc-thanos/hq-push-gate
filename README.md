@@ -21,7 +21,7 @@
 [![Version](https://img.shields.io/badge/Version-v0.2.0-2563EB?style=flat-square)](CHANGELOG.md)
 [![B16–B24](https://img.shields.io/badge/主干-B16~B24_全合入-10B981?style=flat-square)](docs/12-商业产品路线图.md)
 [![U0–U2](https://img.shields.io/badge/U0~U2-功能全量落地-10B981?style=flat-square)](docs/07-设计基线与验收口径.md)
-[![ADR](https://img.shields.io/badge/ADR-43_项决策-8B5CF6?style=flat-square)](docs/03-架构决策记录-ADR.md)
+[![ADR](https://img.shields.io/badge/ADR-47_项决策-8B5CF6?style=flat-square)](docs/03-架构决策记录-ADR.md)
 [![E2E](https://img.shields.io/badge/E2E-29_quotes_+_2_alerts_闭环-10B981?style=flat-square)](docs/12-商业产品路线图.md)
 
 `≥ 100K tick/s` · `预警 P99 < 2s` · `WS 百万连接` · `查询 ≥ 1 万 QPS`
@@ -324,18 +324,20 @@ HQ_GATEWAY_KAFKA_BROKERS=localhost:23003 HQ_GATEWAY_SOURCE=eastmoney \
 | [00-总览](docs/00-总览.md) | 项目定位、技术指标、业务边界、文档导航 |
 | [01-需求规格说明书](docs/01-需求规格说明书.md) | 功能/非功能需求、PC/H5 功能矩阵、量化指标 |
 | [02-总体架构设计](docs/02-总体架构设计.md) | 分层架构、数据流、高可用/高性能/高并发专项 |
-| [03-架构决策记录-ADR](docs/03-架构决策记录-ADR.md) | 43 项关键决策及取舍理由 |
-| [04-数据模型与接口契约](docs/04-数据模型与接口契约.md) | Protobuf、Kafka Topic、PostgreSQL/CK DDL、REST API、WS 协议 |
+| [03-架构决策记录-ADR](docs/03-架构决策记录-ADR.md) | 47 项关键决策及取舍理由（含 ADR-047 演进边界） |
+| [04-数据模型与接口契约](docs/04-数据模型与接口契约.md) | Protobuf、Kafka Topic、PostgreSQL/CK DDL、REST API、WS 协议、事件契约/幂等/回放原则（§9） |
 | [05-容量规划与性能压测方案](docs/05-容量规划与性能压测方案.md) | 容量推算、集群规格、6 类压测场景 |
 | [06-部署方案与演进路线](docs/06-部署方案与演进路线.md) | Compose 开发环境 → K8s 生产拓扑、里程碑 |
 | [07-设计基线与验收口径](docs/07-设计基线与验收口径.md) | 冻结架构、资源档位、协议语义与验收边界 |
 | [08-工程实施与仓库规范](docs/08-工程实施与仓库规范.md) | 启动流程、分阶段实施、Git 目录与命名规范 |
-| [09-最终规划与技术选型](docs/09-最终规划与技术选型.md) | 分阶段最终拓扑、同品种选型理由 |
+| [09-最终规划与技术选型](docs/09-最终规划与技术选型.md) | 分阶段最终拓扑、同品种选型理由、架构演进边界（§3.8） |
 | [10-商业化与通知渠道设计](docs/10-商业化与通知渠道设计.md) | 渠道层/商业层/开放层设计、套餐配额、权益矩阵 |
 | [11-接口与安全规范](docs/11-接口与安全规范.md) | 报文信封、错误码、鉴权矩阵、AK/SK 防重放协议 |
 | [12-商业产品路线图](docs/12-商业产品路线图.md) | 计划 vs 实际审计、U 阶段落位、B16~B24 分支收官 |
-| [13-生产就绪清单](docs/13-生产就绪清单.md) | 分域缺口巡检记录（接入/数据/可观测/安全合规） |
-| [14-AI选股与Hooks订阅核心演进方案](docs/14-AI选股与Hooks订阅核心演进方案.md) | AIQuery + Hooks 双核定位、三阶段演进与历史规划收口 |
+| [13-生产就绪清单](docs/13-生产就绪清单.md) | 分域缺口巡检记录（接入/数据/可观测/安全合规）与架构演进待办 |
+| [14-AI选股与Hooks订阅核心演进方案](docs/14-AI选股与Hooks订阅核心演进方案.md) | AIQuery + Hooks 双核定位、三阶段演进、历史规划收口与架构演进边界（§6） |
+
+> 架构演进边界速查：分层存储职责（PostgreSQL 18 / ClickHouse / Redis 8 / Kafka / S3，Doris 可选归档）、OceanBase / StarRocks / Doris 评估触发条件、Aeron / UDP Multicast / SBE / FPGA / RDMA / 内存撮合非目标见 [ADR-047](docs/03-架构决策记录-ADR.md) 与 [docs/09 §3.8](docs/09-最终规划与技术选型.md)；上述未采用组件当前均不在仓库依赖中。
 
 ## ⚠️ 免责声明
 

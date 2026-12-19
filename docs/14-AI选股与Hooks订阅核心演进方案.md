@@ -53,8 +53,9 @@
   1. **Phase 1 ~ Phase 2（保留 ClickHouse 单 OLAP，不切换）**：
      - 现有 `ingest-worker`、`KlineService`、`ai-query`、回填与对账脚本均已围绕 ClickHouse 稳定运行，零迁移成本、单机内存占用最低。
      - 通过「时间窗口裁剪 + `stock_snapshot_latest` 最新快照表 + `stock_daily_indicator` 日频指标宽表 + `symbol_meta` 维表补全」，即可稳定实现 **10~50ms** 选股响应。
-  2. **Phase 3+ 升级逃生门（StarRocks / Apache Doris 3.x）**：
-     - 仅当数据模型扩展到 6+ 张独立维度表（实时快照、日线指标、财务报表、板块概念、主力资金流、公告舆情、历史告警）且需要 **高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join** 时，再按 ADR-016 切换至 **StarRocks**（Primary Key Upsert 与 CBO 多表 Join 最强）或 **Apache Doris 3.x**，且优先采用单 OLAP 替代而非长期维护「CK + Doris 外表映射」双集群。
+  2. **Phase 3+ 升级逃生门（StarRocks / Apache Doris 3.x，二选一）**：
+     - 仅当数据模型扩展到 6+ 张独立维度表（实时快照、日线指标、财务报表、板块概念、主力资金流、公告舆情、历史告警）且需要 **高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join**，或现有 CK + 可选 Doris 双集群维护成本/查询 P99 不达标时，先做 POC 对比，再按 ADR-016/ADR-047 **在 StarRocks 与 Apache Doris 3.x 中只选一个**并新增 ADR；优先单 OLAP 替代而非长期维护「CK + Doris 外表映射」或 CK+Doris+StarRocks 多集群。
+     - **当前状态**：维持 ClickHouse 单 OLAP 为主；Doris 仅为可选归档/分析（默认关闭）；StarRocks 未采用。OceanBase/Kdb+/DolphinDB/Aeron/UDP Multicast 等边界见 §6 与 ADR-047。
 
 ---
 
@@ -130,3 +131,39 @@
 五路分支（infra / ci / obs / bizsec / runtime）已集成至 master 并通过独立校验，覆盖：备份/PITR 清单与恢复脚本、cert-manager + 状态页/维护页、APISIX 健康检查/超时/重试/Redis 共享限流/可信 `X-User-Id`/RUM 路由、迁移加固与 K8s Job、Terraform/S3/Flink HA/PgBouncer、Gitee CI/CD + 供应链（digest pin/Trivy/SBOM/cosign）、工作负载安全上下文/LimitRange/成本标签/Chaos/负载/HPA、Loki+Alloy 日志、完整告警与 Grafana 外部口令、blackbox 外网拨测、RUM 采集服务与 PC/H5 埋点、值班/止损/复盘文档、认证锁定/refresh 轮换/RBAC/密钥轮换/captcha/限频/PII 导出删除/保留期清理/JSON 日志、共享熔断/超时/特性开关/ws-gateway 连接上限与摘流/ai-query+Go OTel Span/可信 XFF/每用户 LLM 配额、对象数据内部导出删除与 notify 安全额度/PII 脱敏。
 
 **剩余仅外部/云侧验证**（详见 `docs/13` 文末）：真实 AWS/Terraform/CNPG/PgBouncer/Strimzi/Flink CR apply、真实域名 ACME/cert-manager、真实对象存储/PITR/恢复演练、Gitee Runner/Secrets/审批与发布演练、真实多地域拨测/RUM 域名、生产 Alertmanager 接收渠道、真实 Flink/kafka-exporter/cert-manager/CNPG 指标名核对、真实短信/邮件/LLM/行情源凭据、节点 nofile/sysctl 下发、真实 Chaos/压测执行、手机号/邮箱静态加密与外部密钥管理、Java OTel Agent 完整 Span、云账单/Kubecost 成本指标。
+
+---
+
+## 6. 架构演进边界与后续待办（ADR-047 评审吸收，2026-12-19）
+
+> 详细决策/理由见 [ADR-047](./03-架构决策记录-ADR.md)，生产就绪侧待办表见 [docs/13 架构演进待办](./13-生产就绪清单.md)，事件契约/回放/去重细节见 [docs/04 §9](./04-数据模型与接口契约.md)，选型速查见 [docs/09 §3.8](./09-最终规划与技术选型.md)。以下均为**演进原则与待办（backlog）**，不计入 Phase 1~3 已完成范围，也不代表已实现。
+
+### 6.1 现状与未采用清单（边界）
+
+| 方向 | 当前状态（仓库事实） | 边界说明 |
+|---|---|---|
+| 分层存储 | PostgreSQL 18（OLTP/Outbox）、ClickHouse（tick/K线/宽表）、Redis 8（热状态）、Kafka（事件日志，3d/1h/7d）、S3（Flink checkpoint/savepoint + 备份上传，**仓库侧已配置，真实云凭据/集群验证待外部**）；Doris 仅可选归档（默认关闭） | 不把 tick 塞 PG、不把 Redis/事件日志当历史库；CK 冷归档 S3 仍为设计目标（`tick_local` TTL 12m 已落地，`kline_local` 无 TTL，冷归档待演进） |
+| 事件驱动热路径 | `行情源→hq-gateway→Kafka→Flink/quote-push/ingest-worker→alert_event/ws_push→notify/ws-gateway` **已是现行主链路**；Debezium 仅 U2 可选对账（当前未默认部署） | 不使用 DB/CDC 驱动行情/告警热路径；不引入 Flume 作为主链路（未采用） |
+| OceanBase / Oracle | **未采用**（OLTP 保持 PostgreSQL 18，ADR-043） | 仅真实多地域强一致金融账本/清算需求才评估 OceanBase；Oracle 商业授权/多库兼容不引入 |
+| StarRocks / Doris / Kdb+ / DolphinDB | StarRocks、Kdb+、DolphinDB **未采用**；Doris 仅可选归档默认关闭；主 OLAP 为 ClickHouse | StarRocks/Doris 复杂多表实时数仓需求成立时二选一；Kdb+/DolphinDB 不引入第二套时序/内存列存栈 |
+| 内存撮合 / 订单簿（orderbook） | **非目标、未实现** | 项目不做交易/下单/撮合/资金托管（§1.2），不实现 L2/逐笔委托簿 |
+| Aeron / UDP Multicast / SBE / FPGA / RDMA | **未采用、未预埋**；内部序列化继续 Protobuf（ADR-011） | 不用于公网/客户端推送与告警可靠投递；仅未来受控内网/同机房低延迟内部扇出且集群 benchmark 触发时评估 Aeron/UDP Multicast |
+
+### 6.2 评估触发条件（评审线，非当前任务）
+
+- **OceanBase**：出现真实多地域强一致金融账本/清算需求（真实交易/资金/清算账本、跨地域多活要求 RPO=0），且容量/故障演练证明 PostgreSQL 18 + CloudNativePG 无法满足 → 单独立项 POC + 新 ADR；否则保持 PG 18。
+- **StarRocks / Doris**：出现复杂多表实时数仓/CDC 分析需求（6+ 独立维表、高频 Primary Key 实时 Upsert + AI 复杂多表 Join），或 CK+可选 Doris 双集群维护成本/查询 P99 不达标 → POC 后**只选一个**并通过新 ADR 切换；当前两者均未切换。
+- **Aeron / UDP Multicast**：仅在**受控内网/同机房**部署，且集群 benchmark（benchmark-small/large）证明 `Kafka→quote-push→ws_push` 内部分发路径的延迟/吞吐/背压成为瓶颈（无法通过现有水平扩容满足验收线）→ 对比压测 + 组播网络运维/故障域评估 + 新 ADR；永不用于公网/客户端推送。
+
+### 6.3 后续待办（backlog，非已完成）
+
+以下条目均**未完成**，触发条件满足后按优先级立项，具体触发线/状态以 docs/13 架构演进待办（E1~E9）为准：
+
+1. **受控 replay → Flink / quote-push 脚本**（触发：tick 级补数/纠偏/对账差异或故障演练形成常态化需求）：支持指定 topic/offset/savepoint/隔离消费组、限速、dry-run 与审计；当前 Flink `tick_raw` 默认从 latest 启动，尚无该脚本（现有 `scripts/ops/replay_dlq.py` 仅覆盖 outbox/radar，回填脚本直写 CK）。
+2. **CK vs 实时 K 线对账**（触发：日常对账节奏固化或出现实时 K 线差异事件）：扩展对账覆盖 `snapshot_kline`/实时链路产出 vs CK 归档及 1m/5m/15m/60m/日全周期；当前 `scripts/reconcile/kline_reconcile.py` 只对账东财日K vs CK 1m 滚动日K。
+3. **事件路径纪律：Kafka 为主线，避开 DB/CDC 热路径**（触发：新增数据源/下游或架构评审）：新消费方使用独立消费组异步物化；Debezium 只做规则对账；不引入 Flume；不以 CDC 作为第二实时热路径。
+4. **背压/慢消费者指标补全**（触发：benchmark 压测或发生消费 lag/慢消费者/队列满事件）：补 `quote-push`/`ws-gateway` 队列深度、慢消费者丢弃细分指标与 tick 端到端延迟 Histogram，并接入告警（现有 Kafka lag、Flink backpressure、notify 队列满计数、ws 连接拒绝只能间接发现）。
+5. **事件排序/去重审计**（触发：U3 验收前或出现重复告警/迟到 tick）：审计规则版本覆盖、`delivery_id` 唯一键/客户端去重、CK `ingest_version` 后写覆盖、迟到 tick 丢弃与回填重叠覆盖，补测试/指标/告警。
+6. **存储分层纪律与 CK 冷归档**（触发：数据量增长/保留期复核）：保持 PG18/CK/Redis/Kafka/S3 单一职责；实现并验证 CK TTL→S3 冷归档（当前 `tick_local` TTL 12m 已落地，`kline_local` 无 TTL，冷归档 S3 仍为设计目标；S3 现用于 Flink checkpoint/savepoint 与备份）。
+
+> 明确非目标（当前不做、不预埋）：内存撮合/订单簿、公网/客户端 Aeron 或 UDP Multicast、当前引入 SBE/FPGA/RDMA、Oracle、Kdb+、DolphinDB、Flume 主链路。
