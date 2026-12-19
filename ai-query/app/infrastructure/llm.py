@@ -12,6 +12,8 @@ from pathlib import Path
 
 import httpx
 
+from .tracing import current_trace_id, current_traceparent
+
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
 DEFAULT_USER_AGENT = "claude-cli/2.0.14 (external, cli)"
@@ -106,9 +108,16 @@ async def complete_once(
     }
     if ch.thinking is not None:  # 火山方舟思考开关；Coding Plan 端点按编码工具 UA 放行
         body["thinking"] = {"type": "enabled" if ch.thinking else "disabled"}
+    headers = {"Authorization": f"Bearer {ch.api_key}", "User-Agent": ch.user_agent}
+    trace_id = current_trace_id()
+    if trace_id:
+        headers["X-Trace-Id"] = trace_id
+        traceparent = current_traceparent()
+        if traceparent:
+            headers["traceparent"] = traceparent
     resp = await http.post(
         f"{ch.base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {ch.api_key}", "User-Agent": ch.user_agent},
+        headers=headers,
         json=body,
     )
     if resp.status_code != 200:

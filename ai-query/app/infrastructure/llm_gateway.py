@@ -15,6 +15,7 @@ import httpx
 from prometheus_client import Counter, Histogram
 
 from .llm import Channel, LLMError, complete_once
+from .tracing import current_client_ip, current_user_id, start_span
 
 CST = _dt.timezone(_dt.timedelta(hours=8))
 
@@ -108,21 +109,31 @@ class ChannelState:
 
 
 class Quota:
-    """日配额计数（0=不限）：先到先得，超限抛 LLMError(status=429, retry_after=距 CST 午夜秒)。"""
+    """日配额计数（0=不限）：先到先得，超限抛 LLMError(status=429, retry_after=距 CST 午夜秒)。
 
-    def __init__(self, rdb=None, daily_global: int = 0, daily_per_ip: int = 0) -> None:
+    维度：全局 daily_global、可信客户端 IP daily_per_ip、可信用户 daily_per_user
+    （user_id 来自可信代理转发的 X-User-Id 或已验签/可信来源 JWT uid claim，见 trusted_proxy.py）。
+    """
+
+    def __init__(self, rdb=None, daily_global: int = 0, daily_per_ip: int = 0,
+                 daily_per_user: int = 0) -> None:
         self._rdb = rdb
         self.daily_global = daily_global
         self.daily_per_ip = daily_per_ip
+        self.daily_per_user = daily_per_user
         self._mem: dict[str, int] = {}
 
-    async def check_and_incr(self, client_ip: str | None) -> None:
+    async def check_and_incr(self, client_ip: str | None = None, user_id: str | None = None) -> None:
         date = _dt.datetime.now(CST).strftime("%Y%m%d")
         ttl = _cst_midnight_ttl()
         if self.daily_global > 0:
             n = await self._incr(f"llm:quota:global:{date}", ttl)
             if n > self.daily_global:
                 raise LLMError("llm daily quota exceeded", status=429, retry_after=ttl)
+        if self.daily_per_user > 0 and user_id:
+            n = await self._incr(f"llm:quota:user:{user_id}:{date}", ttl)
+            if n > self.daily_per_user:
+                raise LLMError("llm user daily quota exceeded", status=429, retry_after=ttl)
         if self.daily_per_ip > 0 and client_ip:
             n = await self._incr(f"llm:quota:ip:{client_ip}:{date}", ttl)
             if n > self.daily_per_ip:
@@ -152,9 +163,16 @@ class LLMGateway:
         self._cur_weight: dict[str, int] = {}  # 平滑加权轮询游标（nginx 算法）
 
     async def complete(self, system: str, user: str, max_tokens: int = 300,
-                       client_ip: str | None = None) -> tuple[str, str]:
-        """返回 (content, channel_name)；全部渠道失败抛最后一个 LLMError。"""
-        await self._quota.check_and_incr(client_ip)
+                       client_ip: str | None = None, user_id: str | None = None) -> tuple[str, str]:
+        """返回 (content, channel_name)；全部渠道失败抛最后一个 LLMError。
+
+        client_ip/user_id 缺省时从请求上下文（可信代理解析后的 contextvar）读取，透传异步链路。
+        """
+        if client_ip is None:
+            client_ip = current_client_ip() or None
+        if user_id is None:
+            user_id = current_user_id() or None
+        await self._quota.check_and_incr(client_ip, user_id)
         channels = [
             c for c in await self._repo.list_channels("chat")
             if not await self._state.in_cooldown(c.model_db_id)
@@ -173,7 +191,12 @@ class LLMGateway:
                 async with self._sem:
                     import time as _t
                     t0 = _t.monotonic()
-                    text = await complete_once(self._http, ch, system, user, max_tokens)
+                    with start_span("llm.complete", kind="client", attributes={
+                        "llm.channel": ch.name, "llm.model": ch.model_id,
+                        "llm.endpoint": ch.model_db_id,
+                    }) as span:
+                        text = await complete_once(self._http, ch, system, user, max_tokens)
+                        span.set_attribute("llm.channel.selected", ch.model_db_id)
                     _LAT.labels(ch.name).observe(_t.monotonic() - t0)
                 _REQS.labels(ch.name, "ok").inc()
                 await self._state.reset(ch.model_db_id)

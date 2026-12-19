@@ -31,10 +31,27 @@ from .infrastructure.clickhouse import ClickHouseReader
 from .infrastructure.fewshot_repo import FewshotRepo
 from .infrastructure.llm_gateway import ChannelState, GatewayConfig, LLMGateway, Quota
 from .infrastructure.llm_repo import ChannelRepo
+from .infrastructure.logging_setup import configure_logging
 from .infrastructure.redis_cache import CondCache
 from .infrastructure.symbol_repo import SymbolMetaRepo
+from .infrastructure.tracing import (
+    current_traceparent,
+    parse_traceparent,
+    reset_client_ip,
+    reset_user_id,
+    set_client_ip,
+    set_user_id,
+    start_span,
+    trace_id_from_headers,
+)
+from .infrastructure.trusted_proxy import (
+    TrustedProxyConfig,
+    resolve_client_ip,
+    resolve_user_id,
+)
 
 log = logging.getLogger("ai-query")
+configure_logging()
 
 _is_prod = os.environ.get("HQ_PROFILE", "").strip() == "prod"
 app = FastAPI(
@@ -67,30 +84,46 @@ app.include_router(fewshot_router)
 
 def _trace_id_from_headers(headers) -> str:
     """读取 X-Trace-Id 或 W3C traceparent 的 trace-id（ADR-045）。"""
-    tid = (headers.get("x-trace-id") or "").strip()
-    if tid:
-        return tid
-    tp = (headers.get("traceparent") or "").strip()
-    parts = tp.split("-")
-    if len(parts) == 4 and len(parts[1]) == 32 and all(c in "0123456789abcdefABCDEF" for c in parts[1]):
-        return parts[1].lower()
-    return ""
-
-
-def _normalize_trace_id(tid: str) -> str:
-    hx = "".join(c for c in tid.lower() if c in "0123456789abcdef")[:32]
-    return hx.rjust(32, "0")
+    return trace_id_from_headers(headers)
 
 
 @app.middleware("http")
 async def trace_middleware(request: Request, call_next):
-    """trace_id 贯穿：兼容 X-Trace-Id / W3C traceparent，响应回写两个头。"""
+    """trace_id 贯穿 + 可信代理 IP/用户身份解析 + OpenTelemetry 兼容 span/JSON 日志上下文。"""
     tid = _trace_id_from_headers(request.headers) or uuid.uuid4().hex[:16]
+    incoming = parse_traceparent(request.headers.get("traceparent"))
+    parent_span = incoming[1] if incoming else None
+
+    trust = TrustedProxyConfig.from_env()
+    peer = request.client.host if request.client else ""
+    client_ip = resolve_client_ip(peer, request.headers.get("x-forwarded-for"), trust)
+    user_id = resolve_user_id(request.headers, peer, trust)
+
     request.state.trace_id = tid
-    response = await call_next(request)
-    response.headers["X-Trace-Id"] = tid
-    response.headers["traceparent"] = f"00-{_normalize_trace_id(tid)}-{uuid.uuid4().hex[:16]}-01"
-    return response
+    request.state.client_ip = client_ip
+    request.state.user_id = user_id
+
+    with start_span(
+        "http.ai_query",
+        kind="server",
+        trace_id=tid,
+        parent_span_id=parent_span,
+        attributes={
+            "http.method": request.method,
+            "http.route": request.url.path,
+            "client.ip": client_ip or "",
+            "user.id": user_id or "",
+        },
+    ) as span:
+        t_ip, t_user = set_client_ip(client_ip), set_user_id(user_id)
+        try:
+            response = await call_next(request)
+        finally:
+            reset_user_id(t_user)
+            reset_client_ip(t_ip)
+        response.headers["X-Trace-Id"] = tid
+        response.headers["traceparent"] = current_traceparent(span_id=span.span_id)
+        return response
 
 
 def _env(name: str, default: str = "") -> str:
@@ -166,6 +199,7 @@ async def lifespan(app: FastAPI):
             rdb,
             daily_global=int(_env("LLM_DAILY_GLOBAL", "2000")),
             daily_per_ip=int(_env("LLM_DAILY_PER_IP", "50")),
+            daily_per_user=int(_env("LLM_DAILY_PER_USER", "100")),
         ),
         cfg=GatewayConfig(max_concurrency=int(_env("LLM_MAX_CONCURRENCY", "10"))),
     )

@@ -12,6 +12,8 @@ from ..domain.condition import (
 )
 from ..infrastructure.clickhouse import MARKET_WHITELIST, SORT_WHITELIST
 from ..infrastructure.llm import LLMError
+from ..infrastructure.trusted_proxy import TrustedProxyConfig, resolve_client_ip
+from ..infrastructure.tracing import current_client_ip
 
 router = APIRouter()
 
@@ -131,10 +133,15 @@ def get_service(request: Request) -> AIQueryService:
 
 
 def _client_ip(request: Request) -> str | None:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip() or None
-    return request.client.host if request.client else None
+    """可信代理口径客户端 IP（docs/13 §二）：仅信任 HQ_TRUSTED_PROXIES 的 XFF，右侧剥离代理链。"""
+    ctx_ip = current_client_ip()
+    if ctx_ip:
+        return ctx_ip
+    state_ip = getattr(request.state, "client_ip", None)
+    if isinstance(state_ip, str) and state_ip:
+        return state_ip
+    peer = request.client.host if request.client else ""
+    return resolve_client_ip(peer, request.headers.get("x-forwarded-for"), TrustedProxyConfig.from_env())
 
 
 @router.get("/healthz")
