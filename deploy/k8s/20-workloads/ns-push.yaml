@@ -71,11 +71,10 @@ spec:
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: WS_GATEWAY_JWT_SECRET }
             # 连接上限/keepalive/优雅排空（runtime docs/ops/ws-gateway-capacity.md；
-            # 200000 为 runtime 默认/容量文档口径；当前 2Gi memory limit 估算仅适合约 5 万连接，
-            # 量产需同步提高 pod memory limit 或通过 env 下调本值；HPA 阈值 20000 < MAX_CONNS；
+            # 50000 连接×15~25KB≈0.75~1.25GiB，适配 2Gi limit；HPA 阈值 20000 < MAX_CONNS；
             # terminationGracePeriodSeconds 60s >= DRAIN_GRACE+5s；nofile/sysctl 见 docs/ops/apisix-gateway.md §7）
             - name: WS_GATEWAY_MAX_CONNS
-              value: "200000"
+              value: "50000"
             - name: WS_GATEWAY_PING_INTERVAL
               value: "30s"
             - name: WS_GATEWAY_READ_TIMEOUT
