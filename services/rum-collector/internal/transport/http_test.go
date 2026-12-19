@@ -227,3 +227,14 @@ func TestCORS(t *testing.T) {
 		t.Fatalf("wildcard status=%d allow-origin=%q", rr.Code, rr.Header().Get("Access-Control-Allow-Origin"))
 	}
 }
+
+func TestUnknownAppCollapsedToOther(t *testing.T) {
+	h, m := newTestRouter("*")
+	rr := postEvent(t, h, map[string]any{"app": "evil-high-cardinality-app", "type": "page_load", "duration_ms": 10}, map[string]string{})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status=%d", rr.Code)
+	}
+	if v, _ := metricValue(t, m, "rum_page_loads_total", map[string]string{"app": "other"}); v != 1 {
+		t.Fatalf("unknown app should collapse to other, got %v", v)
+	}
+}

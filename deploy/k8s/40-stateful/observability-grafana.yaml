@@ -1,16 +1,8 @@
 # Grafana（单节点开发/预发观测入口，ns-infra）：管理员口令只从 Secret 注入，禁止硬编码。
 # 数据源 provision 指向集群内 Prometheus/Loki/Tempo（生产可改为托管/外部服务地址）。
-# 部署前由流水线创建 Secret：
+# 部署前由流水线创建 Secret（本清单不创建空 Secret，避免 optional:false 失效）：
 #   kubectl -n ns-infra create secret generic grafana-admin \
 #     --from-literal=admin-password='<strong-password>'
-apiVersion: v1
-kind: Secret
-metadata:
-  name: grafana-admin
-  namespace: ns-infra
-type: Opaque
-stringData:
-  admin-password: "" # 由部署流水线/External Secrets 注入，禁止提交真实口令
 ---
 apiVersion: v1
 kind: ConfigMap

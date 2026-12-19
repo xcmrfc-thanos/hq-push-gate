@@ -79,15 +79,15 @@
 
 ## 4. Grafana 管理员口令（禁止硬编码）
 
-- **Compose**：`deploy/docker-compose.yml` 的 `grafana.environment` 使用
-  `GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?...}`，未设置时 compose 直接报错退出。
-  启动前在 `.env` 或 shell 注入：
+- **Compose**：`deploy/docker-compose.yml` 的 `grafana` 使用 `GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-}`，
+  `docker compose config` / `make up` 等未启用 obs profile 的命令不再强制该变量；仅当 `--profile obs` 真正启动 grafana 时，
+  entrypoint 校验变量非空，缺失即 fail-fast 退出（不会回落默认 admin 口令）。启动前在 `.env` 或 shell 注入：
   ```bash
   export GF_SECURITY_ADMIN_PASSWORD='<strong-password>'
   docker compose -f deploy/docker-compose.yml --profile obs up -d grafana
   ```
-- **K8s**：`deploy/k8s/40-stateful/observability-grafana.yaml` 通过
-  `secretKeyRef: { name: grafana-admin, key: admin-password }` 注入，`optional: false`；
+- **K8s**：`deploy/k8s/40-stateful/observability-grafana.yaml` 不再在清单内置空 Secret，仅通过
+  `secretKeyRef: { name: grafana-admin, key: admin-password }`（`optional: false`）注入；
   Secret 未创建时 Grafana Pod 无法启动（不会回落默认口令）。部署前由流水线创建：
   ```bash
   kubectl -n ns-infra create secret generic grafana-admin \

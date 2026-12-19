@@ -293,9 +293,18 @@ services:
     image: grafana/grafana:11.6.0
     profiles: ["obs"]
     ports: ["23008:3000"]
+    # 禁止硬编码/默认弱口令：Compose 配置校验不强制该变量，仅 obs profile 启动 grafana 时校验非空并 fail-fast
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$GF_SECURITY_ADMIN_PASSWORD" ]; then
+          echo "ERROR: GF_SECURITY_ADMIN_PASSWORD must be set for grafana (see docs/ops/observability.md)" >&2
+          exit 1
+        fi
+        exec /run.sh
     environment:
-      # 禁止硬编码弱口令：启动前必须注入 GF_SECURITY_ADMIN_PASSWORD（K8s 用 Secret 引用）
-      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:?GF_SECURITY_ADMIN_PASSWORD must be set}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_SECURITY_ADMIN_PASSWORD:-}
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana

@@ -166,7 +166,7 @@ func (s *server) record(ev *Event) error {
 	if _, ok := validTypes[ev.Type]; !ok {
 		return validationError("invalid_type")
 	}
-	app := sanitizeLabel(ev.App, "unknown")
+	app := appLabel(ev.App)
 
 	switch ev.Type {
 	case TypePageLoad:
@@ -218,6 +218,19 @@ func statusClass(status int) string {
 	default:
 		return "other"
 	}
+}
+
+// allowedApps 前端应用白名单：未授权的 app 值统一归并为 other，避免公开 RUM 端点被刷出高基数标签。
+var allowedApps = map[string]bool{
+	"pc-web": true, "pc": true, "h5": true, "admin": true,
+}
+
+func appLabel(v string) string {
+	a := sanitizeLabel(v, "unknown")
+	if allowedApps[a] {
+		return a
+	}
+	return "other"
 }
 
 // sanitizeLabel 把客户端传入的 app 名限制为低基数安全标签：仅允许字母数字/下划线/连字符，最长 32。
