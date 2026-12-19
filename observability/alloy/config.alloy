@@ -1,0 +1,58 @@
+// Grafana Alloy（Compose 日志采集）：通过 Docker API 读取所有容器 stdout/stderr，
+// 附带 project/service/container/stream 标签后推送 Loki。
+// 启动：docker compose -f deploy/docker-compose.yml --profile obs up -d loki alloy
+// 说明：需要挂载 /var/run/docker.sock（只读）；不采集 loki/alloy 自身日志，避免反馈循环。
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+
+  // 排除观测栈自身，避免 Loki/Alloy 日志回灌形成噪声与循环。
+  rule {
+    source_labels = ["service"]
+    regex         = "loki|alloy"
+    action        = "drop"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.relabel.containers.output
+  forward_to       = [loki.write.default.receiver]
+  refresh_interval = "5s"
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

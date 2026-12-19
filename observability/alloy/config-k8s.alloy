@@ -1,0 +1,74 @@
+// Grafana Alloy（K8s DaemonSet 日志采集）：发现所有 Pod，经 Kubernetes API 读取容器日志，
+// 附带 namespace/pod/container/app/node 标签后推送 Loki。
+// 部署：kubectl apply -k deploy/k8s/40-stateful（与 loki 同命名空间 ns-infra）。
+// RBAC 见 deploy/k8s/40-stateful/observability-alloy.yaml（pods/log 只读）。
+// 说明：JSON 日志不在采集端解析（避免非 JSON 文本日志被丢弃），查询时用 LogQL `| json` 提取字段。
+
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+discovery.kubernetes "pods" {
+  role = "pod"
+}
+
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app"]
+    target_label  = "app"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_node_name"]
+    target_label  = "node"
+  }
+
+  // 丢弃系统命名空间与已结束 Pod，减少噪声与无效抓取。
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    regex         = "kube-system|kube-public|kube-node-lease"
+    action        = "drop"
+  }
+
+  rule {
+    source_labels = ["__meta_kubernetes_pod_phase"]
+    regex         = "Pending|Succeeded|Failed"
+    action        = "drop"
+  }
+
+  // 排除观测栈自身，避免 Loki/Alloy 日志回灌。
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app"]
+    regex         = "loki|alloy"
+    action        = "drop"
+  }
+}
+
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pods.output
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki.ns-infra.svc.cluster.local:3100/loki/api/v1/push"
+  }
+}

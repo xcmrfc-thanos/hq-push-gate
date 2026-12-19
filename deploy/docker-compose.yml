@@ -7,6 +7,7 @@
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
 #   23033 Kafka Exporter（kafka_exporter 9308）
 #   23034 OTel Collector gRPC | 23035 OTel Collector HTTP | 23036 Tempo UI
+#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23040 rum-collector
 #   23013+ 预留（Doris/Debezium）
 # 业务服务监听端口见各服务 config（23021~23026）；前端 dev 23031/23032。
 name: hq-push-gate
@@ -175,6 +176,36 @@ services:
         metrics.reporter.prom.port: "9250"
     command: taskmanager
 
+  # Loki + Alloy（日志采集与检索；--profile obs 启用，保留期 14 天）
+  loki:
+    image: grafana/loki:3.4.2
+    profiles: ["obs"]
+    command: ["-config.file=/etc/loki/loki.yml"]
+    ports: ["23037:3100"]
+    volumes:
+      - ../observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki_data:/loki
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  alloy:
+    image: grafana/alloy:v1.7.5
+    profiles: ["obs"]
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    ports: ["23038:12345"]
+    volumes:
+      - ../observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
+    depends_on: [loki]
+
   # OTel Collector + Tempo（trace 后端；服务/Flink 通过 OTLP 上报后可在 Grafana Tempo 查询）
   tempo:
     image: grafana/tempo:2.6.1
@@ -247,5 +278,7 @@ volumes:
   clickhouse_data:
   grafana_data:
   tempo_data:
+  loki_data:
+  alloy_data:
   doris_fe:
   doris_be:
