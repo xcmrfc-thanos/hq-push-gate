@@ -55,7 +55,7 @@ GitHub Hosted Runner 无需预装 trivy/syft/cosign：release workflow 通过固
 2. 流水线校验 `Tag == v$(cat VERSION)`、CHANGELOG 版本段、迁移脚本与 Dockerfile digest pin。
 3. 构建 12 个镜像（9 个业务服务 + `db-backup` / `db-migrate` / `status-page` 3 个 infra 工具镜像），统一使用不可变 tag `v<semver>-<short-sha>`（同时推送 `v<semver>` 便于人工检索，但不使用 `latest`）。
 4. 对每个镜像执行 Trivy 扫描、生成 CycloneDX SBOM、使用 cosign 对镜像 digest 签名。
-5. staging 发布：流水线把 `deploy/k8s` 复制到临时目录，在 `overlays/staging` 执行 `kustomize edit set image ...:<release-tag>` 后 `kustomize build | kubectl apply -f -`，并等待各 Deployment `rollout status`。
+5. staging 发布：流水线把 `deploy` 与 `scripts` 按原目录层级复制到临时目录（30-jobs configMapGenerator 依赖 `../../../scripts/*`），在 `overlays/staging` 执行 `kustomize edit set image ...:<release-tag>` 后 `kustomize build --load-restrictor LoadRestrictionsNone | kubectl apply -f -`，并等待各 Deployment `rollout status`。
 6. prod 发布：人工审批后同样以 `overlays/prod` 渲染并 apply；数据库迁移遵循 RUNBOOK「先扩后缩」与备份前置要求。
 7. 回滚：使用 `deploy/k8s/RUNBOOK-发布与回滚.md` 的 `kubectl rollout undo` / Flink Savepoint 流程；镜像 tag 不可变，回滚即切回上一 release tag。
 
@@ -70,7 +70,7 @@ bash -n scripts/security/scan.sh scripts/security/sbom.sh scripts/security/verif
 kubectl kustomize deploy/k8s/00-platform >/dev/null
 kubectl kustomize deploy/k8s/20-workloads >/dev/null
 kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
-# staging/prod 含 30-jobs 的 configMapGenerator（../../scripts 从仓库根生成），需关闭 load restrictor
+# staging/prod 含 30-jobs 的 configMapGenerator（../../../scripts 相对 deploy/k8s/overlays/{env} 解析到仓库根 scripts），需关闭 load restrictor
 kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
 kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
 ```

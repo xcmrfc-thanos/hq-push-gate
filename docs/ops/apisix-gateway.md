@@ -10,6 +10,8 @@
 | 多副本限流 | `limit-count.policy: redis`（`redis_host: redis`） | `limit-count.config.policy: redis`（`redis_host: redis-hq-master.ns-infra.svc`） | 共享计数：多副本额度不再随副本数线性放大；`allow_degradation: true` 保证 Redis 短暂故障时降级放行而非全站 503 |
 | 保留语义 | `/api/v1/admin/*` 显式 403、`/internal/*` 显式 403、JWT、AK/SK、WS 路由不变 | 同步保留 | 改动仅追加 upstream 配置与限流策略 |
 
+> K8s 侧 `ApisixUpstream` 以 Service 粒度共享配置：`biz-service` 的 `retries: 1` 会被其下所有路由继承，因此 `auth-public` / `open-api` 在 K8s 中无法仅靠路由级配置关闭重试（standalone 已按路由显式 `retries: 0`）。如需 K8s 同样按路由 0 重试，需为这些路由拆分独立 Service/Upstream；当前 biz-service 登录/开放接口保持幂等校验兜底，拆分登记为后续优化。
+
 ### 关于限流与连接限制
 - `limit-count` 已切 Redis 共享计数：计数器 key 仍为 `remote_addr`（按 IP），窗口/阈值与改造前一致（auth 20/min、open 120/min、hooks 60/min、ai 30/min、rest 120/min）；
 - Redis 需可达：APISIX 位于 `ns-push`，`network-policies.yaml` 已放行 `hq-tier=app` 命名空间访问 `ns-infra`；单机 compose 使用服务名 `redis:6379`；

@@ -107,14 +107,14 @@ stages:
               export KUBECONFIG="${tmp_kubeconfig}"
               tmp_root="$(mktemp -d)"
               trap 'rm -rf "${tmp_root}" "${tmp_kubeconfig}"' EXIT
-              cp -R deploy/k8s "${tmp_root}/k8s"
-              overlay="${tmp_root}/k8s/overlays/staging"
+              cp -R deploy scripts "${tmp_root}/"
+              overlay="${tmp_root}/deploy/k8s/overlays/staging"
               (
                 cd "${overlay}"
                 for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize build . | kubectl apply -f -
+                kustomize build --load-restrictor LoadRestrictionsNone . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
               kubectl -n ns-ai rollout status deploy/ai-query --timeout=180s
@@ -145,14 +145,14 @@ stages:
               export KUBECONFIG="${tmp_kubeconfig}"
               tmp_root="$(mktemp -d)"
               trap 'rm -rf "${tmp_root}" "${tmp_kubeconfig}"' EXIT
-              cp -R deploy/k8s "${tmp_root}/k8s"
-              overlay="${tmp_root}/k8s/overlays/prod"
+              cp -R deploy scripts "${tmp_root}/"
+              overlay="${tmp_root}/deploy/k8s/overlays/prod"
               (
                 cd "${overlay}"
                 for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize build . | kubectl apply -f -
+                kustomize build --load-restrictor LoadRestrictionsNone . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
               kubectl -n ns-ai rollout status deploy/ai-query --timeout=180s

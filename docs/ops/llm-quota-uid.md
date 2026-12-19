@@ -44,5 +44,5 @@
 | 面 | 归属 | 状态 |
 |---|---|---|
 | 登录/换发 JWT 含 `uid` + `typ=access`，测试固定 | biz-service | ✅ 本分支已满足（`TokenService` / `TokenServiceTest`） |
-| APISIX 剥离入站 `X-User-Id` 并从已验证 JWT 注入 | infra | 已通过 board 上报（`@infra`） |
+| APISIX 剥离入站 `X-User-Id` 并从已验证 JWT 注入 | infra | ✅ 已实现（`deploy/apisix/apisix.yaml` + `deploy/k8s/50-edge/apisix-routes.yaml`，`serverless-post-function`，commit 8c8b661） |
 | ai-query 读取可信 `X-User-Id` + `llm:quota:user:*` 配额 | runtime | 已通过 board 上报（`@runtime`），并同步 `docs/ops/anti-abuse.md` §5 可信代理要求 |
