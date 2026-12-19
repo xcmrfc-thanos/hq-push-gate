@@ -1,5 +1,5 @@
 # Gitee Go 发布/部署流水线（docs/13 P0-6）：
-#   tag v<semver> 触发 → 校验 VERSION/Tag/迁移 → 构建并推送 12 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page） →
+#   tag v<semver> 触发 → 校验 VERSION/Tag/迁移 → 构建并推送 13 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page + rum-collector） →
 #   预发（staging overlay）→ 生产（prod overlay，需人工审批令牌 PROD_DEPLOY_APPROVAL=approved）。
 # 所需 Secrets、Runner 工具、审批配置与回滚步骤见 docs/ops/cd.md。
 # 镜像仓库默认使用 Gitee/自建 registry 占位；与 GitHub release 一样强制不可变 tag：
@@ -43,7 +43,7 @@ stages:
       steps:
         - step: build@shell
           name: build_push_images
-          displayName: 构建并推送 12 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page）
+          displayName: 构建并推送 13 个不可变镜像（9 业务服务 + db-backup/db-migrate/status-page + rum-collector）
           commands:
             - |
               set -euo pipefail
@@ -85,6 +85,7 @@ stages:
               build_one db-backup scripts/backup/Dockerfile
               build_one db-migrate scripts/migrate/Dockerfile
               build_one status-page deploy/status-page/Dockerfile
+              build_one rum-collector deploy/docker/go.Dockerfile services/rum-collector/cmd/rum-collector
 
   - stage:
       name: deploy-staging
@@ -111,7 +112,7 @@ stages:
               overlay="${tmp_root}/deploy/k8s/overlays/staging"
               (
                 cd "${overlay}"
-                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page rum-collector; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
                 kustomize build --load-restrictor LoadRestrictionsNone . | kubectl apply -f -
@@ -149,7 +150,7 @@ stages:
               overlay="${tmp_root}/deploy/k8s/overlays/prod"
               (
                 cd "${overlay}"
-                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page; do
+                for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query web db-backup db-migrate status-page rum-collector; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
                 kustomize build --load-restrictor LoadRestrictionsNone . | kubectl apply -f -

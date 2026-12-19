@@ -7,9 +7,9 @@
 | 平台 | 文件 | 触发 | 职责 |
 |---|---|---|---|
 | GitHub | `.github/workflows/ci.yml` | push `master` / PR | Go / Java / Python / Web / buf 契约 / 迁移校验 / 依赖与供应链扫描 |
-| GitHub | `.github/workflows/release.yml` | Tag `v*` / 手动 | 校验 VERSION/Tag/CHANGELOG → 构建 12 镜像并推送 GHCR → Trivy 扫描 / CycloneDX SBOM / cosign 签名 → GitHub Release |
+| GitHub | `.github/workflows/release.yml` | Tag `v*` / 手动 | 校验 VERSION/Tag/CHANGELOG → 构建 13 镜像并推送 GHCR → Trivy 扫描 / CycloneDX SBOM / cosign 签名 → GitHub Release |
 | Gitee Go | `.gitee/workflows/ci.yml` | push `master` / PR | 与 GitHub CI 同口径的 Go / Java / Python / Web / 契约 / 迁移门禁 |
-| Gitee Go | `.gitee/workflows/cd.yml` | Tag `v*` | 校验发布元数据 → 构建/扫描/SBOM/签名 12 镜像 → `staging` overlay 发布 → 人工审批后 `prod` overlay 发布 |
+| Gitee Go | `.gitee/workflows/cd.yml` | Tag `v*` | 校验发布元数据 → 构建/扫描/SBOM/签名 13 镜像 → `staging` overlay 发布 → 人工审批后 `prod` overlay 发布 |
 
 > Gitee Go 经典版默认从仓库根 `.workflow/` 读取流水线；本仓库按 CI 作用域将源文件放在 `.gitee/workflows/`。接入 Gitee Go 时在控制台导入对应 YAML，或在部署分支执行 `mkdir -p .workflow && cp .gitee/workflows/*.yml .workflow/` 后启用。
 
@@ -53,7 +53,7 @@ GitHub Hosted Runner 无需预装 trivy/syft/cosign：release workflow 通过固
 
 1. 更新 `VERSION` 与 `CHANGELOG.md`，提交后打 Tag：`git tag -a v0.2.0 -m "release v0.2.0" && git push origin v0.2.0`。
 2. 流水线校验 `Tag == v$(cat VERSION)`、CHANGELOG 版本段、迁移脚本与 Dockerfile digest pin。
-3. 构建 12 个镜像（9 个业务服务 + `db-backup` / `db-migrate` / `status-page` 3 个 infra 工具镜像），统一使用不可变 tag `v<semver>-<short-sha>`（同时推送 `v<semver>` 便于人工检索，但不使用 `latest`）。
+3. 构建 13 个镜像（9 个业务服务 + `db-backup` / `db-migrate` / `status-page` 3 个 infra 工具镜像 + `rum-collector`），统一使用不可变 tag `v<semver>-<short-sha>`（同时推送 `v<semver>` 便于人工检索，但不使用 `latest`）。
 4. 对每个镜像执行 Trivy 扫描、生成 CycloneDX SBOM、使用 cosign 对镜像 digest 签名。
 5. staging 发布：流水线把 `deploy` 与 `scripts` 按原目录层级复制到临时目录（30-jobs configMapGenerator 依赖 `../../../scripts/*`），在 `overlays/staging` 执行 `kustomize edit set image ...:<release-tag>` 后 `kustomize build --load-restrictor LoadRestrictionsNone | kubectl apply -f -`，并等待各 Deployment `rollout status`。
 6. prod 发布：人工审批后同样以 `overlays/prod` 渲染并 apply；数据库迁移遵循 RUNBOOK「先扩后缩」与备份前置要求。
@@ -78,5 +78,5 @@ kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/pro
 ## 7. 与 GitHub 行为一致性说明
 
 - CI 门禁命令与工具版本（Go 1.27 / JDK 21 / Python 3.12 / Node 24 / govulncheck v1.10.0 / osv-scanner v2.7.1 / buf v1.47.2）在两端保持一致；
-- GitHub `release.yml` 与 Gitee `cd.yml` 使用相同的不可变 tag 规则与相同的 12 个镜像矩阵；
+- GitHub `release.yml` 与 Gitee `cd.yml` 使用相同的不可变 tag 规则与相同的 13 个镜像矩阵；
 - 供应链扫描/签名在两端均接入，工具缺失时脚本 fail-safe 退出并提示，不会静默跳过（Gitee CD 中 cosign 缺失会显式 WARN 并需在 Runner 补齐，生产环境建议改为阻断）。

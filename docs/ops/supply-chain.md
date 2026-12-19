@@ -88,7 +88,7 @@ jq '.components | length' artifacts/sbom-repo.cdx.json
 
 ## 4.1 新增工具镜像（@infra 交叉依赖）
 
-发布/CI 矩阵已扩展为 12 个镜像：9 个业务服务 + `db-backup`（`scripts/backup/Dockerfile`）、`db-migrate`（`scripts/migrate/Dockerfile`）、`status-page`（`deploy/status-page/Dockerfile`），自动纳入 Trivy 扫描、Syft SBOM 与 cosign 签名；staging/prod overlay 也同步覆盖这 3 个镜像的不可变 tag。
+发布/CI 矩阵已扩展为 13 个镜像：9 个业务服务 + `db-backup`（`scripts/backup/Dockerfile`）、`db-migrate`（`scripts/migrate/Dockerfile`）、`status-page`（`deploy/status-page/Dockerfile`）+ `rum-collector`（`deploy/docker/go.Dockerfile`，`CMD_PATH=services/rum-collector/cmd/rum-collector`），自动纳入 Trivy 扫描、Syft SBOM 与 cosign 签名；staging/prod overlay 也同步覆盖这 4 个镜像的不可变 tag。
 
 > 这 3 个 Dockerfile 位于 @infra 作用域，基础镜像 `postgres:18-alpine` / `caddy:2-alpine` 的 digest pin 待 @infra 补齐（参考：`postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5`、`caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0`）。`verify-pins.sh` 当前按任务口径校验 `deploy/docker/*.Dockerfile`，后续可将 glob 扩展到全仓库 Dockerfile。
 

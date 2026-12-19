@@ -120,6 +120,36 @@ def check_workloads() -> None:
                 check_pod_spec(where, pod, merged, is_deployment=False)
 
 
+def check_rum_collector() -> None:
+    """obs 的 rum-collector（40-stateful）在存在时校验其 securityContext 与资源声明。"""
+    path = ROOT / "deploy/k8s/40-stateful/observability-rum-collector.yaml"
+    if not path.is_file():
+        return
+    for doc in load_docs(path):
+        if doc.get("kind") != "Deployment" or (doc.get("metadata") or {}).get("name") != "rum-collector":
+            continue
+        pod = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+        pod_sc = pod.get("securityContext") or {}
+        containers = pod.get("containers") or []
+        if not containers:
+            err(f"{path.relative_to(ROOT)}: rum-collector 未声明 containers")
+            continue
+        c = containers[0]
+        csc = c.get("securityContext") or {}
+        sc = {**pod_sc, **csc}
+        if sc.get("runAsNonRoot") is not True:
+            err(f"{path.relative_to(ROOT)}: rum-collector 缺少 runAsNonRoot: true")
+        if sc.get("allowPrivilegeEscalation") is not False:
+            err(f"{path.relative_to(ROOT)}: rum-collector 缺少 allowPrivilegeEscalation: false")
+        if sc.get("readOnlyRootFilesystem") is not True:
+            err(f"{path.relative_to(ROOT)}: rum-collector 缺少 readOnlyRootFilesystem: true")
+        res = c.get("resources") or {}
+        for section in ("requests", "limits"):
+            for rkey in ("cpu", "memory"):
+                if not (res.get(section) or {}).get(rkey):
+                    err(f"{path.relative_to(ROOT)}: rum-collector resources.{section}.{rkey} 缺失")
+
+
 def check_platform() -> None:
     ns_labels: dict[str, dict] = {}
     quotas: set[str] = set()
@@ -173,6 +203,7 @@ BASE_IMAGES = (
 )
 # staging/prod 额外包含 infra 的 30-jobs/50-edge 工具镜像（backup/migrate/status-page）
 TOOL_IMAGES = ("db-backup", "db-migrate", "status-page")
+RUM_IMAGES = ("rum-collector",)
 
 
 def check_overlays() -> None:
@@ -201,7 +232,7 @@ def check_overlays() -> None:
         for item in k.get("images") or []:
             if isinstance(item, dict) and item.get("name"):
                 images[item["name"]] = item
-        expected_images = BASE_IMAGES + (TOOL_IMAGES if env in ("staging", "prod") else ())
+        expected_images = BASE_IMAGES + ((TOOL_IMAGES + RUM_IMAGES) if env in ("staging", "prod") else ())
         for svc in expected_images:
             ref = f"ghcr.io/hqpush/{svc}"
             item = images.get(ref)
@@ -230,6 +261,7 @@ def check_overlays() -> None:
 
 def main() -> int:
     check_workloads()
+    check_rum_collector()
     check_platform()
     check_overlays()
     if errors:
