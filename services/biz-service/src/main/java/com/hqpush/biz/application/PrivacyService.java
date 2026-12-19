@@ -67,11 +67,11 @@ public class PrivacyService {
                 "SELECT id, username, email, phone, role, status, created_at FROM \"user\" WHERE id = ?",
                 userId)));
         out.put("alert_rules", jdbc.queryForList(
-                "SELECT id, market, symbol, rule_type, \"condition\" AS condition, cooldown_sec, status, version, "
+                "SELECT id, market, symbol, rule_type, \"condition\"::text AS condition, cooldown_sec, status, version, "
                         + "channel_prefer, source, subscribe_key FROM alert_rule WHERE user_id = ? ORDER BY id",
                 userId));
         out.put("watch_groups", jdbc.queryForList(
-                "SELECT id, name, group_type, \"condition\" AS condition FROM watch_group WHERE user_id = ? ORDER BY id",
+                "SELECT id, name, group_type, \"condition\"::text AS condition FROM watch_group WHERE user_id = ? ORDER BY id",
                 userId));
         out.put("watch_group_items", jdbc.queryForList(
                 "SELECT wgi.group_id, wgi.market, wgi.symbol, wgi.added_at "
@@ -96,14 +96,15 @@ public class PrivacyService {
                         + "WHERE c.user_id = ? ORDER BY l.created_at DESC LIMIT 1000",
                 userId));
         out.put("strategy_radars", jdbc.queryForList(
-                "SELECT id, name, market, condition_json, filters_json, sort_by, interval_sec, channel_prefer, "
-                        + "endpoint_ids_json, trading_hours_only, cooldown_sec, status, last_run_at, last_hit_count, "
+                "SELECT id, name, market, condition_json::text AS condition_json, filters_json::text AS filters_json, "
+                        + "sort_by, interval_sec, channel_prefer, endpoint_ids_json::text AS endpoint_ids_json, "
+                        + "trading_hours_only, cooldown_sec, status, last_run_at, last_hit_count, "
                         + "created_at FROM strategy_radar WHERE user_id = ? ORDER BY id",
                 userId));
         out.put("radar_trigger_logs", jdbc.queryForList(
-                "SELECT id, radar_id, event_type, symbols_json, hit_count, channel, endpoint_id, endpoint_name, "
-                        + "delivered, status_code, latency_ms, triggered_at FROM radar_trigger_log "
-                        + "WHERE user_id = ? ORDER BY triggered_at DESC LIMIT 1000",
+                "SELECT id, radar_id, event_type, symbols_json::text AS symbols_json, hit_count, channel, "
+                        + "endpoint_id, endpoint_name, delivered, status_code, latency_ms, triggered_at "
+                        + "FROM radar_trigger_log WHERE user_id = ? ORDER BY triggered_at DESC LIMIT 1000",
                 userId));
         out.put("admin_audit_log", jdbc.queryForList(
                 "SELECT operator, action, target_type, target_id, detail, created_at FROM admin_audit_log "

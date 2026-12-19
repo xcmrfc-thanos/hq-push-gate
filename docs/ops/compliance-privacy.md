@@ -9,6 +9,7 @@
   - 邮箱：`a***@example.com`（本地部分首字符 + 域名）；
   - `mask(value)` 自动识别邮箱/数字并脱敏。
 - 已在用户绑定日志中使用（`CommerceService.bindEmail/bindPhone` 仅打印掩码值）；任何新增日志/错误信息禁止打印完整手机号/邮箱、口令、token、app_secret。
+- 结构化日志：`logback-spring.xml` 使用 `JsonLogEncoder` 输出单行 JSON（`@timestamp/level/logger/thread/message/trace_id/exception`，`trace_id` 自动取自 `TraceFilter` 写入的 MDC），与 Go/Python JSON 日志及 trace 链路对齐（docs/13 §三 日志缺口收口）。
 - 数据库存储：`user.phone/email` 目前仍为明文列（唯一索引/登录查询需要）；对外导出/接口返回按场景脱敏，后续如需密文列需索引/检索方案另行迁移。
 - **notify 侧（runtime）**：回调/渠道错误日志需使用同等脱敏（已通过 board 上报 @runtime；biz-service 不可跨服务编辑）。
 

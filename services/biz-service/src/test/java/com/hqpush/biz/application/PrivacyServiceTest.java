@@ -2,6 +2,7 @@ package com.hqpush.biz.application;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -55,6 +56,19 @@ class PrivacyServiceTest {
         verify(jdbc).queryForList(contains("FROM alert_rule WHERE user_id"), eq(UID));
         verify(jdbc).queryForList(contains("FROM strategy_radar WHERE user_id"), eq(UID));
         verify(notify).exportUserData(UID);
+
+        // 回归：JSONB 列必须 cast ::text，避免 PgJDBC PGobject 被 Jackson 序列化为 {type,value}
+        ArgumentCaptor<String> sqlCap = ArgumentCaptor.forClass(String.class);
+        verify(jdbc, atLeastOnce()).queryForList(sqlCap.capture(), any(Object[].class));
+        var sqls = sqlCap.getAllValues();
+        assertTrue(sqls.stream().anyMatch(q -> q.contains("FROM alert_rule") && q.contains("\"condition\"::text AS condition")));
+        assertTrue(sqls.stream().anyMatch(q -> q.contains("FROM watch_group") && q.contains("\"condition\"::text AS condition")));
+        assertTrue(sqls.stream().anyMatch(q -> q.contains("FROM strategy_radar")
+                && q.contains("condition_json::text AS condition_json")
+                && q.contains("filters_json::text AS filters_json")
+                && q.contains("endpoint_ids_json::text AS endpoint_ids_json")));
+        assertTrue(sqls.stream().anyMatch(q -> q.contains("FROM radar_trigger_log")
+                && q.contains("symbols_json::text AS symbols_json")));
     }
 
     @Test
