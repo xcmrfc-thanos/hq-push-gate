@@ -4,6 +4,7 @@ import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.domain.WebhookEndpointMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
@@ -18,10 +19,13 @@ public class WebhookEndpointService {
 
     private final WebhookEndpointMapper mapper;
     private final AlertProxyService alertProxy;
+    private final boolean prod;
 
-    public WebhookEndpointService(WebhookEndpointMapper mapper, AlertProxyService alertProxy) {
+    public WebhookEndpointService(WebhookEndpointMapper mapper, AlertProxyService alertProxy,
+                                  @Value("${hq.profile:dev}") String profile) {
         this.mapper = mapper;
         this.alertProxy = alertProxy;
+        this.prod = "prod".equals(profile);
     }
 
     public List<Map<String, Object>> listMasked(String userId) {
@@ -144,7 +148,10 @@ public class WebhookEndpointService {
         try {
             return SecretBox.encrypt(plain.trim());
         } catch (IllegalStateException e) {
-            log.warn("HQ_MASTER_KEYS not configured; endpoint secret stored plaintext");
+            if (prod) {
+                throw new SecretStorageUnavailableException("HQ_MASTER_KEYS not configured; refusing plaintext secret in prod");
+            }
+            log.warn("HQ_MASTER_KEYS not configured; endpoint secret stored plaintext (dev legacy 口径)");
             return plain.trim();
         }
     }

@@ -4,8 +4,8 @@ import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.ApiResult;
 import com.hqpush.biz.application.LoginAttemptService;
-
 import com.hqpush.biz.application.RuleService;
+import com.hqpush.biz.application.SecretStorageUnavailableException;
 import com.hqpush.biz.application.SubscribeService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,6 +72,14 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.FORBIDDEN)
     public Map<String, Object> smsNotAllowed(Exception e) {
         return ApiResult.err(40310, e.getMessage());
+    }
+
+    /** 密文主密钥未配置（prod fail-closed，docs/11 §3 50311）。 */
+    @ExceptionHandler(SecretStorageUnavailableException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public Map<String, Object> secretStorageUnavailable(SecretStorageUnavailableException e) {
+        log.error("secret storage unavailable: {}", e.getMessage());
+        return ApiResult.err(50311, e.getMessage());
     }
 
     @ExceptionHandler(RuleService.NotFoundException.class)

@@ -20,7 +20,7 @@ class AdminGuardTest {
     void setup() {
         tokens = Mockito.mock(TokenService.class);
         users = Mockito.mock(UserMapper.class);
-        guard = new AdminGuard(tokens, users, "internal-secret");
+        guard = new AdminGuard(tokens, users, new InternalTokenService("internal-secret", "older-secret", "dev"));
     }
 
     private User user(String id, String name, String role, int status) {
@@ -37,6 +37,12 @@ class AdminGuardTest {
         var p = guard.requireAdmin(null, "internal-secret");
         assertTrue(p.internal());
         assertEquals(AdminGuard.INTERNAL_OPERATOR, p.operator());
+    }
+
+    @Test
+    void previousInternalTokenAllowedDuringGraceRotation() {
+        var p = guard.requireAdmin(null, "older-secret");
+        assertTrue(p.internal());
     }
 
     @Test

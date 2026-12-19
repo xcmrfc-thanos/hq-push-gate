@@ -4,6 +4,7 @@ import com.hqpush.biz.domain.DeveloperConfig;
 import com.hqpush.biz.domain.DeveloperMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,9 +21,12 @@ public class DeveloperService {
     private static final SecureRandom RNG = new SecureRandom();
 
     private final DeveloperMapper devs;
+    private final boolean prod;
 
-    public DeveloperService(DeveloperMapper devs) {
+    public DeveloperService(DeveloperMapper devs,
+                            @Value("${hq.profile:dev}") String profile) {
         this.devs = devs;
+        this.prod = "prod".equals(profile);
     }
 
     /** 创建/轮换结果：cfg.appSecret 为密文（不入响应）；plainSecret 仅供本次响应一次性下发。 */
@@ -88,7 +92,11 @@ public class DeveloperService {
         try {
             return SecretBox.encrypt(plain);
         } catch (IllegalStateException e) {
-            log.warn("HQ_MASTER_KEYS not configured; app_secret stored plaintext (legacy V4 口径)");
+            if (prod) {
+                // fail-closed：生产禁止明文落库（docs/13 §四 密钥管理）
+                throw new SecretStorageUnavailableException("HQ_MASTER_KEYS not configured; refusing plaintext secret in prod");
+            }
+            log.warn("HQ_MASTER_KEYS not configured; app_secret stored plaintext (dev legacy 口径)");
             return plain;
         }
     }

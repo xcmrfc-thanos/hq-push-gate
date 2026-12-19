@@ -19,8 +19,14 @@ mybatis:
     map-underscore-to-camel-case: true
 
 hq:
+  profile: ${HQ_PROFILE:dev}
   jwt:
     secret: ${HQ_JWT_SECRET:dev-jwt-secret}
+    key-id: ${HQ_JWT_KEY_ID:k1} # 当前签发 kid（HQ_JWT_KEYS 非空时忽略）
+    keys: ${HQ_JWT_KEYS:} # kid=secret[,kid=oldsecret...]，首个为签发钥；与 HQ_JWT_SECRET 二选一
+    previous-secret: ${HQ_JWT_SECRET_PREVIOUS:} # 灰度期仍接受的旧钥（无 kid 存量 token 兼容）
+    previous-key-id: ${HQ_JWT_PREVIOUS_KEY_ID:k0}
+    consumer-key: ${HQ_JWT_CONSUMER_KEY:hqweb-key}
   notify:
     url: ${HQ_NOTIFY_URL:http://127.0.0.1:23023}
     token: ${HQ_INTERNAL_TOKEN:dev-internal-token}
@@ -37,6 +43,7 @@ hq:
     poll-ms: ${HQ_RADAR_POLL_MS:30000}
   internal:
     token: ${HQ_INTERNAL_TOKEN:dev-internal-token}
+    previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:} # 双令牌轮换灰度期旧口令（可选）
   bench:
     enabled: ${HQ_BENCH_ENABLED:false} # /admin/bench/* 总开关（压测机开启）
 

@@ -2,16 +2,15 @@ package com.hqpush.biz.application;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.security.Keys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -55,24 +54,30 @@ public class TokenService {
                     + "return 2",
             Long.class);
 
-    private final SecretKey key;
+    private final JwtKeyRing keyRing;
     private final String consumerKey;
     private final Duration accessTtl = Duration.ofHours(2);
     private final Duration refreshTtl = Duration.ofDays(14);
     private final StringRedisTemplate redis;
 
+    @Autowired
     public TokenService(@Value("${hq.jwt.secret:dev-jwt-secret}") String secret,
+                        @Value("${hq.jwt.key-id:k1}") String keyId,
+                        @Value("${hq.jwt.keys:}") String keysSpec,
+                        @Value("${hq.jwt.previous-secret:}") String previousSecret,
+                        @Value("${hq.jwt.previous-key-id:k0}") String previousKeyId,
                         @Value("${hq.jwt.consumer-key:hqweb-key}") String consumerKey,
                         @Value("${hq.profile:dev}") String profile,
                         StringRedisTemplate redis) {
-        if ("prod".equals(profile) && (secret == null || secret.isBlank() || "dev-jwt-secret".equals(secret))) {
-            throw new IllegalStateException(
-                    "hq.profile=prod 要求通过环境变量注入强 hq.jwt.secret（禁止 dev 默认值，docs/12 §1.1 #18）");
-        }
-        byte[] padded = pad(secret.getBytes(StandardCharsets.UTF_8), 32);
-        this.key = Keys.hmacShaKeyFor(padded);
+        this.keyRing = new JwtKeyRing(keysSpec, secret, keyId, previousSecret, previousKeyId, profile);
         this.consumerKey = consumerKey;
         this.redis = redis;
+    }
+
+    /** 单钥测试/嵌入便捷构造（等价于 HQ_JWT_SECRET + 默认 kid=k1）。 */
+    public TokenService(String secret, String consumerKey, String profile, StringRedisTemplate redis) {
+        this(secret, JwtKeyRing.DEFAULT_KEY_ID, "", "", JwtKeyRing.DEFAULT_PREVIOUS_KEY_ID,
+                consumerKey, profile, redis);
     }
 
     public String issueAccess(String uid) {
@@ -263,8 +268,7 @@ public class TokenService {
     }
 
     private Claims parseClaims(String token) {
-        return Jwts.parser().verifyWith(key).build()
-                .parseSignedClaims(token).getPayload();
+        return keyRing.parse(token);
     }
 
     private String build(String uid, Duration ttl, String type, String fid) {
@@ -279,9 +283,10 @@ public class TokenService {
         return Jwts.builder()
                 .subject(uid)
                 .claims(claims)
+                .header().keyId(keyRing.primaryKid()).and()
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + ttl.toMillis()))
-                .signWith(key)
+                .signWith(keyRing.primaryKey())
                 .compact();
     }
 
@@ -293,15 +298,6 @@ public class TokenService {
         public RefreshReuseException(String msg) {
             super(msg);
         }
-    }
-
-    /** HS256 要求至少 256 位密钥。 */
-    private static byte[] pad(byte[] raw, int min) {
-        if (raw.length >= min) return raw;
-        byte[] out = new byte[min];
-        System.arraycopy(raw, 0, out, 0, raw.length);
-        for (int i = raw.length; i < min; i++) out[i] = '0';
-        return out;
     }
 
     static String sha256(String input) {

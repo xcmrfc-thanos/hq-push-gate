@@ -2,11 +2,7 @@ package com.hqpush.biz.application;
 
 import com.hqpush.biz.domain.User;
 import com.hqpush.biz.domain.UserMapper;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
-
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 
 /**
  * 运维管理面统一鉴权（/api/v1/admin/*，docs/11 §4/§7.3）。
@@ -23,13 +19,12 @@ public class AdminGuard {
 
     private final TokenService tokens;
     private final UserMapper users;
-    private final String internalToken;
+    private final InternalTokenService internalTokens;
 
-    public AdminGuard(TokenService tokens, UserMapper users,
-                      @Value("${hq.internal.token:dev-internal-token}") String internalToken) {
+    public AdminGuard(TokenService tokens, UserMapper users, InternalTokenService internalTokens) {
         this.tokens = tokens;
         this.users = users;
-        this.internalToken = internalToken == null ? "" : internalToken;
+        this.internalTokens = internalTokens;
     }
 
     public record Principal(String operator, String userId, String role, boolean internal) {
@@ -65,11 +60,7 @@ public class AdminGuard {
     }
 
     private boolean tokenMatches(String candidate) {
-        if (internalToken.isBlank()) {
-            return false;
-        }
-        return MessageDigest.isEqual(internalToken.getBytes(StandardCharsets.UTF_8),
-                candidate.getBytes(StandardCharsets.UTF_8));
+        return internalTokens.matches(candidate);
     }
 
     public static class UnauthorizedException extends RuntimeException {

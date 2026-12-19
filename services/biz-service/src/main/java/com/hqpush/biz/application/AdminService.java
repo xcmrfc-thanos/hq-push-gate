@@ -21,37 +21,36 @@ import java.util.UUID;
 public class AdminService {
 
     private final RestClient gateway;
-    private final String internalToken;
+    private final InternalTokenService internalTokens;
     private final JdbcTemplate jdbc;
     private final String ckUrl;
     private final String ckUser;
     private final String ckPassword;
 
     public AdminService(@Qualifier("gatewayRestClient") RestClient gateway,
-                        @Value("${hq.internal.token}") String internalToken,
+                        InternalTokenService internalTokens,
                         DataSource dataSource,
                         @Value("${hq.clickhouse.url}") String ckUrl,
                         @Value("${hq.clickhouse.user}") String ckUser,
                         @Value("${hq.clickhouse.password}") String ckPassword) {
         this.gateway = gateway;
-        this.internalToken = internalToken;
+        this.internalTokens = internalTokens;
         this.jdbc = new JdbcTemplate(dataSource);
         this.ckUrl = ckUrl;
         this.ckUser = ckUser;
         this.ckPassword = ckPassword;
     }
 
-    /** 校验内部令牌（恒时比较）。 */
+    /** 校验内部令牌（恒时比较，兼容轮换期旧令牌）。 */
     public boolean tokenOk(String token) {
-        return java.security.MessageDigest.isEqual(
-                internalToken.getBytes(), (token == null ? "" : token).getBytes());
+        return internalTokens.matches(token);
     }
 
     /** 模拟源调压：代理 hq-gateway /internal/bench/tick-source。 */
     @SuppressWarnings("unchecked")
     public Map<String, Object> tickSource(Double rate) {
         return gateway.post().uri("/internal/bench/tick-source")
-                .header("X-Internal-Token", internalToken)
+                .header("X-Internal-Token", internalTokens.current())
                 .body(Map.of("rate", rate == null ? 0 : rate))
                 .retrieve()
                 .body(Map.class);
