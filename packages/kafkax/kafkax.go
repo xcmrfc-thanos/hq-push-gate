@@ -26,7 +26,10 @@ func NewWriter(brokers []string, log *slog.Logger) *Writer {
 		w: &kafka.Writer{
 			Addr:         kafka.TCP(brokers...),
 			Balancer:     NewSlotAwareBalancer(), // ws_push 按 key=slot 精确分区；其余按 key 哈希
-			RequiredAcks: kafka.RequireOne,       // U0 单副本；U2 起 RF=3 + acks=all
+			RequiredAcks: kafka.RequireAll,       // 生产口径：RF=3 + acks=all（dev 单副本 ISR=1 同样兼容）
+			Compression:  kafka.Snappy,           // 降低 tick_raw/ws_push 网络与存储开销
+			BatchSize:    256,
+			BatchBytes:   1 << 20,
 			BatchTimeout: 10 * time.Millisecond,
 			Async:        false,
 		},

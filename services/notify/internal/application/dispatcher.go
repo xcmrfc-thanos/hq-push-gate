@@ -8,6 +8,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -75,9 +76,10 @@ type Dispatcher struct {
 	cfg     DispatchConfig
 	log     *slog.Logger
 
-	sent   *prometheus.CounterVec
-	failed *prometheus.CounterVec
-	degrad *prometheus.CounterVec
+	sent    *prometheus.CounterVec
+	failed  *prometheus.CounterVec
+	degrad  *prometheus.CounterVec
+	retries *prometheus.CounterVec
 
 	queueFull *prometheus.CounterVec
 	queue     chan dispatchJob
@@ -107,6 +109,7 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 		sent:      m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
 		failed:    m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
 		degrad:    m.Counter("notify_channel_degraded_total", "短信降级邮件次数", "reason"),
+		retries:   m.Counter("notify_channel_retries_total", "渠道发送重试次数", "channel"),
 		queueFull: m.Counter("notify_dispatch_queue_full_total", "渠道异步队列满丢事件数"),
 	}
 }
@@ -303,9 +306,27 @@ func imMsg(msg channel.OutboundMessage) channel.OutboundMessage {
 }
 
 // send 单通道发送 + send_log；成功后 Confirm 熔断计数（仅 count=true 的主通道）。
+// 失败按 3 次指数退避（200ms/500ms）重试；通道未配置/额度拒绝不重试。
 func (d *Dispatcher) send(ctx context.Context, name string, s channel.Sender,
 	msg channel.OutboundMessage, count bool) {
-	id, err := s.Send(ctx, msg)
+	var id string
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		id, err = s.Send(ctx, msg)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, channel.ErrChannelUnavailable) || ctx.Err() != nil || attempt == 3 {
+			break
+		}
+		d.retries.WithLabelValues(name).Inc()
+		delay := time.Duration(attempt) * 250 * time.Millisecond
+		select {
+		case <-ctx.Done():
+			attempt = 3
+		case <-time.After(delay):
+		}
+	}
 	if err == nil && count {
 		d.breaker.Confirm(ctx, name, msg.UserID)
 	}

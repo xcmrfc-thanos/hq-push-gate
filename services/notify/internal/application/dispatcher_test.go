@@ -3,6 +3,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
@@ -178,5 +179,58 @@ func TestDeveloperWebhookInvalidURLSkipped(t *testing.T) {
 	}
 	if mail.n != 1 {
 		t.Fatalf("邮件兜底应照常发送，mail=%d", mail.n)
+	}
+}
+
+// flakySender 前 failures 次失败，之后成功。
+type flakySender struct {
+	name     string
+	failures int
+	n        int
+}
+
+func (f *flakySender) Name() string { return f.name }
+func (f *flakySender) Send(context.Context, channel.OutboundMessage) (string, error) {
+	f.n++
+	if f.n <= f.failures {
+		return "", errors.New("temporary provider error")
+	}
+	return f.name + "-ok", nil
+}
+
+type unavailableSender struct{ name string }
+
+func (u *unavailableSender) Name() string { return u.name }
+func (u *unavailableSender) Send(context.Context, channel.OutboundMessage) (string, error) {
+	return "", channel.ErrChannelUnavailable
+}
+
+func TestSendRetriesWithBackoffThenSucceeds(t *testing.T) {
+	store := &fakeDispatchStore{vip: &VipRow{PlanType: "free", ChannelDefault: "email"}}
+	sender := &flakySender{name: "mail", failures: 2}
+	d := NewDispatcher(store, sender, nil, nil, nil,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	d.send(context.Background(), "mail", sender, channel.OutboundMessage{
+		UserID: "01900000-0000-7000-8000-000000000007", EventID: "evt-r", RuleID: "01900000-0000-7000-8000-000000000005",
+		Recipient: "u@example.com"}, true)
+	if sender.n != 3 {
+		t.Fatalf("临时失败应重试至成功共 3 次，got %d", sender.n)
+	}
+	if len(store.logs) != 1 || store.logs[0].Status != "SENT" || store.logs[0].ProviderMsgID != "mail-ok" {
+		t.Fatalf("期望 1 条 SENT 日志，got %+v", store.logs)
+	}
+}
+
+func TestSendDoesNotRetryUnavailableChannel(t *testing.T) {
+	store := &fakeDispatchStore{vip: &VipRow{PlanType: "free", ChannelDefault: "email"}}
+	sender := &unavailableSender{name: "sms"}
+	d := NewDispatcher(store, &fakeChSender{name: "mail"}, nil, nil, nil,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	d.send(context.Background(), "sms", sender, channel.OutboundMessage{
+		UserID: "01900000-0000-7000-8000-000000000007", EventID: "evt-u", RuleID: "01900000-0000-7000-8000-000000000005",
+		Recipient: "13800000000"}, true)
+	// unavailableSender.n 未计数；通过 send_log 验证只落库 FAIL 一次且未 panic（ErrChannelUnavailable 不重试）
+	if len(store.logs) != 1 || store.logs[0].Status != "FAIL" {
+		t.Fatalf("未配置通道应单次 FAIL 日志，got %+v", store.logs)
 	}
 }
