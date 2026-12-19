@@ -3,7 +3,9 @@ gateway:
   type: LoadBalancer
   tls:
     enabled: true
-    # 证书由 cert-manager 挂管（生产托管证书）；开发用自签见 scripts/gen-dev-cert.sh
+    # 证书由 cert-manager 自动签发：Certificate apisix-public-tls -> Secret apisix-tls-public
+    # 再由 ApisixTls 绑定 SNI hosts（见 cert-manager.yaml，docs/ops/cert-tls.md）；
+    # 开发用自签见 scripts/gen-dev-cert.sh。
 admin:
   enabled: true # 路由经 ApisixRoute CR 下发，Admin API 仅集群内
 configmap:
@@ -17,6 +19,7 @@ configmap:
       - proxy-rewrite
       - prometheus
       - fault-injection
+      - redirect
 plugins:
   - prometheus
   - jwt-auth
@@ -25,5 +28,6 @@ plugins:
   - limit-req
   - proxy-rewrite
   - fault-injection
+  - redirect
 serviceMonitor:
   enabled: true # Prometheus Operator 采集网关指标

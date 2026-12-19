@@ -1,0 +1,39 @@
+# 独立状态页/维护页（docs/13 P0-9 / docs/ops/status-page.md）
+# 由 APISIX 路由 /status 与 /status/* 转发到此服务（无状态、无 JWT、匿名可达）。
+# 维护开关 ConfigMap maintenance-mode 挂载到 /srv/flags（maintenance / message 两个纯文本文件），
+# 页面轮询 flags 文件并展示公告；网关层维护跳转由 toggle-maintenance.sh 应用 ApisixRoute 实现。
+{
+	admin off
+	shutdown_delay {$CADDY_SHUTDOWN_DELAY:5s}
+	grace_period {$CADDY_GRACE_PERIOD:5s}
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Cache-Control "no-store"
+	}
+
+	handle /healthz {
+		respond "ok" 200
+	}
+
+	handle /status {
+		redir * /status/ 308
+	}
+
+	handle_path /status/* {
+		root * /srv
+		try_files {path} {path}.html /index.html
+		file_server
+	}
+
+	handle {
+		respond "not found" 404
+	}
+}

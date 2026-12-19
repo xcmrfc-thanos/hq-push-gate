@@ -113,6 +113,22 @@ spec:
           enable: true
           config: { count: 30, time_window: 60, rejected_code: 429, key: remote_addr }
 ---
+---
+# 状态页/维护页（匿名可达）：/status 与 /status/* 转发到 ns-web/status-page（Caddy 托管静态页）。
+# 维护跳转开关见 50-edge/maintenance-route.yaml 与 deploy/status-page/toggle-maintenance.sh。
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: status-page
+  namespace: ns-web
+spec:
+  http:
+    - name: status-page
+      match: { paths: ["/status", "/status/*"] }
+      backends:
+        - serviceName: status-page
+          servicePort: 8080
+---
 # Web 静态资源兜底（pc /、h5 /h5/）：未命中 API/WS 的路径交给 web，匿名可达
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute

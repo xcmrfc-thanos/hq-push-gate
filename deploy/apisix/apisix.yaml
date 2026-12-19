@@ -166,6 +166,22 @@ routes:
         rejected_code: 429
         key: remote_addr
 
+  # ---- 状态页 / 维护页（匿名可达；docs/ops/status-page.md）----
+  # 单机开发时在宿主机运行 deploy/status-page 镜像并映射 23040 端口（或把 upstream 改为服务名）。
+  - uri: /status
+    name: status-page-root
+    upstream:
+      nodes:
+        "host.docker.internal:23040": 1
+      type: roundrobin
+
+  - uri: /status/*
+    name: status-page
+    upstream:
+      nodes:
+        "host.docker.internal:23040": 1
+      type: roundrobin
+
   # ---- Web 静态资源（pc 根路径、h5 在 /h5/；deploy/web/Caddyfile 负责 SPA 回退与缓存头）----
   # 兜底路由：所有未被上方 API/WS 路由命中的路径都交给 web，不做 JWT（登录页需匿名可达）
   - uri: /*
@@ -182,7 +198,8 @@ routes:
 #   1) bash scripts/gen-dev-cert.sh    # 生成 deploy/apisix/certs/dev.crt / dev.key（CN/SAN=localhost，仅本地开发用）
 #   2) 将 dev.crt 内容粘贴到下方 cert: |，dev.key 内容粘贴到 key: |（保持 6 空格缩进）；
 #      占位符不满足 schema 的 >=128 字符校验，APISIX 启动前必须替换为真实 PEM。
-# 生产通过部署流水线挂载托管/CA 证书，禁止提交真实私钥。
+# 生产 K8s 集群经 cert-manager Certificate + ApisixTls（deploy/k8s/50-edge/cert-manager.yaml）
+# 自动签发并挂载 Secret apisix-tls-public；禁止提交真实私钥。
 ssls:
   - cert: |
       <paste dev.crt PEM here — run scripts/gen-dev-cert.sh>

@@ -1,0 +1,83 @@
+# 独立状态页/维护页（docs/13 P0-9 / docs/ops/status-page.md）
+# 静态页面由 deploy/status-page/Dockerfile 构建（Caddy 托管），经 APISIX /status 与 /status/*
+# 匿名路由暴露；维护开关 ConfigMap maintenance-mode 挂载为 /srv/flags。
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maintenance-mode
+  namespace: ns-web
+data:
+  maintenance: "false" # "true" 时状态页/维护页展示维护公告（网关跳转由 toggle-maintenance.sh 控制）
+  message: "所有系统运行正常。"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: status-page
+  namespace: ns-web
+  labels: { app: status-page }
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: status-page }
+  template:
+    metadata:
+      labels: { app: status-page }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: status-page
+          image: ghcr.io/hqpush/status-page:0.1.0 # 由 deploy/status-page/Dockerfile 构建
+          ports:
+            - { containerPort: 8080, name: http }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { cpu: 100m, memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: flags, mountPath: /srv/flags, readOnly: true }
+            - { name: caddy-data, mountPath: /data }
+            - { name: caddy-config, mountPath: /config }
+      volumes:
+        - name: flags
+          configMap:
+            name: maintenance-mode
+            defaultMode: 0444
+        - { name: caddy-data, emptyDir: {} }
+        - { name: caddy-config, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: status-page
+  namespace: ns-web
+spec:
+  selector: { app: status-page }
+  ports:
+    - { port: 8080, targetPort: 8080, name: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: status-page
+  namespace: ns-web
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: status-page }

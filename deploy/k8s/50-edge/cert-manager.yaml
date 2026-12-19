@@ -1,0 +1,76 @@
+# TLS 自动签发与续期（docs/13 P0-9）：cert-manager ClusterIssuer + Certificate + ApisixTls。
+#
+# 前置：集群已安装 cert-manager（含 CRD）与 APISIX Ingress Controller；公网域名（占位
+# hqpush.example.com / api.hqpush.example.com / status.hqpush.example.com）由 Terraform
+# Route53 DNS 模块（infra/terraform/modules/dns）或外部 DNS 指向 APISIX LoadBalancer，
+# 且 80 端口可从公网到达以完成 ACME HTTP-01 挑战；若采用 DNS-01，请把下方 solver 换成
+# 对应 webhook（需在 ClusterIssuer 中配置），wildcard 证书也只能走 DNS-01。
+# 部署时通过 overlay/流水线替换域名与 ACME 邮箱（仓库不写死真实客户域名/邮箱）。
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: ops@hqpush.example.com # 占位：部署时替换为真实运维邮箱
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: apisix
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    email: ops@hqpush.example.com # 占位：部署时替换为真实运维邮箱
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: apisix
+---
+# 网关公网证书：cert-manager 自动续期（到期前 15 天 renew），Secret 由 APISIX 通过 ApisixTls 加载。
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: apisix-public-tls
+  namespace: ns-push
+spec:
+  secretName: apisix-tls-public
+  duration: 2160h # 90d
+  renewBefore: 360h # 15d
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - hqpush.example.com
+    - api.hqpush.example.com
+    - status.hqpush.example.com
+  issuerRef:
+    kind: ClusterIssuer
+    name: letsencrypt-prod
+    group: cert-manager.io
+---
+# APISIX Ingress Controller 将 Secret apisix-tls-public 绑定到对应 SNI hosts（TLS 终止）。
+apiVersion: apisix.apache.org/v2
+kind: ApisixTls
+metadata:
+  name: apisix-public-tls
+  namespace: ns-push
+spec:
+  hosts:
+    - hqpush.example.com
+    - api.hqpush.example.com
+    - status.hqpush.example.com
+  secret:
+    name: apisix-tls-public
+    namespace: ns-push

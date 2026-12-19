@@ -1,0 +1,23 @@
+# 网关维护开关路由（默认不纳入 50-edge kustomization；由 deploy/status-page/toggle-maintenance.sh
+# 在维护窗口 apply / delete）。APISIX radixtree 中 /status 与 /status/* 比 /* 更深，维护路由
+# 不会遮蔽状态页/维护页本身；公网其余路径 302 到 /status/maintenance.html。
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: maintenance-redirect
+  namespace: ns-web
+  labels: { app: maintenance-switch }
+spec:
+  http:
+    - name: maintenance-redirect
+      priority: 100
+      match: { paths: ["/*"] }
+      backends:
+        - serviceName: status-page
+          servicePort: 8080
+      plugins:
+        - name: redirect
+          enable: true
+          config:
+            uri: /status/maintenance.html
+            ret_code: 302

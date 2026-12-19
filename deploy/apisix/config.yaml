@@ -22,6 +22,7 @@ plugins:
   - proxy-rewrite
   - prometheus
   - fault-injection
+  - redirect # 维护模式跳转（deploy/apisix/maintenance-route.example.yaml）
 
 plugin_attr:
   prometheus:

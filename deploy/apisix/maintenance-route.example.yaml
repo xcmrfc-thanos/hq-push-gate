@@ -1,0 +1,15 @@
+# 开发/单机 APISIX（standalone deploy/apisix/apisix.yaml）维护模式路由示例：
+# 维护窗口内把下面的路由合并进 apisix.yaml 的 routes 列表并重启 apisix 容器（重载配置）；
+# 或直接使用 K8s 版 deploy/status-page/toggle-maintenance.sh 自动 apply/delete ApisixRoute。
+# 注意：/status 与 /status/* 是更深前缀，仍优先命中状态页路由；redirect 插件需在 config.yaml 白名单内。
+- uri: /*
+  name: maintenance-redirect
+  priority: 100
+  upstream:
+    nodes:
+      "host.docker.internal:23040": 1
+    type: roundrobin
+  plugins:
+    redirect:
+      uri: /status/maintenance.html
+      ret_code: 302
