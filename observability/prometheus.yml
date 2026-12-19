@@ -36,6 +36,8 @@ scrape_configs:
     static_configs: [{ targets: ["host.docker.internal:23033"] }]
   - job_name: node-exporter
     static_configs: [{ targets: ["host.docker.internal:23042"] }]
+  - job_name: rum-collector
+    static_configs: [{ targets: ["host.docker.internal:23040"] }]
   # 外部拨测：file_sd 每项携带 module/probe/region 标签，经 relabel 转发给 blackbox-exporter。
   # 多地域目标渲染见 observability/blackbox/targets.prod.yml.example 与 docs/ops/probes.md。
   - job_name: blackbox-http

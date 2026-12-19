@@ -226,6 +226,42 @@ groups:
           summary: "公网证书 14 天内到期: {{ $labels.probe }} @ {{ $labels.region }}"
           description: "外部视角检测到证书将于 {{ $value | humanizeDuration }} 后到期，确认 cert-manager 续期。"
 
+  # ---- 前端 RUM（rum-collector；VITE_RUM_ENDPOINT 启用后上报）----
+  - name: hq-rum
+    rules:
+      - alert: RumApiFailureRateHigh
+        expr: |
+          sum(rate(rum_api_failures_total[10m]))
+            /
+          clamp_min(sum(rate(rum_events_total[10m])), 0.001) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "前端 API 失败事件占比 >10%"
+          description: "近 10 分钟前端上报 API 失败占比 {{ $value | humanizePercentage }}，检查网关路由/后端错误率。"
+
+      - alert: RumJsErrorSurge
+        expr: sum(rate(rum_js_errors_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "前端 JS 报错速率异常"
+          description: "近 5 分钟 JS 错误/未处理 rejection 平均 {{ $value }}/s，检查前端发版与白屏风险。"
+
+      - alert: RumFirstScreenSlow
+        expr: |
+          histogram_quantile(0.75,
+            sum by (le) (rate(rum_first_screen_seconds_bucket{metric="fcp"}[15m]))
+          ) > 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "前端 FCP 首屏 P75 >3s"
+          description: "FCP P75={{ $value }}s，检查静态资源 CDN/接口延迟与用户网络。"
+
   # ---- 告警可靠性（docs/07 §6 验收线）----
   - name: hq-alert-reliability
     rules:

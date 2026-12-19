@@ -1,0 +1,76 @@
+# rum-collector：前端 RUM 采集服务（POST /api/v1/rum + /healthz /readyz /metrics）。
+# 镜像由 CI 用 deploy/docker/go.Dockerfile（CMD_PATH=services/rum-collector/cmd/rum-collector）构建。
+# 路由：APISIX 需新增匿名路由 /api/v1/rum -> rum-collector.ns-infra.svc.cluster.local:23040（见 docs/ops/rum.md）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rum-collector-config
+  namespace: ns-infra
+data:
+  RUM_ALLOWED_ORIGINS: "https://app.example.com,https://m.example.com" # 生产替换为真实 pc/h5 域名（逗号分隔；* 仅供开发）
+  RUM_MAX_BODY_BYTES: "32768"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+  labels: { app: rum-collector }
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: rum-collector }
+  template:
+    metadata:
+      labels: { app: rum-collector }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "23040"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: rum-collector
+          image: ghcr.io/hqpush/rum-collector:0.1.0 # prod overlay 需 pin 为不可变 release tag（见 docs/ops/rum.md）
+          ports:
+            - { name: http, containerPort: 23040 }
+          envFrom:
+            - configMapRef: { name: rum-collector-config }
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+  labels: { app: rum-collector }
+spec:
+  selector: { app: rum-collector }
+  ports:
+    - { name: http, port: 23040, targetPort: http }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: rum-collector }

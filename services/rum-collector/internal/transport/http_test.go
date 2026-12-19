@@ -1,0 +1,229 @@
+package transport
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/services/rum-collector/internal/config"
+)
+
+func newTestRouter(origins ...string) (http.Handler, *obs.Metrics) {
+	if len(origins) == 0 {
+		origins = []string{"*"}
+	}
+	m := obs.NewMetrics()
+	cfg := config.Config{HTTPAddr: ":0", AllowedOrigins: origins, MaxBodyBytes: 1024}
+	return NewRouter(cfg, m), m
+}
+
+func postEvent(t *testing.T, h http.Handler, ev any, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/rum", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func metricValue(t *testing.T, m *obs.Metrics, name string, labels map[string]string) (float64, uint64) {
+	t.Helper()
+	mfs, err := m.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != name {
+			continue
+		}
+		for _, metric := range mf.GetMetric() {
+			match := true
+			got := map[string]string{}
+			for _, lp := range metric.GetLabel() {
+				got[lp.GetName()] = lp.GetValue()
+			}
+			for k, v := range labels {
+				if got[k] != v {
+					match = false
+					break
+				}
+			}
+			if !match {
+				continue
+			}
+			if metric.GetCounter() != nil {
+				return metric.GetCounter().GetValue(), 0
+			}
+			if metric.GetHistogram() != nil {
+				return metric.GetHistogram().GetSampleSum(), metric.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	t.Fatalf("metric %s%v not found", name, labels)
+	return 0, 0
+}
+
+func TestHealthAndMetrics(t *testing.T) {
+	h, _ := newTestRouter()
+	for _, path := range []string{"/healthz", "/readyz", "/metrics"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", path, rr.Code)
+		}
+	}
+}
+
+func TestPageLoadAndFirstScreenMetrics(t *testing.T) {
+	h, m := newTestRouter()
+	rr := postEvent(t, h, map[string]any{
+		"app": "pc-web", "type": "page_load", "path": "/quotes", "duration_ms": 1200,
+	}, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("page_load status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if v, _ := metricValue(t, m, "rum_page_loads_total", map[string]string{"app": "pc-web"}); v != 1 {
+		t.Fatalf("rum_page_loads_total = %v, want 1", v)
+	}
+	if sum, count := metricValue(t, m, "rum_page_load_seconds", map[string]string{"app": "pc-web"}); sum < 1.19 || count != 1 {
+		t.Fatalf("rum_page_load_seconds sum=%v count=%d", sum, count)
+	}
+
+	rr = postEvent(t, h, map[string]any{
+		"app": "h5", "type": "first_screen", "metric": "fcp", "duration_ms": 850,
+	}, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("first_screen status = %d", rr.Code)
+	}
+	if sum, count := metricValue(t, m, "rum_first_screen_seconds", map[string]string{"app": "h5", "metric": "fcp"}); sum < 0.84 || count != 1 {
+		t.Fatalf("rum_first_screen_seconds sum=%v count=%d", sum, count)
+	}
+	// 非法 metric 回落为 first_screen，避免任意高基数标签。
+	rr = postEvent(t, h, map[string]any{
+		"app": "h5", "type": "first_screen", "metric": "user-controlled", "duration_ms": 100,
+	}, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("first_screen fallback status = %d", rr.Code)
+	}
+	if _, count := metricValue(t, m, "rum_first_screen_seconds", map[string]string{"app": "h5", "metric": "first_screen"}); count != 1 {
+		t.Fatalf("fallback metric count = %d, want 1", count)
+	}
+}
+
+func TestJSErrorAndAPIFailureMetrics(t *testing.T) {
+	h, m := newTestRouter()
+	for _, typ := range []string{"js_error", "unhandledrejection"} {
+		rr := postEvent(t, h, map[string]any{
+			"app": "pc-web", "type": typ, "message": "boom", "path": "/",
+		}, nil)
+		if rr.Code != http.StatusNoContent {
+			t.Fatalf("%s status = %d", typ, rr.Code)
+		}
+	}
+	if v, _ := metricValue(t, m, "rum_js_errors_total", map[string]string{"app": "pc-web", "kind": "js_error"}); v != 1 {
+		t.Fatalf("js_error metric = %v", v)
+	}
+	if v, _ := metricValue(t, m, "rum_js_errors_total", map[string]string{"app": "pc-web", "kind": "unhandledrejection"}); v != 1 {
+		t.Fatalf("unhandledrejection metric = %v", v)
+	}
+
+	rr := postEvent(t, h, map[string]any{
+		"app": "pc-web", "type": "api_failure", "method": "GET", "endpoint": "/api/v1/quote/snapshot", "status": 503,
+	}, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("api_failure status = %d", rr.Code)
+	}
+	if v, _ := metricValue(t, m, "rum_api_failures_total", map[string]string{"app": "pc-web", "status_class": "5xx"}); v != 1 {
+		t.Fatalf("api_failure 5xx metric = %v", v)
+	}
+
+	rr = postEvent(t, h, map[string]any{
+		"app": "pc-web", "type": "api_failure", "method": "GET", "endpoint": "/api/v1/alerts", "status": 0,
+	}, nil)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("network api_failure status = %d", rr.Code)
+	}
+	if v, _ := metricValue(t, m, "rum_api_failures_total", map[string]string{"app": "pc-web", "status_class": "network"}); v != 1 {
+		t.Fatalf("api_failure network metric = %v", v)
+	}
+}
+
+func TestRejectsInvalidEvents(t *testing.T) {
+	h, m := newTestRouter()
+	cases := []struct {
+		name string
+		body string
+		code int
+	}{
+		{"bad json", "{", http.StatusBadRequest},
+		{"unknown type", `{"app":"pc-web","type":"unknown"}`, http.StatusBadRequest},
+		{"negative duration", `{"app":"pc-web","type":"page_load","duration_ms":-1}`, http.StatusBadRequest},
+		{"too large duration", `{"app":"pc-web","type":"page_load","duration_ms":9999999}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/rum", strings.NewReader(tc.body))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != tc.code {
+			t.Fatalf("%s: status = %d, want %d", tc.name, rr.Code, tc.code)
+		}
+	}
+	if v, _ := metricValue(t, m, "rum_events_rejected_total", map[string]string{"reason": "bad_json"}); v < 1 {
+		t.Fatalf("bad_json rejections = %v, want >=1", v)
+	}
+
+	// 超过 MaxBodyBytes（1024）返回 413
+	big := `{"app":"pc-web","type":"js_error","message":"` + strings.Repeat("x", 2048) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/rum", strings.NewReader(big))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", rr.Code)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	h, _ := newTestRouter("https://app.example.com")
+	// 允许的 Origin
+	rr := postEvent(t, h, map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10},
+		map[string]string{"Origin": "https://app.example.com"})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("allowed origin status = %d", rr.Code)
+	}
+	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
+		t.Fatalf("allow-origin = %q", got)
+	}
+	// 预检
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/rum", nil)
+	req.Header.Set("Origin", "https://app.example.com")
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Methods") == "" {
+		t.Fatalf("preflight status=%d headers=%v", rr.Code, rr.Header())
+	}
+	// 不允许的 Origin
+	rr = postEvent(t, h, map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10},
+		map[string]string{"Origin": "https://evil.example.com"})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("disallowed origin status = %d, want 403", rr.Code)
+	}
+	// 通配模式
+	h, _ = newTestRouter("*")
+	rr = postEvent(t, h, map[string]any{"app": "h5", "type": "page_load", "duration_ms": 10},
+		map[string]string{"Origin": "https://any.example.com"})
+	if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("wildcard status=%d allow-origin=%q", rr.Code, rr.Header().Get("Access-Control-Allow-Origin"))
+	}
+}

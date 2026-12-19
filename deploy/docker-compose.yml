@@ -225,6 +225,19 @@ services:
       - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
+  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23040；前端 VITE_RUM_ENDPOINT 指向此服务）
+  rum-collector:
+    build:
+      context: ..
+      dockerfile: deploy/docker/go.Dockerfile
+      args:
+        CMD_PATH: services/rum-collector/cmd/rum-collector
+    image: hqpush/rum-collector:0.1.0
+    profiles: ["obs"]
+    ports: ["23040:23040"]
+    environment:
+      RUM_ALLOWED_ORIGINS: ${RUM_ALLOWED_ORIGINS:-*}
+
   # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
   blackbox-exporter:
     image: prom/blackbox-exporter:v0.27.0
@@ -246,7 +259,7 @@ services:
       - ../observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on: [alertmanager, blackbox-exporter]
+    depends_on: [alertmanager, blackbox-exporter, rum-collector]
 
   alertmanager:
     image: prom/alertmanager:v0.28.1
