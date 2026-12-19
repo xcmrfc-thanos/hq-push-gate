@@ -21,11 +21,14 @@ type Config struct {
 	NotifyURL     string // notify 内部 API（ACK 回调）
 	InternalToken string
 
-	LeaseTTL   time.Duration // 槽位租约 TTL
-	LeaseRenew time.Duration // 租约续期周期
-	MaxSubs    int           // 单连接订阅上限（冻结契约：200）
-	FrameRate  int           // 单连接帧速率上限（冻结契约：20/s）
-	DrainGrace time.Duration // drain 优雅退出等待
+	LeaseTTL     time.Duration // 槽位租约 TTL
+	LeaseRenew   time.Duration // 租约续期周期
+	MaxSubs      int           // 单连接订阅上限（冻结契约：200）
+	FrameRate    int           // 单连接帧速率上限（冻结契约：20/s）
+	MaxConns     int           // 单实例最大在线连接数（0=不限；默认 200000）
+	PingInterval time.Duration // 服务端主动 ping 周期（默认 30s；<=0 关闭）
+	ReadTimeout  time.Duration // 连接读超时（pong 续期；默认 90s）
+	DrainGrace   time.Duration // drain 优雅退出等待
 
 	EntitleRecheck time.Duration // B22 套餐复核周期（ADR-040：5min）
 }
@@ -60,6 +63,9 @@ func Load() Config {
 		LeaseRenew:     e.Duration("LEASE_RENEW", 5*time.Second),
 		MaxSubs:        e.Int("MAX_SUBS", 200),
 		FrameRate:      e.Int("FRAME_RATE", 20),
+		MaxConns:       e.Int("MAX_CONNS", 200000),
+		PingInterval:   e.Duration("PING_INTERVAL", 30*time.Second),
+		ReadTimeout:    e.Duration("READ_TIMEOUT", 90*time.Second),
 		DrainGrace:     e.Duration("DRAIN_GRACE", 10*time.Second),
 		EntitleRecheck: e.Duration("ENTITLE_RECHECK", 5*time.Minute),
 	}

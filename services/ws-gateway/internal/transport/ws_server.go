@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -107,6 +108,14 @@ type WSServer struct {
 	maxSubs   int
 	frameRate int
 	userVip   repository.UserVipStore // B22 权益读取（建连初始化；复核器独立于本结构）
+
+	maxConns     int           // 单实例最大在线连接数（<=0 不限）
+	pingInterval time.Duration // 服务端主动 ping 周期（<=0 关闭）
+	readTimeout  time.Duration // 连接读超时
+	active       atomic.Int64  // 当前占用连接名额数（握手/在线）
+	draining     atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
+	onReject     func()        // 超限/摘流拒绝连接回调（指标）
+	onPing       func()        // 服务端 ping 发送成功回调（指标）
 }
 
 func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub, acker Acker, log *slog.Logger, maxSubs, frameRate int, userVip repository.UserVipStore) *WSServer {
@@ -114,11 +123,74 @@ func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub,
 		upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096},
 		auth:     auth, subs: subs, hub: hub, acker: acker, log: log,
 		maxSubs: maxSubs, frameRate: frameRate, userVip: userVip,
+		readTimeout: 90 * time.Second,
 	}
+}
+
+// WithConnectionLimit 设置单实例最大连接数上限与拒绝回调（docs/13 §一 实时长连接网关）。
+func (s *WSServer) WithConnectionLimit(maxConns int, onReject func()) *WSServer {
+	s.maxConns = maxConns
+	s.onReject = onReject
+	return s
+}
+
+// WithKeepalive 设置服务端主动 ping 周期与读超时（pong 续期），onPing 统计发送成功 ping。
+func (s *WSServer) WithKeepalive(pingInterval, readTimeout time.Duration, onPing func()) *WSServer {
+	s.pingInterval = pingInterval
+	if readTimeout > 0 {
+		s.readTimeout = readTimeout
+	}
+	s.onPing = onPing
+	return s
+}
+
+// SetDraining 标记摘流：readyz 由调用方同步置 not-ready，新连接一律 503（已有连接由 drain 帧通知重连）。
+func (s *WSServer) SetDraining() { s.draining.Store(true) }
+
+// Draining 是否处于摘流状态。
+func (s *WSServer) Draining() bool { return s.draining.Load() }
+
+// ActiveConns 当前占用连接名额数（测试/观测用）。
+func (s *WSServer) ActiveConns() int64 { return s.active.Load() }
+
+// reserve 原子占用一个连接名额；返回 false 表示达到单实例上限。
+func (s *WSServer) reserve() bool {
+	if s.maxConns <= 0 {
+		s.active.Add(1)
+		return true
+	}
+	for {
+		cur := s.active.Load()
+		if cur >= int64(s.maxConns) {
+			return false
+		}
+		if s.active.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
+}
+
+func (s *WSServer) reject(w http.ResponseWriter, reason string) {
+	if s.onReject != nil {
+		s.onReject()
+	}
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, reason, http.StatusServiceUnavailable)
 }
 
 // ServeHTTP 处理 /ws 升级。
 func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 0) 摘流/连接上限：先拒绝避免握手与鉴权开销（SIGTERM 后 readyz 已置 not-ready）
+	if s.draining.Load() {
+		s.reject(w, "server draining")
+		return
+	}
+	if !s.reserve() {
+		s.reject(w, "server connection limit reached")
+		return
+	}
+	defer s.active.Add(-1)
+
 	// 1) 业务授权：Upgrade 阶段复核短期 access token（查询参数或子协议携带）
 	token := r.URL.Query().Get("token")
 	if token == "" && len(websocket.Subprotocols(r)) > 0 {
@@ -169,9 +241,13 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 
 	defer func() { <-writeDone }()
 	conn.SetReadLimit(4096)
-	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	readTimeout := s.readTimeout
+	if readTimeout <= 0 {
+		readTimeout = 90 * time.Second
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		return conn.SetReadDeadline(time.Now().Add(readTimeout))
 	})
 
 	limiter := domain.NewFrameLimiter(s.frameRate)
@@ -198,7 +274,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		}
 		switch msg.Type {
 		case wsproto.TypePing:
-			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+			_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
 		case wsproto.TypeSub:
 			// 逐个登记实际被 Subs 接纳的 symbol（达上限时部分接纳），Hub 反向索引
 			// 与 Subs 精确同步；Redis symgw 索引只登记真实生效的键（避免幽灵路由）
@@ -255,10 +331,20 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 	// timer 的 GC 压力不可忽略；Reset 前排空保证权益动态切换即时生效。
 	timer := time.NewTimer(c.Ent.Load().QuoteInterval)
 	defer timer.Stop()
+	var pingC <-chan time.Time
+	if s.pingInterval > 0 {
+		pt := time.NewTicker(s.pingInterval)
+		defer pt.Stop()
+		pingC = pt.C
+	}
 	for {
 		select {
 		case <-c.Done:
 			return
+		case <-pingC:
+			if !s.ping(conn) {
+				return
+			}
 		case sys := <-c.SysCh: // 系统通知（drain 等）
 			if !s.write(conn, wsproto.TypeSys, sys) {
 				return
@@ -289,6 +375,18 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 		}
 		timer.Reset(c.Ent.Load().QuoteInterval)
 	}
+}
+
+// ping 发送服务端主动 ping 帧（客户端自动回 pong 续期读超时）；仅写循环调用。
+func (s *WSServer) ping(conn *websocket.Conn) bool {
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if err := conn.WriteControl(websocket.PingMessage, []byte("ka"), time.Now().Add(10*time.Second)); err != nil {
+		return false
+	}
+	if s.onPing != nil {
+		s.onPing()
+	}
+	return true
 }
 
 func (s *WSServer) write(conn *websocket.Conn, typ string, data any) bool {

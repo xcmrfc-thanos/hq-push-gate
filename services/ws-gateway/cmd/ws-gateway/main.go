@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -44,6 +45,9 @@ func main() {
 	staleSkipped := metrics.Counter("ws_stale_messages_total", "fencing 过滤的旧实例消息数")
 	acksOk := metrics.Counter("ws_acks_forwarded_total", "成功转发的 ACK 数")
 	acksFailed := metrics.Counter("ws_acks_failed_total", "转发失败的 ACK 数")
+	connsRejected := metrics.Counter("ws_connections_rejected_total", "因实例连接上限或摘流拒绝的连接数")
+	pingsSent := metrics.Counter("ws_pings_sent_total", "服务端主动发送的 keepalive ping 数")
+	metrics.Gauge("ws_connection_limit", "单实例最大连接数配置").WithLabelValues().Set(float64(cfg.MaxConns))
 
 	subIndex := application.NewSubIndex(rdb, cfg.GatewayID, 3*cfg.LeaseRenew)
 	acker := application.NewAckForwarder(cfg.NotifyURL, cfg.InternalToken, log).
@@ -104,9 +108,12 @@ func main() {
 	// 鉴权：用户 JWT + 开发者票据（tk_ 前缀，biz /open/v1/ws-ticket 签发，B18-3）
 	auth := transport.NewTicketAuth(transport.NewJWTAuth(cfg.JWTSecret), repository.NewRedisTicketStore(rdb).WithBreaker(redisBreaker))
 	userVip := repository.NewRedisUserVipStore(rdb).WithBreaker(redisBreaker)
-	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip)
+	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip).
+		WithConnectionLimit(cfg.MaxConns, func() { connsRejected.WithLabelValues().Inc() }).
+		WithKeepalive(cfg.PingInterval, cfg.ReadTimeout, func() { pingsSent.WithLabelValues().Inc() })
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
 	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(ctx)
+	var draining atomic.Bool
 	r := gin.New()
 	r.Use(gin.Recovery())
 	// WS Upgrade：trace_id 传播（X-Trace-Id / W3C traceparent）+ 保持 gorilla/websocket ServeHTTP 不变
@@ -120,7 +127,7 @@ func main() {
 		wsSrv.ServeHTTP(c.Writer, c.Request)
 	})
 	metrics.RegisterGin(r, func(context.Context) bool {
-		return rdb.Ping(context.Background()).Err() == nil && len(leaseMgr.Held()) > 0
+		return !draining.Load() && rdb.Ping(context.Background()).Err() == nil && len(leaseMgr.Held()) > 0
 	})
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -132,6 +139,11 @@ func main() {
 	log.Info("ws-gateway started", "gateway_id", cfg.GatewayID, "slots", cfg.Slots, "addr", cfg.HTTPAddr)
 
 	<-ctx.Done()
+	// 摘流顺序（docs/13 §一）：先 readyz=not-ready 并拒绝新连接，再通知在线客户端重连，
+	// 等待 drain 宽限期后退出；/readyz 在 DrainGrace 期间持续返回 503。
+	draining.Store(true)
+	wsSrv.SetDraining()
+	log.Info("ws-gateway draining", "active_conns", hub.Count())
 	// drain：通知客户端重连，等待优雅退出
 	hub.DrainAll(func(c *application.Conn) {
 		select {
