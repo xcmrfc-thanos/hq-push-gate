@@ -7,10 +7,10 @@
 
 | 组件 | 位置 | 说明 |
 |---|---|---|
-| RUM 采集服务 | `services/rum-collector/` | Go 零依赖 HTTP 服务：`POST /api/v1/rum`、`/healthz`、`/readyz`、`/metrics`，默认端口 `23040` |
+| RUM 采集服务 | `services/rum-collector/` | Go 零依赖 HTTP 服务：`POST /api/v1/rum`、`/healthz`、`/readyz`、`/metrics`，默认端口 `23043` |
 | 前端埋点（PC） | `apps/pc-web/src/rum.ts` + `main.tsx` | 默认 no-op，仅在 `VITE_RUM_ENDPOINT` 非空时启用 |
 | 前端埋点（H5） | `apps/h5/src/rum.ts` + `main.tsx` | 同上，`app=h5` |
-| Compose | `deploy/docker-compose.yml` 的 `rum-collector`（`--profile obs`） | 端口 `23040`，Prometheus job `rum-collector` 抓取 |
+| Compose | `deploy/docker-compose.yml` 的 `rum-collector`（`--profile obs`） | 端口 `23043`，Prometheus job `rum-collector` 抓取 |
 | K8s | `deploy/k8s/40-stateful/observability-rum-collector.yaml` | `ns-infra` Deployment ×2 + Service + PDB + ConfigMap |
 | 告警 | `observability/prometheus/rules.yml` 的 `hq-rum` 组 | API 失败占比、JS 报错速率、FCP P75 |
 | 指标缺口/路由 | 见 §6 | APISIX 匿名路由 `/api/v1/rum` 由 infra/integrator 接线 |
@@ -21,7 +21,7 @@
 
 | 变量 | 说明 | 示例 |
 |---|---|---|
-| `VITE_RUM_ENDPOINT` | RUM 上报 URL；**为空则完全 no-op**（不注册监听、不 patch fetch） | 生产同源 `/api/v1/rum`；本地直连 `http://localhost:23040/api/v1/rum` |
+| `VITE_RUM_ENDPOINT` | RUM 上报 URL；**为空则完全 no-op**（不注册监听、不 patch fetch） | 生产同源 `/api/v1/rum`；本地直连 `http://localhost:23043/api/v1/rum` |
 | `RUM_ALLOWED_ORIGINS`（服务端） | 采集服务允许的浏览器 Origin，逗号分隔；默认 `*`（仅开发） | `https://app.example.com,https://m.example.com` |
 
 构建示例：
@@ -34,7 +34,7 @@ VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 
 > 本地 dev 注意：`apps/*/vite.config.ts` 当前把 `/api` 代理到 `biz-service:23026`，
 > 未单独代理 `/api/v1/rum`。因此本地联调请把 `VITE_RUM_ENDPOINT` 设为绝对地址
-> `http://localhost:23040/api/v1/rum`，并让服务端允许 dev origin：
+> `http://localhost:23043/api/v1/rum`，并让服务端允许 dev origin：
 > ```bash
 > RUM_ALLOWED_ORIGINS=http://localhost:23031,http://localhost:23032 \
 >   go run ./services/rum-collector/cmd/rum-collector
@@ -42,7 +42,7 @@ VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 > docker compose -f deploy/docker-compose.yml --profile obs up -d --build rum-collector
 > ```
 > 若希望 dev 走同源相对路径，需由 integrator 在 vite 配置的 `/api` 之前增加
-> `/api/v1/rum -> http://localhost:23040` 代理（不在本次改动范围）。
+> `/api/v1/rum -> http://localhost:23043` 代理（不在本次改动范围）。
 
 ## 3. 上报事件契约（POST /api/v1/rum）
 
@@ -108,9 +108,9 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
 
 ## 5. Prometheus 抓取与部署
 
-- Compose：`observability/prometheus.yml` 已加 job `rum-collector`，目标 `host.docker.internal:23040`；
-  `rum-collector` 服务在 `--profile obs` 中映射 `23040:23040`。
-- K8s：Pod 注解 `prometheus.io/scrape=true`、`prometheus.io/port=23040`、`prometheus.io/path=/metrics`；
+- Compose：`observability/prometheus.yml` 已加 job `rum-collector`，目标 `host.docker.internal:23043`；
+  `rum-collector` 服务在 `--profile obs` 中映射 `23043:23043`。
+- K8s：Pod 注解 `prometheus.io/scrape=true`、`prometheus.io/port=23043`、`prometheus.io/path=/metrics`；
   Prometheus Operator 可用 ServiceMonitor 选择 `ns-infra/rum-collector` Service 的 `http` 端口。
 - 健康检查：`GET /healthz`（存活）、`GET /readyz`（就绪，始终 200）、`GET /metrics`。
 
@@ -125,7 +125,7 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
   name: rum-collector
   upstream:
     nodes:
-      "rum-collector.ns-infra.svc.cluster.local:23040": 1 # Compose 环境为 host.docker.internal:23040
+      "rum-collector.ns-infra.svc.cluster.local:23043": 1 # Compose 环境为 host.docker.internal:23043
     type: roundrobin
   plugins:
     limit-count:
@@ -145,10 +145,10 @@ go test ./services/rum-collector/...
 npm run typecheck --workspace apps/pc-web --workspace apps/h5
 # 本地服务验证
 go run ./services/rum-collector/cmd/rum-collector &
-curl -fsS -X POST http://127.0.0.1:23040/api/v1/rum \
+curl -fsS -X POST http://127.0.0.1:23043/api/v1/rum \
   -H 'Content-Type: application/json' \
   -d '{"app":"pc-web","type":"page_load","duration_ms":1200,"path":"/"}'
-curl -fsS http://127.0.0.1:23040/metrics | grep '^rum_'
+curl -fsS http://127.0.0.1:23043/metrics | grep '^rum_'
 ```
 
 ## 8. 已知边界/上线前待办

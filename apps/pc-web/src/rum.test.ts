@@ -86,7 +86,7 @@ describe("initRum", () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 500 }));
     window.fetch = fetchMock as unknown as typeof fetch;
     Object.defineProperty(document, "readyState", { value: "complete", configurable: true });
-    const { initRum } = await loadRum("http://localhost:23040/api/v1/rum");
+    const { initRum } = await loadRum("http://localhost:23043/api/v1/rum");
     initRum();
     // 所有 RUM 上报自身返回 500 也不得再触发 api_failure
     await new Promise((resolve) => setTimeout(resolve, 0));

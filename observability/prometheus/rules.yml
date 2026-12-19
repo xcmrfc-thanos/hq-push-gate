@@ -136,55 +136,116 @@ groups:
 
       - alert: CertificateExpiringCritical
         expr: |
-          (certmanager_certificate_expiration_timestamp_seconds - time()) < 7 * 24 * 3600
-        for: 15m
+          (certmanager_certificate_expiration_timestamp_seconds - time()) < 3 * 24 * 3600
+        for: 10m
         labels:
           severity: critical
         annotations:
-          summary: "证书 7 天内到期 ({{ $labels.namespace }}/{{ $labels.name }})"
-          description: "剩余 {{ $value | humanizeDuration }}，续期失败将导致全站 TLS 中断。"
+          summary: "证书 3 天内到期 ({{ $labels.namespace }}/{{ $labels.name }})"
+          description: "剩余 {{ $value | humanizeDuration }}，续期失败将导致全站 TLS/WSS 中断（docs/ops/cert-tls.md）。"
 
       - alert: CertificateNotReady
         expr: certmanager_certificate_ready_status{condition="False"} == 1
         for: 15m
         labels:
-          severity: critical
+          severity: warning
         annotations:
           summary: "证书未就绪 ({{ $labels.namespace }}/{{ $labels.name }})"
-          description: "cert-manager 报告 Certificate Ready=False，检查 Challenge/Issuer/DNS。"
+          description: "cert-manager 报告 Certificate Ready=False，检查 ACME Challenge/Issuer/DNS 与 APISIX Ingress。"
 
-  # ---- 备份任务失败/过期（kube-state-metrics；备份 CronJob 由 infra/runtime 提供）----
+      - alert: CertManagerAbsent
+        expr: absent(up{job=~"cert-manager.*"})
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "未发现 cert-manager 抓取目标"
+          description: "确认 cert-manager :9402/metrics 抓取已配置（Prometheus job cert-manager），否则证书到期告警失效。"
+
+  # ---- 备份任务失败/过期（kube-state-metrics + CNPG；表达式对齐 docs/ops/backup-restore.md §5）----
   - name: hq-backup
     rules:
       - alert: BackupJobFailed
         expr: |
-          kube_job_failed{job_name=~".*backup.*"} > 0
-            or kube_job_status_failed{job_name=~".*backup.*"} > 0
+          kube_job_failed{namespace="ns-infra", job_name=~"backup-logical-.*"} > 0
+            or kube_job_status_failed{namespace="ns-infra", job_name=~"backup-logical-.*"} > 0
         for: 0m
         labels:
           severity: critical
         annotations:
-          summary: "备份 Job 失败 ({{ $labels.namespace }}/{{ $labels.job_name }})"
-          description: "备份任务失败，检查 Job 日志与存储/凭据；RPO 可能已突破。"
+          summary: "数据库备份 Job 失败 ({{ $labels.namespace }}/{{ $labels.job_name }})"
+          description: "backup-logical CronJob 最近一次运行失败，检查 Job 日志与对象存储凭据；RPO 风险。"
 
       - alert: BackupCronJobStale
         expr: |
-          time() - kube_cronjob_status_last_successful_time{cronjob=~".*backup.*"} > 25 * 3600
-        for: 30m
+          time() - kube_cronjob_status_last_successful_time{namespace="ns-infra", cronjob="backup-logical"} > 26 * 3600
+        for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "备份 CronJob 超过 25h 未成功 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
-          description: "最近一次成功时间已超过日备窗口，检查 CronJob 调度/失败历史。"
+          summary: "备份超过 26 小时未成功 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
+          description: "backup-logical 最近成功时间过期，检查 CronJob 调度/镜像拉取/集群资源。"
 
       - alert: BackupCronJobSuspended
-        expr: kube_cronjob_spec_suspend{cronjob=~".*backup.*"} == 1
+        expr: kube_cronjob_spec_suspend{cronjob=~"backup-logical"} == 1
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "备份 CronJob 被挂起 ({{ $labels.namespace }}/{{ $labels.cronjob }})"
           description: "备份调度被 suspend，确认是否为计划维护，否则恢复调度。"
+
+      # CloudNativePG 1.26 导出器指标名；上架前用 curl :9187/metrics | grep cnpg_collector 核对
+      - alert: CnpgBackupFailed
+        expr: increase(cnpg_collector_last_failed_backup_timestamp_seconds[24h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CloudNativePG barmanObjectStore 备份/WAL 归档失败"
+          description: "检查 kubectl cnpg status pg-hq 与对象存储可达性/凭据；PITR WAL 归档可能中断。"
+
+      - alert: CnpgBackupMissing
+        expr: time() - max(cnpg_collector_last_available_backup_timestamp_seconds) > 26 * 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CloudNativePG 超过 26 小时无可用备份"
+          description: "ScheduledBackup 未产出或对象存储不可达。"
+
+  # ---- 成本/配额（依赖 kube-state-metrics kube_resourcequota；云账单/Kubecost 指标接入后启用预算规则）----
+  - name: hq-cost-budget
+    rules:
+      - alert: HqNamespaceQuotaHigh
+        expr: |
+          sum by (namespace, resourcequota, resource) (
+            kube_resourcequota{type="used", resource=~"requests.cpu|requests.memory|limits.cpu|limits.memory"}
+          )
+          /
+          sum by (namespace, resourcequota, resource) (
+            kube_resourcequota{type="hard", resource=~"requests.cpu|requests.memory|limits.cpu|limits.memory"}
+          ) > 0.8
+        for: 15m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "命名空间 {{ $labels.namespace }} 配额使用率 > 80%"
+          description: "resource={{ $labels.resource }} 使用率 {{ $value | humanizePercentage }}，请评估扩容或成本预算（docs/ops/security-context.md §5）。"
+      # 预算类告警（需先接入云账单导出/Kubecost 指标，按实际指标名替换占位后可取消注释）：
+      # - alert: HqEnvironmentBudgetExceeded
+      #   expr: sum by (environment, team) (hq_cost_budget_usage_ratio) > 1
+      #   for: 1h
+      #   labels: { severity: warning, team: platform }
+      #   annotations:
+      #     summary: "环境 {{ $labels.environment }} / 团队 {{ $labels.team }} 超出成本预算"
+      # - alert: HqCostBudgetForecastExceeded
+      #   expr: sum by (environment, team) (predict_linear(hq_cost_month_to_date[6h], 7 * 24 * 3600)) > on(environment, team) group_left() hq_cost_budget_limit
+      #   for: 1h
+      #   labels: { severity: warning, team: platform }
+      #   annotations:
+      #     summary: "环境 {{ $labels.environment }} / 团队 {{ $labels.team }} 预计 7 天内超预算"
 
   # ---- 外部拨测（blackbox-exporter；多地域通过 region/probe 标签区分）----
   - name: hq-probes

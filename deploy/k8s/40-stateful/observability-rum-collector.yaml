@@ -1,6 +1,6 @@
 # rum-collector：前端 RUM 采集服务（POST /api/v1/rum + /healthz /readyz /metrics）。
 # 镜像由 CI 用 deploy/docker/go.Dockerfile（CMD_PATH=services/rum-collector/cmd/rum-collector）构建。
-# 路由：APISIX 需新增匿名路由 /api/v1/rum -> rum-collector.ns-infra.svc.cluster.local:23040（见 docs/ops/rum.md）。
+# 路由：APISIX 需新增匿名路由 /api/v1/rum -> rum-collector.ns-infra.svc.cluster.local:23043（见 docs/ops/rum.md）。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -27,14 +27,14 @@ spec:
       labels: { app: rum-collector }
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "23040"
+        prometheus.io/port: "23043"
         prometheus.io/path: /metrics
     spec:
       containers:
         - name: rum-collector
           image: ghcr.io/hqpush/rum-collector:0.1.0 # prod overlay 需 pin 为不可变 release tag（见 docs/ops/rum.md）
           ports:
-            - { name: http, containerPort: 23040 }
+            - { name: http, containerPort: 23043 }
           envFrom:
             - configMapRef: { name: rum-collector-config }
           readinessProbe:
@@ -63,7 +63,7 @@ metadata:
 spec:
   selector: { app: rum-collector }
   ports:
-    - { name: http, port: 23040, targetPort: http }
+    - { name: http, port: 23043, targetPort: http }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

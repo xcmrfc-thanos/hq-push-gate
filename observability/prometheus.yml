@@ -37,7 +37,10 @@ scrape_configs:
   - job_name: node-exporter
     static_configs: [{ targets: ["host.docker.internal:23042"] }]
   - job_name: rum-collector
-    static_configs: [{ targets: ["host.docker.internal:23040"] }]
+    static_configs: [{ targets: ["host.docker.internal:23043"] }]
+  # cert-manager 指标（:9402/metrics，证书到期告警数据源；K8s 生产按 cert-manager Service 端点/注解接入）
+  - job_name: cert-manager
+    static_configs: [{ targets: ["host.docker.internal:9402"] }]
   # 外部拨测：file_sd 每项携带 module/probe/region 标签，经 relabel 转发给 blackbox-exporter。
   # 多地域目标渲染见 observability/blackbox/targets.prod.yml.example 与 docs/ops/probes.md。
   - job_name: blackbox-http

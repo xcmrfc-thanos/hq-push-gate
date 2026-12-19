@@ -7,7 +7,8 @@
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
 #   23033 Kafka Exporter（kafka_exporter 9308）
 #   23034 OTel Collector gRPC | 23035 OTel Collector HTTP | 23036 Tempo UI
-#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23040 rum-collector | 23042 node-exporter
+#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23043 rum-collector | 23042 node-exporter
+#   23040 status-page（可选 --profile status；APISIX /status 路由指向 host.docker.internal:23040）
 #   23013+ 预留（Doris/Debezium）
 # 业务服务监听端口见各服务 config（23021~23026）；前端 dev 23031/23032。
 name: hq-push-gate
@@ -225,7 +226,13 @@ services:
       - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
-  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23040；前端 VITE_RUM_ENDPOINT 指向此服务）
+  # 状态页/维护页（infra 提供的镜像；可选演示 profile status，宿主端口 23040 与 APISIX /status 路由对齐）
+  status-page:
+    image: ghcr.io/hqpush/status-page:0.1.0
+    profiles: ["status"]
+    ports: ["23040:8080"]
+
+  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23043；前端 VITE_RUM_ENDPOINT 指向此服务）
   rum-collector:
     build:
       context: ..
@@ -234,7 +241,7 @@ services:
         CMD_PATH: services/rum-collector/cmd/rum-collector
     image: hqpush/rum-collector:0.1.0
     profiles: ["obs"]
-    ports: ["23040:23040"]
+    ports: ["23043:23043"]
     environment:
       RUM_ALLOWED_ORIGINS: ${RUM_ALLOWED_ORIGINS:-*}
 
