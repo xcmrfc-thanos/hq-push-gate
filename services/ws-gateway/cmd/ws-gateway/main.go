@@ -106,13 +106,13 @@ func main() {
 	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(ctx)
 	r := gin.New()
 	r.Use(gin.Recovery())
-	// WS Upgrade：trace_id 传播 + 保持 gorilla/websocket ServeHTTP 不变
+	// WS Upgrade：trace_id 传播（X-Trace-Id / W3C traceparent）+ 保持 gorilla/websocket ServeHTTP 不变
 	r.GET("/ws", func(c *gin.Context) {
-		id := c.GetHeader(obs.TraceHeader)
+		id := obs.TraceIDFromHeaders(c.Request.Header)
 		if id == "" {
 			id = obs.NewTraceID()
 		}
-		c.Header(obs.TraceHeader, id)
+		obs.WriteHTTPTraceHeaders(c.Writer.Header(), id)
 		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
 		wsSrv.ServeHTTP(c.Writer, c.Request)
 	})

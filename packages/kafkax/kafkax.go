@@ -77,17 +77,29 @@ func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte
 	return k.w.WriteMessages(ctx, kafka.Message{Topic: topic, Key: []byte(key), Value: value, Headers: traceHeaders(ctx, headers)})
 }
 
-// traceHeaders 将 context 中的 trace_id 追加为消息头（已有 x-trace-id 时不覆盖）。
+// traceHeaders 将 context 中的 trace_id 追加为消息头（X-Trace-Id + W3C traceparent，已有不覆盖）。
 func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
-	if id := obs.TraceFromCtx(ctx); id != "" {
-		for _, h := range hdrs {
-			if h.Key == obs.TraceHeader {
-				return hdrs
-			}
-		}
-		return append(hdrs[:len(hdrs):len(hdrs)], kafka.Header{Key: obs.TraceHeader, Value: []byte(id)})
+	id := obs.TraceFromCtx(ctx)
+	if id == "" {
+		return hdrs
 	}
-	return hdrs
+	hasX, hasTP := false, false
+	for _, h := range hdrs {
+		if strings.EqualFold(h.Key, obs.TraceHeader) {
+			hasX = true
+		}
+		if strings.EqualFold(h.Key, obs.TraceparentHeader) {
+			hasTP = true
+		}
+	}
+	out := hdrs
+	if !hasX {
+		out = append(out, kafka.Header{Key: obs.TraceHeader, Value: []byte(id)})
+	}
+	if !hasTP {
+		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(obs.TraceparentValue(id))})
+	}
+	return out
 }
 
 // ContextWithTrace 从 Kafka 消息头提取 trace_id 存入 context（消费侧入口用）。

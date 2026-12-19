@@ -489,14 +489,14 @@ func ginAuth(token string) gin.HandlerFunc {
 	}
 }
 
-// ginTraceMiddleware gin 版 trace_id 传播（读取/生成 X-Trace-Id，写入 context 和响应头）。
+// ginTraceMiddleware gin 版 trace_id 传播（X-Trace-Id / W3C traceparent 读取，响应头写回）。
 func ginTraceMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id := c.GetHeader(obs.TraceHeader)
+		id := obs.TraceIDFromHeaders(c.Request.Header)
 		if id == "" {
 			id = obs.NewTraceID()
 		}
-		c.Header(obs.TraceHeader, id)
+		obs.WriteHTTPTraceHeaders(c.Writer.Header(), id)
 		c.Request = c.Request.WithContext(obs.WithTrace(c.Request.Context(), id))
 		c.Next()
 	}

@@ -2,6 +2,7 @@ package kafkax
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/segmentio/kafka-go"
@@ -31,5 +32,22 @@ func TestContextWithTraceparentFallback(t *testing.T) {
 	}
 	if got := obs.TraceFromCtx(ContextWithTrace(ctx, kafka.Message{})); got != "" {
 		t.Fatalf("empty headers: got %q", got)
+	}
+}
+
+func TestTraceHeadersEmitsBothHeaders(t *testing.T) {
+	ctx := obs.WithTrace(context.Background(), "abc123")
+	hdrs := traceHeaders(ctx, nil)
+	seenX, seenTP := false, false
+	for _, h := range hdrs {
+		if h.Key == obs.TraceHeader && string(h.Value) == "abc123" {
+			seenX = true
+		}
+		if h.Key == obs.TraceparentHeader && strings.HasPrefix(string(h.Value), "00-00000000000000000000000000abc123-") {
+			seenTP = true
+		}
+	}
+	if !seenX || !seenTP {
+		t.Fatalf("expected x-trace-id and traceparent headers, got %+v", hdrs)
 	}
 }

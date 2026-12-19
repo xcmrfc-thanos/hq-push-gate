@@ -463,7 +463,7 @@
   2. Flink `ProtoDeserializer` 实现 `KafkaRecordDeserializationSchema`，读取 record headers（`x-trace-id` 优先、`traceparent` 回退）并从 protobuf 字段兜底，注入消息 `trace_id`；算子处理时写入 SLF4J MDC，日志经 log4j2 `JsonTemplateLayout` 输出 JSON（含 `trace_id` 字段）；
   3. Flink `ProtoKafkaRecordSerializer` 输出 protobuf value 的同时，将消息 `trace_id` 写回 `x-trace-id` 与 `traceparent` 消息头；Kline 窗口取窗口内最后一条非空 trace_id；
   4. Go 消费侧 `kafkax.ContextWithTrace` 大小写不敏感读取 `x-trace-id` 并支持 `traceparent` 回退；notify/ingest-worker/ws-gateway 在 header 缺失时使用 proto `trace_id` 兜底。
-- **代价/约束**：Kafka headers 与 proto 字段可能短暂不一致（以 header 优先）；`traceparent` 由 16 位自研 trace_id 补零为 32 位 hex，尚不包含完整 OTel span 语义；OTel Collector/Tempo 接入待后续基础设施补齐。
+- **代价/约束**：Kafka headers 与 proto 字段可能短暂不一致（以 header 优先）；`traceparent` 由 16 位自研 trace_id 补零为 32 位 hex，尚不包含完整 OTel span 语义；OTel Collector/Tempo 配置与 Compose/K8s 清单已提供（`observability/otel-collector`、`observability/tempo`），服务与 Flink 的 OTel SDK/Agent 自动 span 上报待后续接入。
 
 
 ---

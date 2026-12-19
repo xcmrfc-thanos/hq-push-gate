@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -62,6 +63,34 @@ async def _validation_error_handler(_request: Request, exc: RequestValidationErr
 app.include_router(router)
 app.include_router(internal_router)
 app.include_router(fewshot_router)
+
+
+def _trace_id_from_headers(headers) -> str:
+    """读取 X-Trace-Id 或 W3C traceparent 的 trace-id（ADR-045）。"""
+    tid = (headers.get("x-trace-id") or "").strip()
+    if tid:
+        return tid
+    tp = (headers.get("traceparent") or "").strip()
+    parts = tp.split("-")
+    if len(parts) == 4 and len(parts[1]) == 32 and all(c in "0123456789abcdefABCDEF" for c in parts[1]):
+        return parts[1].lower()
+    return ""
+
+
+def _normalize_trace_id(tid: str) -> str:
+    hx = "".join(c for c in tid.lower() if c in "0123456789abcdef")[:32]
+    return hx.rjust(32, "0")
+
+
+@app.middleware("http")
+async def trace_middleware(request: Request, call_next):
+    """trace_id 贯穿：兼容 X-Trace-Id / W3C traceparent，响应回写两个头。"""
+    tid = _trace_id_from_headers(request.headers) or uuid.uuid4().hex[:16]
+    request.state.trace_id = tid
+    response = await call_next(request)
+    response.headers["X-Trace-Id"] = tid
+    response.headers["traceparent"] = f"00-{_normalize_trace_id(tid)}-{uuid.uuid4().hex[:16]}-01"
+    return response
 
 
 def _env(name: str, default: str = "") -> str:
