@@ -63,6 +63,11 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
+    <!-- /actuator/prometheus 指标导出（ServiceDown/告警抓取依赖；obs #93 指出缺失） -->
+    <dependency>
+      <groupId>io.micrometer</groupId>
+      <artifactId>micrometer-registry-prometheus</artifactId>
+    </dependency>
     <!-- BCrypt 口令哈希（替换 U0 单次 SHA-256 固定盐，P0-2）：Spring Security Crypto 仅引 crypto 子模块 -->
     <dependency>
       <groupId>org.springframework.security</groupId>
