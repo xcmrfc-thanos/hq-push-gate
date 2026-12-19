@@ -90,6 +90,7 @@ spec:
     type: roundrobin
   timeout:
     connect: 3s
+    # 长连接：须大于 ws-gateway WS_GATEWAY_PING_INTERVAL(30s) 且 >= READ_TIMEOUT(90s)（docs/ops/ws-gateway-capacity.md）
     send: 3600s
     read: 3600s
   retries: 0

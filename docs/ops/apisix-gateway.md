@@ -84,3 +84,24 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.hqpush.example.com/
 ## 6. 密钥轮换宽限（JWT/内部令牌，配合 `docs/ops/secrets-rotation.md`）
 
 详见 `docs/ops/secrets-rotation-gateway.md`：biz-service 以 JWT `kid` 密钥环先切双钥；APISIX `jwt-auth` consumer 目前为单 `secret`（每 consumer 一个密钥），网关在滚动窗口同步切到新 `secret`，旧 access token 在 ≤2h TTL 内首次 401 后由匿名 `/api/v1/auth/refresh` 换取新签 token 自愈；轮换窗口需监控 401 率并避免与发版/维护窗口叠加。`X-Internal-Token` 双令牌由 biz-service 接受新旧，网关侧 `/api/v1/admin/*` 仍 403，不受影响。
+
+## 7. 边缘与运行时协同配置（runtime/ci 对齐项）
+
+来自 runtime #61 / `docs/ops/ws-gateway-capacity.md` / `docs/ops/observability-and-ai-quota.md` 的部署侧要求，infra 范围已覆盖 APISIX 侧，其余位于 `10-config`/`20-workloads`（ci/obs/integrator 范围，infra 未越权修改）：
+
+1. **WS 网关超时协同（已满足）**：standalone `ws-gateway` upstream 与 K8s `ApisixUpstream/ws-gateway` 的 `read/send=3600s`，大于 `WS_GATEWAY_PING_INTERVAL=30s` 与 `READ_TIMEOUT=90s`；若运行时调大 `PING_INTERVAL`/`READ_TIMEOUT`，需同步调大 `deploy/apisix/apisix.yaml` 与 `deploy/k8s/50-edge/apisix-upstreams.yaml` 的 ws upstream 超时，并保证负载均衡/SLB idle timeout 也大于 ping 周期；
+2. **`HQ_TRUSTED_PROXIES`（ai-query，必须按集群配置，当前在 ns-ai ConfigMap/overlay，属 10-config/overlay 范围）**：runtime `ai-query` 默认仅信任 `127.0.0.1,::1`；K8s 内 APISIX 来源为集群 Pod IP，未配置时 ai-query 会忽略网关 `X-User-Id` 并回退可信 IP 配额。部署时必须将 `HQ_TRUSTED_PROXIES` 设为 **APISIX/ns-push Pod 网段（或集群 Pod CIDR，如 Terraform vpc 输出/实际 CNI 网段）+ `127.0.0.1,::1`**；不要使用 `0.0.0.0/0`（否则直连客户端可伪造 XFF/X-User-Id）：
+   ```yaml
+   # ns-ai/infra-endpoints（示例，替换为实际集群 Pod CIDR）
+   HQ_TRUSTED_PROXIES: "10.20.0.0/16,127.0.0.1,::1"
+   ```
+   验证：直连 ai-query Pod（非网关来源）伪造 `X-User-Id` 不应产生 `llm:quota:user:*`；经 APISIX 带合法 access token 应产生该 key（runtime 文档 §验证清单）。
+3. **OTel 端点/服务名注入（Go 服务 + ai-query，属 20-workloads/10-config 范围）**：runtime 已实现 OTLP 导出（`OTEL_EXPORTER_OTLP_ENDPOINT` 非空启用），K8s Collector Service 为 `otel-collector.ns-infra.svc:4317`（`40-stateful/otel-tempo.yaml`）。建议给各 Deployment 注入：
+   ```yaml
+   - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector.ns-infra.svc:4317" }
+   - { name: OTEL_EXPORTER_OTLP_PROTOCOL, value: "grpc" }
+   - { name: OTEL_SERVICE_NAME, value: "<service-name>" } # 每服务独立，默认服务名
+   ```
+   未注入时服务保持 trace_id/traceparent 日志与头透传，不上报 OTLP span（不阻塞上线）。
+4. **ws-gateway 连接上限/keepalive 环境变量（属 20-workloads/ns-push 范围）**：按容量目标设置 `WS_GATEWAY_MAX_CONNS`（默认 200000，建议 70%~80% HPA 阈值低于该值）、`WS_GATEWAY_PING_INTERVAL`（30s）、`WS_GATEWAY_READ_TIMEOUT`（90s）、`WS_GATEWAY_DRAIN_GRACE`（10s），`terminationGracePeriodSeconds >= DRAIN_GRACE+5s`；HPA 连接阈值需低于 `MAX_CONNS`。
+5. **节点 nofile/sysctl**：容器 `nofile >= 2*MAX_CONNS+65536`（20 万连接取 524288），节点 `fs.file-max`/`somaxconn`/`tcp_*` 按 `docs/ops/ws-gateway-capacity.md §2.2`；K8s 需通过 containerd `default_ulimits` 或节点 systemd/init 下发（不在 APISIX 清单内；云集群可随节点 bootstrap/Terraform 后续补充）。
