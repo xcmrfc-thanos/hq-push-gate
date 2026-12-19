@@ -6,7 +6,7 @@
 > **编号说明**：ADR-031 物理位置在 018~030 之前（V2.1 冻结补充节），属历史编号错位，引用以编号为准。
 > 细化关系：015⊃007、016⊃002、013⊃008、036⊃005、037⊃010、038⊃006——查"主决策"以被细化条目为准。
 
-## ADR 索引（42 条，按主题分组）
+## ADR 索引（47 条，按主题分组）
 
 | 编号 | 主题 | 一句话结论 |
 |---|---|---|
@@ -52,8 +52,13 @@
 | 024 | 可观测 | Prometheus+Grafana+Loki+OTel/Tempo+Pyroscope 主平台（Loki 等分期落地） |
 | 025 | 中间件 | 中间件分阶段拓扑；Kafka 唯一总线，RabbitMQ/ES 不引入 |
 | 032 | 商业化 | 开发者接入迁移 V4 api_developer_config |
+| 043 | 选型 | OLTP 全量切换 PostgreSQL 18，缓存升级 Redis 8 |
+| 044 | 选型 | 全业务主键统一 UUIDv7 标准带横线字符串 |
+| 045 | 可观测 | 跨 Kafka 的 trace_id 协议传播与 Flink 段补全 |
+| 046 | 连接层 | ws-gateway 消费侧槽位租约 fencing 校验 |
+| 047 | 演进边界 | 分层存储职责、事件驱动热路径与 OceanBase/StarRocks/Aeron 等评估边界（当前未采用，不预埋） |
 
-> 以上 41 条全覆盖；按主题列检索优先于按编号顺序阅读。
+> 以上 47 条全覆盖；按主题列检索优先于按编号顺序阅读。
 
 ## ADR-001 部署路线：生产底座缩容部署
 
@@ -477,4 +482,32 @@
   2. 第二层消费侧租约校验：`LeaseManager.ValidateOwnership(ctx, slot)` 读取 Redis `gwslease:{slot}` 的 `{gateway_id, fencing_token}`，确认仍由本实例持有且 fencing token 未变化；`SlotConsumer` 每 1s 最多校验一次（避免高频 Redis 读放大），失效时丢弃消息并计入 stale 指标；
   3. 租约续期继续沿用 `leaseScript`，释放使用 compare-and-delete Lua，`gwidslots` 集合 TTL=3×租约 TTL 兜底崩溃残留。
 - **代价/约束**：校验窗口最多 1 秒（`OnLose` 立即停止消费者前的兜底）；未新增生产端 token 透传，若后续需要严格零窗口 fencing，可在 proto 增加 `fencing_token` 并由路由层携带。
+
+---
+
+## ADR-047：分层存储职责、事件驱动热路径与低延迟组件演进边界
+
+- **状态**：已采纳（2026-12-19 架构评审吸收；文档/原则收口，不改变当前实现）
+- **背景**：架构评审参考 UDP Multicast / Aeron / OceanBase / Oracle / StarRocks / Doris / ClickHouse / CDC / Kdb+ / DolphinDB / 订单簿与 K 线管道等设计，询问可借鉴项。逐项对照当前仓库后，可吸收的是“存储职责分层、事件日志驱动热路径、事件时间/幂等/回放契约、用指标触发演进”的工程原则；这些原则多数已在现有架构中体现（Kafka 唯一总线、PG 18/CK/Redis/S3、event_id/delivery_id/version/trace_id、幂等与补拉），但 OceanBase、StarRocks、Kdb+、DolphinDB、Aeron、UDP Multicast、SBE/FPGA/RDMA、内存撮合/订单簿等**当前均未采用且不纳入当前范围**。
+- **决策**：
+  1. **分层数据/存储职责固定为单一职责**：
+     - **OLTP 业务库**：PostgreSQL 18（ADR-043/044）承载用户、规则、策略雷达、outbox、审计与业务事务，是规则/订阅的 source of truth，不在行情与 WS 热路径；
+     - **OLAP 明细**：ClickHouse 承载 tick/K 线/日频指标/选股宽表，ReplacingMergeTree 以 `event_id` + `ingest_version` 幂等，不作为事务库；
+     - **缓存**：Redis 8 只保存可过期的热状态（快照、订阅索引、租约、限流、冷却、LLM 配额等），不作为历史库或事件日志；
+     - **事件日志**：Kafka 是唯一实时事件总线与可重放日志（`tick_raw`/`rule_bcast`/`alert_event`/`snapshot_kline`/`ws_push`/`notify_retry`/`dead_letter`，保留期 3d/1h/7d 见 docs/04 §2），Kafka 不作为业务数据库；不引入 Flume 作为主链路（当前未采用）；
+     - **对象存储**：S3/兼容对象存储用于 Flink checkpoint/savepoint 与 PostgreSQL 备份上传（`backup.sh`、Terraform S3 模块）；ClickHouse 冷数据归档 S3 仍为设计目标（当前 `tick_local` TTL 12 个月已落地，`kline_local` 无 TTL，冷归档待演进）；
+     - **Doris 可选分析/归档**：Doris 是可选分析/归档层（Compose profile 默认关闭，U2 起按需启用；`ingest-worker` 可归档 `alert_event`），不进入实时告警/行情热路径；StarRocks 当前未采用。
+  2. **事件驱动热路径，不使用 DB/CDC 驱动行情与告警**：继续沿 `行情源 → hq-gateway → Kafka → Flink/quote-push/ingest-worker → alert_event/ws_push → notify/ws-gateway` 事件链路；各消费方独立消费组异步物化，行情快照写 Redis、明细写 CK、告警投递走 `alert-inbox`。Debezium CDC 仅保留为 PostgreSQL 规则变更的**对账/审计选项**（ADR-004；当前未默认部署/启用，U2 起可选），不得作为行情/告警/规则下发的第二条实时热路径；新增数据需求优先事件日志 + 消费组，不以 CDC 替代事件总线。
+  3. **事件契约与回放/幂等原则**（落地细节见 docs/04 §9）：沿用 `event_id`（`r{rule_id}-v{version}-w{trigger_window}`）、`delivery_id`（`event_id + ":u" + user_id`）、`rule_id/version`、`trigger_ts`、`trace_id`；事件时间以行情自身时间戳为准（Tick.timestamp_ms），到达时间当前无独立契约字段（待演进）；重复/乱序/迟到由规则版本覆盖、`delivery_id` 唯一键、客户端去重、watermark/窗口丢弃与 CK 版本列共同约束；Kafka 保留窗内支持重放，但不承诺全局 exactly-once。
+  4. **OceanBase（及 Oracle）评估边界——保持 PostgreSQL 18**：当前项目不做交易/资金托管，PostgreSQL 18 + CloudNativePG 主从/跨 AZ 备份已覆盖现有事务与规则数据。仅当出现**真实多地域强一致金融账本/清算需求**（真实交易/资金/清算账本、跨地域多活且要求 RPO=0 强一致，经容量与故障演练证明 PG 18/CloudNativePG 方案无法满足）时，才单独立项评估 OceanBase 并新增 ADR；Oracle 因商业授权与 ADR-043 单一 OLTP 收敛原则不引入，不保留 MySQL/Oracle 多库兼容层。
+  5. **StarRocks / Doris 评估边界——二选一，不同时引入**：继续以 ClickHouse 作为主 OLAP（选股宽表/日频指标在 CK，不扫描原始 tick 全表）。仅当出现**复杂多表实时数仓/CDC 分析需求**（例如 6+ 张独立维度表、需要高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join；或现有 CK + 可选 Doris 双集群维护成本/查询 P99 无法满足验收线）时，先做 POC 基准（查询 P99、写入/更新、运维成本、迁移代价），在 StarRocks / Apache Doris 3.x 中**只选一个**并通过新 ADR 决策；优先单 OLAP 替代，不长期维护 CK+Doris+StarRocks 多套分析栈。**当前两者均未切换：StarRocks 未采用，Doris 仅为可选归档/分析（默认关闭）。**
+  6. **Kdb+ / DolphinDB 不采用**：两者面向量化因子/高频时序研究，Kdb+ 为商业授权、DolphinDB 核心闭源商业授权（与项目开源/论文定位冲突，ADR-016 已否决 DolphinDB），且当前没有独立的 Tick 级量化回测/因子研究流水线需求；不引入第二套时序/内存列存栈。若未来出现独立的量化研究课题，需单独立项评估开源替代与成本，不在本平台主链路内预埋。
+  7. **明确非目标（当前不做，不预埋代码）**：
+     - 不做**内存撮合引擎/订单簿（orderbook）**：项目边界明确不做交易、下单、撮合、资金托管（docs/14 §1.2），也不实现 L2/逐笔委托簿；
+     - 不将 **Aeron / UDP Multicast** 用于公网或客户端推送：客户端继续 WSS + ws-gateway 集群（固定 64 槽位 ws_push + 租约 fencing），公网/NAT/移动端不支持组播且无可靠性保证；告警可靠投递继续 `alert_event → alert-inbox → ws_push/补拉 ACK`；
+     - 当前不引入 **SBE / FPGA / RDMA**：内部契约继续 Protobuf（ADR-011），当前无硬件直连/内核旁路/低延迟网卡环境与明确收益，引入成本与可维护性不匹配；
+     - 不引入 Flume/Oracle/内存撮合/订单簿/商业行情协议适配等未验证组件作为主链路依赖。
+  8. **未来低延迟内部扇出触发条件**：只有在**受控内网/同机房部署**且集群 benchmark 证明现有 `Kafka → quote-push → ws_push` 内部扇出路径的延迟/吞吐成为瓶颈（例如 benchmark-small/large 实测 P99、背压或出口带宽无法通过现有水平扩容满足验收线）时，才单独立项评估 Aeron（或 UDP Multicast）作为内部低延迟 fanout 方案；评估必须含对比压测、丢包/乱序/重传与组播网络运维方案、故障域隔离，并通过新 ADR；**永不用于公网/客户端推送**。
+- **理由**：评审中最有价值的可借鉴点是存储职责分层与事件日志驱动，而不是“把交易/量化基础设施整套搬来”。当前项目核心是行情预警/AI 选股/Hooks 订阅，规模瓶颈和一致性需求尚未达到引入 OceanBase、StarRocks 或 Aeron 的触发条件；提前引入会显著抬高运维、论文可比性和故障面，且违反既有冻结项（单 OLTP、Kafka 唯一总线、对外 WSS）。把边界和触发条件写明，既吸收原则又防止后续“为了架构而架构”。
+- **后果/约束**：本 ADR 不改变任何代码、部署或契约；当前已实现能力与未采用组件需在文档中明确区分（docs/04 §9、docs/09 §3.8、docs/13 文末、docs/14 §6）。任何触发条件成立后的引入必须先做 POC/基准与新 ADR，不得直接在生产路径切换；对象存储冷归档、受控 replay 脚本、CK-vs-实时 K 线对账、队列背压/慢消费者指标与事件排序/去重审计列入演进待办（docs/13 架构演进待办）。
 
