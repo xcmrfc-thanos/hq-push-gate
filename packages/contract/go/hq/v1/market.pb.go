@@ -35,6 +35,7 @@ type Tick struct {
 	PreClose      float64                `protobuf:"fixed64,9,opt,name=pre_close,json=preClose,proto3" json:"pre_close,omitempty"` // 昨收，用于涨跌幅
 	Volume        float64                `protobuf:"fixed64,10,opt,name=volume,proto3" json:"volume,omitempty"`                    // 累计成交量
 	Amount        float64                `protobuf:"fixed64,11,opt,name=amount,proto3" json:"amount,omitempty"`                    // 累计成交额
+	TraceId       string                 `protobuf:"bytes,12,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"`     // 链路 trace_id（由 Kafka header 注入，下游告警/日志关联，ADR-045）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -146,6 +147,13 @@ func (x *Tick) GetAmount() float64 {
 	return 0
 }
 
+func (x *Tick) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 // 周期闭合K线
 type Kline struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -159,6 +167,7 @@ type Kline struct {
 	Close         float64                `protobuf:"fixed64,8,opt,name=close,proto3" json:"close,omitempty"`
 	Volume        float64                `protobuf:"fixed64,9,opt,name=volume,proto3" json:"volume,omitempty"`
 	Amount        float64                `protobuf:"fixed64,10,opt,name=amount,proto3" json:"amount,omitempty"`
+	TraceId       string                 `protobuf:"bytes,11,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"` // 窗口内最后一条 tick 的 trace_id（用于 Flink→Kafka header 传播）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -263,11 +272,18 @@ func (x *Kline) GetAmount() float64 {
 	return 0
 }
 
+func (x *Kline) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 var File_hq_v1_market_proto protoreflect.FileDescriptor
 
 const file_hq_v1_market_proto_rawDesc = "" +
 	"\n" +
-	"\x12hq/v1/market.proto\x12\x05hq.v1\x1a\x12hq/v1/common.proto\"\xaa\x02\n" +
+	"\x12hq/v1/market.proto\x12\x05hq.v1\x1a\x12hq/v1/common.proto\"\xc5\x02\n" +
 	"\x04Tick\x12%\n" +
 	"\x06market\x18\x01 \x01(\x0e2\r.hq.v1.MarketR\x06market\x12\x16\n" +
 	"\x06symbol\x18\x02 \x01(\tR\x06symbol\x12\x1a\n" +
@@ -281,7 +297,8 @@ const file_hq_v1_market_proto_rawDesc = "" +
 	"\tpre_close\x18\t \x01(\x01R\bpreClose\x12\x16\n" +
 	"\x06volume\x18\n" +
 	" \x01(\x01R\x06volume\x12\x16\n" +
-	"\x06amount\x18\v \x01(\x01R\x06amount\"\x85\x02\n" +
+	"\x06amount\x18\v \x01(\x01R\x06amount\x12\x19\n" +
+	"\btrace_id\x18\f \x01(\tR\atraceId\"\xa0\x02\n" +
 	"\x05Kline\x12%\n" +
 	"\x06market\x18\x01 \x01(\x0e2\r.hq.v1.MarketR\x06market\x12\x16\n" +
 	"\x06symbol\x18\x02 \x01(\tR\x06symbol\x12\x1d\n" +
@@ -294,7 +311,8 @@ const file_hq_v1_market_proto_rawDesc = "" +
 	"\x05close\x18\b \x01(\x01R\x05close\x12\x16\n" +
 	"\x06volume\x18\t \x01(\x01R\x06volume\x12\x16\n" +
 	"\x06amount\x18\n" +
-	" \x01(\x01R\x06amountBa\n" +
+	" \x01(\x01R\x06amount\x12\x19\n" +
+	"\btrace_id\x18\v \x01(\tR\atraceIdBa\n" +
 	"\x18com.hqpush.contract.hqv1B\vMarketProtoP\x01Z6github.com/hqpush/gate/packages/contract/go/hq/v1;hqv1b\x06proto3"
 
 var (

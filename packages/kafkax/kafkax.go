@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -87,10 +88,21 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 }
 
 // ContextWithTrace 从 Kafka 消息头提取 trace_id 存入 context（消费侧入口用）。
+// 兼容大小写不同的 x-trace-id（Go/Java/Flink 生产者）以及 W3C traceparent（ADR-045）。
 func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
 	for _, h := range m.Headers {
-		if h.Key == obs.TraceHeader && len(h.Value) > 0 {
-			return obs.WithTrace(ctx, string(h.Value))
+		if strings.EqualFold(h.Key, obs.TraceHeader) && len(h.Value) > 0 {
+			if id := strings.TrimSpace(string(h.Value)); id != "" {
+				return obs.WithTrace(ctx, id)
+			}
+		}
+	}
+	for _, h := range m.Headers {
+		if strings.EqualFold(h.Key, "traceparent") && len(h.Value) > 0 {
+			parts := strings.Split(strings.TrimSpace(string(h.Value)), "-")
+			if len(parts) == 4 && len(parts[1]) == 32 {
+				return obs.WithTrace(ctx, strings.ToLower(parts[1]))
+			}
 		}
 	}
 	return ctx

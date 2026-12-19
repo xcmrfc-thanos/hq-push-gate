@@ -19,6 +19,7 @@ public final class KlineAggregate implements AggregateFunction<Tick, KlineAggreg
         public long beginTsMs;
         public double open, high, low, close, volume, amount;
         public boolean seen;
+        public String traceId = "";
     }
 
     @Override

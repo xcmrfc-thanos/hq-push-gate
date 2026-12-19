@@ -190,6 +190,7 @@ type AlertEvent struct {
 	Title         string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"`
 	DetailJson    string                 `protobuf:"bytes,7,opt,name=detail_json,json=detailJson,proto3" json:"detail_json,omitempty"` // 触发时快照：价格/指标值/时间
 	TriggerTs     int64                  `protobuf:"varint,8,opt,name=trigger_ts,json=triggerTs,proto3" json:"trigger_ts,omitempty"`
+	TraceId       string                 `protobuf:"bytes,9,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"` // 触发 tick 的 trace_id（Flink 透传）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -280,6 +281,13 @@ func (x *AlertEvent) GetTriggerTs() int64 {
 	return 0
 }
 
+func (x *AlertEvent) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 // 一次事件面向一个用户的投递。delivery_id = event_id + ":u" + user_id
 type AlertDelivery struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -291,6 +299,7 @@ type AlertDelivery struct {
 	Title         string                 `protobuf:"bytes,6,opt,name=title,proto3" json:"title,omitempty"`
 	DetailJson    string                 `protobuf:"bytes,7,opt,name=detail_json,json=detailJson,proto3" json:"detail_json,omitempty"`
 	TriggerTs     int64                  `protobuf:"varint,8,opt,name=trigger_ts,json=triggerTs,proto3" json:"trigger_ts,omitempty"`
+	TraceId       string                 `protobuf:"bytes,9,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"` // 事件 trace_id（notify → ws_push）
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -381,11 +390,19 @@ func (x *AlertDelivery) GetTriggerTs() int64 {
 	return 0
 }
 
+func (x *AlertDelivery) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
+}
+
 // 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id
 type WsPushMsg struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
 	GatewayId   string                 `protobuf:"bytes,1,opt,name=gateway_id,json=gatewayId,proto3" json:"gateway_id,omitempty"`
 	GatewaySlot uint32                 `protobuf:"varint,2,opt,name=gateway_slot,json=gatewaySlot,proto3" json:"gateway_slot,omitempty"`
+	TraceId     string                 `protobuf:"bytes,6,opt,name=trace_id,json=traceId,proto3" json:"trace_id,omitempty"` // 推送链路 trace_id（消费侧日志关联）
 	// Types that are valid to be assigned to Payload:
 	//
 	//	*WsPushMsg_Quotes
@@ -438,6 +455,13 @@ func (x *WsPushMsg) GetGatewaySlot() uint32 {
 		return x.GatewaySlot
 	}
 	return 0
+}
+
+func (x *WsPushMsg) GetTraceId() string {
+	if x != nil {
+		return x.TraceId
+	}
+	return ""
 }
 
 func (x *WsPushMsg) GetPayload() isWsPushMsg_Payload {
@@ -554,7 +578,7 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\x06symbol\x18\x05 \x01(\tR\x06symbol\x12#\n" +
 	"\x04type\x18\x06 \x01(\x0e2\x0f.hq.v1.RuleTypeR\x04type\x12\x1c\n" +
 	"\tcondition\x18\a \x01(\tR\tcondition\x12!\n" +
-	"\fcooldown_sec\x18\b \x01(\x05R\vcooldownSec\"\xef\x01\n" +
+	"\fcooldown_sec\x18\b \x01(\x05R\vcooldownSec\"\x8a\x02\n" +
 	"\n" +
 	"AlertEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x17\n" +
@@ -566,7 +590,8 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\vdetail_json\x18\a \x01(\tR\n" +
 	"detailJson\x12\x1d\n" +
 	"\n" +
-	"trigger_ts\x18\b \x01(\x03R\ttriggerTs\"\xf9\x01\n" +
+	"trigger_ts\x18\b \x01(\x03R\ttriggerTs\x12\x19\n" +
+	"\btrace_id\x18\t \x01(\tR\atraceId\"\x94\x02\n" +
 	"\rAlertDelivery\x12\x1f\n" +
 	"\vdelivery_id\x18\x01 \x01(\tR\n" +
 	"deliveryId\x12\x19\n" +
@@ -578,11 +603,13 @@ const file_hq_v1_push_proto_rawDesc = "" +
 	"\vdetail_json\x18\a \x01(\tR\n" +
 	"detailJson\x12\x1d\n" +
 	"\n" +
-	"trigger_ts\x18\b \x01(\x03R\ttriggerTs\"\xd9\x01\n" +
+	"trigger_ts\x18\b \x01(\x03R\ttriggerTs\x12\x19\n" +
+	"\btrace_id\x18\t \x01(\tR\atraceId\"\xf4\x01\n" +
 	"\tWsPushMsg\x12\x1d\n" +
 	"\n" +
 	"gateway_id\x18\x01 \x01(\tR\tgatewayId\x12!\n" +
-	"\fgateway_slot\x18\x02 \x01(\rR\vgatewaySlot\x12+\n" +
+	"\fgateway_slot\x18\x02 \x01(\rR\vgatewaySlot\x12\x19\n" +
+	"\btrace_id\x18\x06 \x01(\tR\atraceId\x12+\n" +
 	"\x06quotes\x18\x03 \x01(\v2\x11.hq.v1.QuoteBatchH\x00R\x06quotes\x12,\n" +
 	"\x05alert\x18\x04 \x01(\v2\x14.hq.v1.AlertDeliveryH\x00R\x05alert\x12$\n" +
 	"\x05kline\x18\x05 \x01(\v2\f.hq.v1.KlineH\x00R\x05klineB\t\n" +

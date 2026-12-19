@@ -7,6 +7,7 @@ import (
 	"github.com/hqpush/gate/packages/contract"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 )
 
@@ -15,8 +16,9 @@ type KafkaTickPublisher struct{ w *kafkax.Writer }
 
 func NewKafkaTickPublisher(w *kafkax.Writer) *KafkaTickPublisher { return &KafkaTickPublisher{w: w} }
 
-func (p *KafkaTickPublisher) toProto(t *domain.Tick) *hqv1.Tick {
+func (p *KafkaTickPublisher) toProto(t *domain.Tick, traceID string) *hqv1.Tick {
 	return &hqv1.Tick{
+		TraceId:     traceID,
 		Market:      hqv1.Market(t.Market),
 		Symbol:      t.Symbol,
 		Exchange:    t.Exchange,
@@ -32,14 +34,15 @@ func (p *KafkaTickPublisher) toProto(t *domain.Tick) *hqv1.Tick {
 }
 
 func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
-	return p.w.PublishProto(ctx, contract.TopicTickRaw, t.Key(), p.toProto(t))
+	return p.w.PublishProto(ctx, contract.TopicTickRaw, t.Key(), p.toProto(t, obs.TraceFromCtx(ctx)))
 }
 
 // PublishTicks 批量发布一批 tick（一次 kafka WriteMessages）。
 func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.Tick) error {
 	recs := make([]kafkax.ProtoRecord, 0, len(ticks))
+	traceID := obs.TraceFromCtx(ctx)
 	for _, t := range ticks {
-		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t)})
+		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t, traceID)})
 	}
 	return p.w.PublishProtoBatch(ctx, contract.TopicTickRaw, recs)
 }

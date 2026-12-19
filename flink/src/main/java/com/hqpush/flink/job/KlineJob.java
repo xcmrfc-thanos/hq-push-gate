@@ -5,15 +5,13 @@ import com.hqpush.contract.hqv1.Tick;
 import com.hqpush.flink.function.KlineAggregate;
 import com.hqpush.flink.function.KlineWindowFunction;
 import com.hqpush.flink.serde.ProtoDeserializer;
-import com.hqpush.flink.serde.ProtoSerializer;
+import com.hqpush.flink.serde.ProtoKafkaRecordSerializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
-import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
-import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -37,8 +35,7 @@ public class KlineJob {
                 .setTopics("tick_raw")
                 .setGroupId("flink-kline")
                 .setStartingOffsets(OffsetsInitializer.latest())
-                .setDeserializer(KafkaRecordDeserializationSchema.valueOnly(
-                        new ProtoDeserializer<>(Tick.parser(), Tick.class)))
+                .setDeserializer(new ProtoDeserializer<>(Tick.parser(), Tick.class))
                 .build();
 
         DataStream<Kline> klines = buildKlines(
@@ -53,12 +50,8 @@ public class KlineJob {
 
         KafkaSink<Kline> klineSink = KafkaSink.<Kline>builder()
                 .setBootstrapServers(bootstrap)
-                .setRecordSerializer(KafkaRecordSerializationSchema.builder()
-                        .setTopic("snapshot_kline")
-                        .setKeySerializationSchema((SerializationSchema<Kline>)
-                                k -> (k.getMarket() + ":" + k.getSymbol()).getBytes())
-                        .setValueSerializationSchema(new ProtoSerializer<>())
-                        .build())
+                .setRecordSerializer(new ProtoKafkaRecordSerializer<Kline>(
+                        "snapshot_kline", k -> k.getMarket() + ":" + k.getSymbol()))
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .build();
 

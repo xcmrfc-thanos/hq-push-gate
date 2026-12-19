@@ -101,6 +101,13 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		return fmt.Errorf("inbox insert: %w", err)
 	}
 
+	traceID := evt.GetTraceId()
+	if traceID == "" {
+		traceID = obs.TraceFromCtx(ctx)
+	}
+	if traceID != "" && obs.TraceFromCtx(ctx) == "" {
+		ctx = obs.WithTrace(ctx, traceID)
+	}
 	delivery := &hqv1.AlertDelivery{
 		DeliveryId: records[0].DeliveryID,
 		EventId:    evt.EventId,
@@ -110,6 +117,7 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		Title:      evt.Title,
 		DetailJson: evt.DetailJson,
 		TriggerTs:  evt.TriggerTs,
+		TraceId:    traceID,
 	}
 	// 渠道通知（邮件/IM/短信）仅在本次真正新插入记录时触发：
 	// delivery_id 已存在说明是重试/重放，外部渠道无幂等能力，重复调用会重复发信；

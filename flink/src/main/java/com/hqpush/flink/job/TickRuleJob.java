@@ -5,15 +5,13 @@ import com.hqpush.contract.hqv1.RuleMsg;
 import com.hqpush.contract.hqv1.Tick;
 import com.hqpush.flink.function.RuleMatchFunction;
 import com.hqpush.flink.serde.ProtoDeserializer;
-import com.hqpush.flink.serde.ProtoSerializer;
+import com.hqpush.flink.serde.ProtoKafkaRecordSerializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
-import org.apache.flink.api.common.serialization.SerializationSchema;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
-import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -40,8 +38,7 @@ public class TickRuleJob {
                 .setTopics("tick_raw")
                 .setGroupId("flink-rules")
                 .setStartingOffsets(OffsetsInitializer.latest())
-                .setDeserializer(KafkaRecordDeserializationSchema.valueOnly(
-                        new ProtoDeserializer<>(Tick.parser(), Tick.class)))
+                .setDeserializer(new ProtoDeserializer<>(Tick.parser(), Tick.class))
                 .build();
 
         // rule_bcast：单分区广播流，从最早开始保证规则状态可重建
@@ -50,8 +47,7 @@ public class TickRuleJob {
                 .setTopics("rule_bcast")
                 .setGroupId(ruleGroup)
                 .setStartingOffsets(OffsetsInitializer.earliest())
-                .setDeserializer(KafkaRecordDeserializationSchema.valueOnly(
-                        new ProtoDeserializer<>(RuleMsg.parser(), RuleMsg.class)))
+                .setDeserializer(new ProtoDeserializer<>(RuleMsg.parser(), RuleMsg.class))
                 .build();
 
         DataStream<Tick> ticks = env.fromSource(tickSource,
@@ -70,12 +66,8 @@ public class TickRuleJob {
 
         KafkaSink<AlertEvent> alertSink = KafkaSink.<AlertEvent>builder()
                 .setBootstrapServers(bootstrap)
-                .setRecordSerializer(KafkaRecordSerializationSchema.builder()
-                        .setTopic("alert_event")
-                        .setKeySerializationSchema((SerializationSchema<AlertEvent>)
-                                e -> String.valueOf(e.getRuleId()).getBytes())
-                        .setValueSerializationSchema(new ProtoSerializer<>())
-                        .build())
+                .setRecordSerializer(new ProtoKafkaRecordSerializer<AlertEvent>(
+                        "alert_event", e -> String.valueOf(e.getRuleId())))
                 .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                 .build();
 

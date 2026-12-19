@@ -450,3 +450,18 @@
   4. Java 数据源追加 `stringtype=unspecified`，使 MyBatis String 参数可绑定 uuid 列（`useGeneratedKeys` 回填 String 主键）；Go pgx 直接以字符串读写 uuid；Python 路径参数用 `uuid.UUID` 或 `%s::uuid` 绑定。
 - **理由**：ID 不可枚举、无中心序列、便于未来多写/分库；UUIDv7 毫秒时间前缀保持 B-tree 索引局部性。统一带横线标准格式可被 PG `uuid` 类型、pgx、JDBC、psycopg 与外部工具直接识别，避免去横线文本存储的转换错误与索引膨胀（uuid=16B，text=32/36B）。
 - **代价/约束**：冻结 proto/JWT 为破坏性类型变更，需全栈同批发布；`outbox_event` 按 `created_at, id` 排序（同毫秒 UUIDv7 不保证严格单调）。项目尚未部署、无存量数据，因此不涉及在线数据迁移与旧 ID 兼容。
+
+
+---
+
+## ADR-045：跨 Kafka 的 trace_id 协议传播与 Flink 段补全（headers ↔ proto ↔ MDC）
+
+- **状态**：已采纳（2026-12-19）
+- **背景**：原有 trace_id 仅通过 HTTP 头与 Kafka `X-Trace-Id` 传输，Flink 使用 value-only 反序列化器丢弃 Kafka headers，且 `AlertEvent`/`WsPushMsg` 无 trace 字段，链路在网关 → Flink → notify → ws-gateway 之间断链。
+- **决策**：
+  1. `Tick`/`Kline`/`AlertEvent`/`AlertDelivery`/`WsPushMsg` proto 增加 `string trace_id`（向后兼容，新增字段号），作为跨 Flink 算子与跨服务的 trace 载体；Kafka 消息头继续携带 `x-trace-id`，并兼容 W3C `traceparent`；
+  2. Flink `ProtoDeserializer` 实现 `KafkaRecordDeserializationSchema`，读取 record headers（`x-trace-id` 优先、`traceparent` 回退）并从 protobuf 字段兜底，注入消息 `trace_id`；算子处理时写入 SLF4J MDC，日志经 log4j2 `JsonTemplateLayout` 输出 JSON（含 `trace_id` 字段）；
+  3. Flink `ProtoKafkaRecordSerializer` 输出 protobuf value 的同时，将消息 `trace_id` 写回 `x-trace-id` 与 `traceparent` 消息头；Kline 窗口取窗口内最后一条非空 trace_id；
+  4. Go 消费侧 `kafkax.ContextWithTrace` 大小写不敏感读取 `x-trace-id` 并支持 `traceparent` 回退；notify/ingest-worker/ws-gateway 在 header 缺失时使用 proto `trace_id` 兜底。
+- **代价/约束**：Kafka headers 与 proto 字段可能短暂不一致（以 header 优先）；`traceparent` 由 16 位自研 trace_id 补零为 32 位 hex，尚不包含完整 OTel span 语义；OTel Collector/Tempo 接入待后续基础设施补齐。
+

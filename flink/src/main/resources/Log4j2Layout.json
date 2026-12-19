@@ -1,0 +1,11 @@
+{
+  "timestamp": {
+    "$resolver": "timestamp",
+    "epoch": { "unit": "millis", "rounded": true }
+  },
+  "level": { "$resolver": "level", "field": "name" },
+  "logger": { "$resolver": "logger", "field": "name" },
+  "thread": { "$resolver": "thread", "field": "name" },
+  "trace_id": { "$resolver": "mdc", "key": "trace_id", "defaultValue": "" },
+  "message": { "$resolver": "message", "stringified": true }
+}

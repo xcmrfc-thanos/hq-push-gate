@@ -56,6 +56,7 @@ func (p *kafkaPublisher) PublishAlert(ctx context.Context, gatewayID string, slo
 	msg := &hqv1.WsPushMsg{
 		GatewayId:   gatewayID,
 		GatewaySlot: slot,
+		TraceId:     d.GetTraceId(),
 		Payload:     &hqv1.WsPushMsg_Alert{Alert: d},
 	}
 	return p.w.PublishProto(ctx, contract.TopicWsPush, formatSlot(slot), msg)

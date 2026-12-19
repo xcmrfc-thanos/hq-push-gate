@@ -15,6 +15,7 @@ import org.apache.flink.streaming.api.functions.co.KeyedBroadcastProcessFunction
 import org.apache.flink.util.Collector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -125,6 +126,10 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
             RuleMsg rule = indexed.rule;
             JsonNode c = indexed.condition;
             long ts = tick.getTimestampMs();
+            String traceId = tick.getTraceId() == null ? "" : tick.getTraceId();
+            if (!traceId.isEmpty()) {
+                MDC.put("trace_id", traceId);
+            }
             if (indexed.expireAt > 0 && ts > indexed.expireAt) {
                 continue;
             }
@@ -160,6 +165,7 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
                                     dir, c.path("window_sec").asInt(60),
                                     (tick.getLastPrice() - refP) / refP * 100, refP, tick.getLastPrice()))
                             .setTriggerTs(ts)
+                            .setTraceId(traceId)
                             .build());
                 }
                 spikeRefPrice.put(sk, tick.getLastPrice());
@@ -193,8 +199,10 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
                     .setTitle(rule.getSymbol() + " 价格预警")
                     .setDetailJson(detail(rule, tick))
                     .setTriggerTs(ts)
+                    .setTraceId(traceId)
                     .build());
         }
+        MDC.remove("trace_id");
     }
 
     @Override

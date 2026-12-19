@@ -76,6 +76,22 @@ class KlineJobLocalTest {
     }
 
     @Test
+    void propagatesLastTickTraceIdToKline() throws Exception {
+        long minute0 = 1788505080000L;
+        Tick first = Tick.newBuilder()
+                .setMarket(Market.A_SHARE).setSymbol("600519").setExchange("SSE")
+                .setTimestampMs(minute0 + 1_000).setLastPrice(10.0).setVolume(100).setAmount(1_000)
+                .setTraceId("0123456789abcdef0123456789abcdef").build();
+        Tick second = Tick.newBuilder()
+                .setMarket(Market.A_SHARE).setSymbol("600519").setExchange("SSE")
+                .setTimestampMs(minute0 + 2_000).setLastPrice(10.5).setVolume(200).setAmount(2_000)
+                .setTraceId("fedcba9876543210fedcba9876543210").build();
+        List<Kline> bars = run(List.of(first, second));
+        assertEquals(1, bars.size());
+        assertEquals("fedcba9876543210fedcba9876543210", bars.get(0).getTraceId());
+    }
+
+    @Test
     void separatesSymbolsIntoIndependentWindows() throws Exception {
         long minute0 = 1788505080000L;
         List<Kline> bars = run(List.of(

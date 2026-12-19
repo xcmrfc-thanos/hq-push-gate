@@ -8,7 +8,6 @@ import com.hqpush.flink.serde.ProtoDeserializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
-import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -28,8 +27,7 @@ public class DebugMatchJob {
                 .setTopics("tick_raw")
                 .setGroupId("debug-tick-" + System.currentTimeMillis())
                 .setStartingOffsets(OffsetsInitializer.latest())
-                .setDeserializer(KafkaRecordDeserializationSchema.valueOnly(
-                        new ProtoDeserializer<>(Tick.parser(), Tick.class)))
+                .setDeserializer(new ProtoDeserializer<>(Tick.parser(), Tick.class))
                 .build();
         DataStream<Tick> ticks = env.fromSource(tickSource,
                 WatermarkStrategy.<Tick>forBoundedOutOfOrderness(Duration.ofSeconds(5))
@@ -43,8 +41,7 @@ public class DebugMatchJob {
                 .setTopics("rule_bcast")
                 .setGroupId(ruleGroup)
                 .setStartingOffsets(OffsetsInitializer.earliest())
-                .setDeserializer(KafkaRecordDeserializationSchema.valueOnly(
-                        new ProtoDeserializer<>(RuleMsg.parser(), RuleMsg.class)))
+                .setDeserializer(new ProtoDeserializer<>(RuleMsg.parser(), RuleMsg.class))
                 .build();
         DataStream<RuleMsg> rules = env.fromSource(ruleSource, WatermarkStrategy.noWatermarks(), "rule_bcast");
         rules.print("rule-in");

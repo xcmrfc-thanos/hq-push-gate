@@ -22,6 +22,7 @@ message Tick {
   double pre_close    = 9;   // 昨收，用于涨跌幅
   double volume       = 10;  // 累计成交量
   double amount       = 11;  // 累计成交额
+  string trace_id     = 12;  // 链路 trace_id（由 Kafka header 注入，下游告警/日志关联，ADR-045）
 }
 
 // 周期闭合K线
@@ -36,4 +37,5 @@ message Kline {
   double close        = 8;
   double volume       = 9;
   double amount       = 10;
+  string trace_id     = 11;  // 窗口内最后一条 tick 的 trace_id（用于 Flink→Kafka header 传播）
 }

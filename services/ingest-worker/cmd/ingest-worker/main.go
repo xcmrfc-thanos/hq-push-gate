@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/hqpush/gate/packages/contract"
@@ -126,7 +127,7 @@ func main() {
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		msgCtx := traceCtx(ctx, m, t.GetTraceId())
 		full := tickWriter.Add(repository.TickRow{
 			Market: t.Market.String(), Symbol: t.Symbol, TSMS: t.TimestampMs,
 			LastPrice: t.LastPrice, Open: t.Open, High: t.High, Low: t.Low,
@@ -200,6 +201,15 @@ func (h *ckHolder) Close() {
 	}
 }
 
+// traceCtx 提取消息链路 trace：优先 Kafka header，缺失时回退 protobuf trace_id 字段。
+func traceCtx(ctx context.Context, m kafka.Message, protoTraceID string) context.Context {
+	c := kafkax.ContextWithTrace(ctx, m)
+	if obs.TraceFromCtx(c) == "" && protoTraceID != "" {
+		c = obs.WithTrace(c, protoTraceID)
+	}
+	return c
+}
+
 // runKlineArchive 消费 snapshot_kline 归档 ClickHouse kline_local（独立消费组，
 // event_id=market:symbol:period:begin_ts 幂等，docs/04 §2/§4）。
 func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, log *slog.Logger, writeErrs *prometheus.CounterVec) {
@@ -246,7 +256,7 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, l
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		msgCtx := traceCtx(ctx, m, k.GetTraceId())
 		full := b.Add(repository.KlineRow{
 			Market: k.Market.String(), Symbol: k.Symbol, PeriodMin: uint16(k.PeriodMin),
 			BeginTS: k.BeginTsMs, Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
@@ -305,7 +315,7 @@ func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.D
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
-		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		msgCtx := traceCtx(ctx, m, evt.GetTraceId())
 		full := b.Add(repository.AlertEventRow{
 			EventID: evt.EventId, RuleID: evt.RuleId, Version: evt.Version,
 			Market: evt.Market.String(), Symbol: evt.Symbol, Title: evt.Title,

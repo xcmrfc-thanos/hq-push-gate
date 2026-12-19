@@ -8,6 +8,7 @@ import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
+import org.slf4j.MDC;
 
 /**
  * 1m K 线事件时间聚合（Tick.volume/amount 为累计值，docs/04 §1）。
@@ -82,6 +83,10 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
         acc.close = tick.getLastPrice();
         acc.high = Math.max(acc.high, tick.getLastPrice());
         acc.low = Math.min(acc.low, tick.getLastPrice());
+        if (tick.getTraceId() != null && !tick.getTraceId().isEmpty()) {
+            acc.traceId = tick.getTraceId();
+            MDC.put("trace_id", tick.getTraceId());
+        }
 
         Double prevV = lastCumVolume.value();
         Double prevA = lastCumAmount.value();
@@ -139,9 +144,11 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
                 .setClose(acc.close)
                 .setVolume(acc.volume)
                 .setAmount(acc.amount)
+                .setTraceId(acc.traceId == null ? "" : acc.traceId)
                 .build());
         lastClosedStart.update(start);
         bar.clear();
         barStart.clear();
+        MDC.remove("trace_id");
     }
 }

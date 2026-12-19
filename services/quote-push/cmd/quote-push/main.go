@@ -179,6 +179,7 @@ func main() {
 				wsMsg := &hqv1.WsPushMsg{
 					GatewayId:   tgt.GatewayID,
 					GatewaySlot: tgt.GatewaySlot,
+					TraceId:     k.GetTraceId(),
 					Payload:     &hqv1.WsPushMsg_Kline{Kline: &k},
 				}
 				if err := publishWithRetry(ctx, writer, contract.TopicWsPush, key, wsMsg, log); err != nil {
@@ -348,9 +349,11 @@ func flush(
 				batchCtx = obs.WithTrace(ctx, tr)
 			}
 		}
+		traceID := obs.TraceFromCtx(batchCtx)
 		wsMsg := &hqv1.WsPushMsg{
 			GatewayId:   tgt.GatewayID,
 			GatewaySlot: tgt.GatewaySlot,
+			TraceId:     traceID,
 			Payload:     &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: bt}},
 		}
 		if err := writer.PublishProto(batchCtx, contract.TopicWsPush, key, wsMsg); err != nil {

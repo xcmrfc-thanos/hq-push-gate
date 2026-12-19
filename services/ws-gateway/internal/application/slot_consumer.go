@@ -164,6 +164,10 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 		}
 		return false
 	case *hqv1.WsPushMsg_Alert:
+		traceCtx := kafkax.ContextWithTrace(ctx, m)
+		if obs.TraceFromCtx(traceCtx) == "" && msg.GetTraceId() != "" {
+			traceCtx = obs.WithTrace(traceCtx, msg.GetTraceId())
+		}
 		a := wsproto.AlertPush{
 			DeliveryID: p.Alert.DeliveryId,
 			EventID:    p.Alert.EventId,
@@ -174,8 +178,8 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 			TS:         p.Alert.TriggerTs,
 		}
 		delivered := c.sink.DeliverAlert(p.Alert.UserId, a)
-		c.log.Info("alert consumed from ws_push", "user_id", p.Alert.UserId, "rule_id", a.RuleID,
-			"delivery_id", a.DeliveryID, "delivered", delivered)
+		obs.LoggerWithTrace(traceCtx, c.log).Info("alert consumed from ws_push", "user_id", p.Alert.UserId,
+			"rule_id", a.RuleID, "delivery_id", a.DeliveryID, "delivered", delivered)
 		if delivered && c.alertsSent != nil {
 			c.alertsSent()
 		}

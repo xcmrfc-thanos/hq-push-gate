@@ -22,6 +22,7 @@
   - 1m K 线改为基于 `Tick.volume/amount` 累计值的跨窗口差值聚合（`KlineWindowFunction`），修复分钟量额成倍放大；非法/迟到 tick 丢弃。
   - 规则匹配按 symbol 建立二级索引并预解析 condition JSON，规则删除/版本更新清理 `lastTrigger` / `onceFired` / `spikeRef*` 状态。
 - **Flink 可观测性**：打包 `flink-metrics-prometheus` 与 log4j2；JM/TM 暴露 9250 指标，Prometheus 增加抓取 job 与 checkpoint/restart/backpressure/busy 告警；Compose Flink 映射 23030/23031 端口。
+- **链路追踪（ADR-045）**：`Tick`/`Kline`/`AlertEvent`/`AlertDelivery`/`WsPushMsg` 增加 `trace_id`；Flink 读取 Kafka headers（`x-trace-id`/`traceparent`）注入 proto 与 MDC，JSON 日志输出 `trace_id`，sink 写回 headers；Go 消费侧兼容大小写与 traceparent 并支持 proto 兜底。
 - **文档**：`docs/04` 补充 Tick 累计量额与 1m K 线差值口径；`docs/13` 更新已修复项与仍存缺口。
 
 ---

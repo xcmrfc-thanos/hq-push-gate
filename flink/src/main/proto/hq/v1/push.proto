@@ -42,6 +42,7 @@ message AlertEvent {
   string title        = 6;
   string detail_json  = 7;   // 触发时快照：价格/指标值/时间
   int64  trigger_ts   = 8;
+  string trace_id     = 9;   // 触发 tick 的 trace_id（Flink 透传）
 }
 
 // 一次事件面向一个用户的投递。delivery_id = event_id + ":u" + user_id
@@ -54,12 +55,14 @@ message AlertDelivery {
   string title        = 6;
   string detail_json  = 7;
   int64  trigger_ts   = 8;
+  string trace_id     = 9;   // 事件 trace_id（notify → ws_push）
 }
 
 // 固定 ws_push topic，按 gateway_slot 路由；消息同时携带 gateway_id
 message WsPushMsg {
   string gateway_id   = 1;
   uint32 gateway_slot = 2;
+  string trace_id     = 6;   // 推送链路 trace_id（消费侧日志关联）
   oneof payload {
     QuoteBatch    quotes = 3;
     AlertDelivery alert  = 4;
