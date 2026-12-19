@@ -52,6 +52,9 @@ images:
   - name: ghcr.io/hqpush/ai-query
     newName: hqpush/ai-query
     newTag: 0.1.0
+  - name: ghcr.io/hqpush/web
+    newName: hqpush/web
+    newTag: 0.1.0
 
 # 基础设施指向宿主机 compose（Docker Desktop 的 host-gateway 特性）；
 # 三个 ns 的 infra-endpoints 同名，target 不限 namespace 全部覆盖

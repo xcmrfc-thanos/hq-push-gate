@@ -160,6 +160,19 @@ def check_platform() -> None:
             err(f"Namespace/{ns}: 缺少 LimitRange")
 
 
+EXPECTED_IMAGES = (
+    "hq-gateway",
+    "quote-push",
+    "notify",
+    "ws-gateway",
+    "ingest-worker",
+    "outbox-publisher",
+    "biz-service",
+    "ai-query",
+    "web",
+)
+
+
 def check_overlays() -> None:
     for env in ("dev-desktop", "staging", "prod"):
         path = OVERLAY_DIR / env / "kustomization.yaml"
@@ -179,6 +192,37 @@ def check_overlays() -> None:
         for key in ("environment", "team"):
             if not merged.get(key):
                 err(f"{path.relative_to(ROOT)}: 缺少成本标签 {key}（labels/commonLabels）")
+
+        # 镜像覆盖：9 个服务都必须被 overlay 改写（name 必须与 base 的 ghcr.io/hqpush/<svc> 一致，
+        # 否则 web 等镜像不会被 kustomize 替换）；staging/prod 禁止 latest 类可变 tag。
+        images = {}
+        for item in k.get("images") or []:
+            if isinstance(item, dict) and item.get("name"):
+                images[item["name"]] = item
+        for svc in EXPECTED_IMAGES:
+            ref = f"ghcr.io/hqpush/{svc}"
+            item = images.get(ref)
+            if item is None:
+                err(f"{path.relative_to(ROOT)}: images 缺少 {ref}（必须与 base 镜像名一致）")
+                continue
+            tag = str(item.get("newTag") or "")
+            if not tag:
+                err(f"{path.relative_to(ROOT)}: {ref} 缺少 newTag")
+            if tag == "latest" or tag.endswith("-latest"):
+                err(f"{path.relative_to(ROOT)}: {ref} 使用了可变 tag {tag!r}（staging/prod 必须用不可变 release tag）")
+
+        resources = set(k.get("resources") or [])
+        for required in ("../../00-platform", "../../20-workloads"):
+            if required not in resources:
+                err(f"{path.relative_to(ROOT)}: resources 缺少 {required}")
+        if env in ("staging", "prod"):
+            for required in ("../../30-jobs", "../../50-edge"):
+                if required not in resources:
+                    err(f"{path.relative_to(ROOT)}: resources 缺少 {required}")
+            if not k.get("patches"):
+                err(f"{path.relative_to(ROOT)}: 缺少环境配置/副本 patches")
+        if env == "prod" and "../../40-stateful" not in resources:
+            err(f"{path.relative_to(ROOT)}: resources 缺少 ../../40-stateful")
 
 
 def main() -> int:

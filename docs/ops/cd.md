@@ -70,6 +70,9 @@ bash -n scripts/security/scan.sh scripts/security/sbom.sh scripts/security/verif
 kubectl kustomize deploy/k8s/00-platform >/dev/null
 kubectl kustomize deploy/k8s/20-workloads >/dev/null
 kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+# staging/prod 含 30-jobs 的 configMapGenerator（../../scripts 从仓库根生成），需关闭 load restrictor
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
 ```
 
 ## 7. 与 GitHub 行为一致性说明

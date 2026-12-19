@@ -111,7 +111,7 @@ stages:
                 for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize edit set image "hqpush/web=${registry}/hqpush/web:${release_tag}"
+                kustomize edit set image "ghcr.io/hqpush/web=${registry}/hqpush/web:${release_tag}"
                 kustomize build . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s
@@ -150,7 +150,7 @@ stages:
                 for svc in hq-gateway quote-push notify ws-gateway ingest-worker outbox-publisher biz-service ai-query; do
                   kustomize edit set image "ghcr.io/hqpush/${svc}=${registry}/hqpush/${svc}:${release_tag}"
                 done
-                kustomize edit set image "hqpush/web=${registry}/hqpush/web:${release_tag}"
+                kustomize edit set image "ghcr.io/hqpush/web=${registry}/hqpush/web:${release_tag}"
                 kustomize build . | kubectl apply -f -
               )
               kubectl -n ns-query rollout status deploy/biz-service --timeout=180s

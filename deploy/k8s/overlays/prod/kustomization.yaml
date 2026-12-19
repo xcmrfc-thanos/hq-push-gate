@@ -1,4 +1,5 @@
-# 生产环境 overlay（docs/13 P0-6 收口）：发布流水线必须通过 `kustomize edit set image ...:<git-sha>` 锁定不可变 tag
+# 生产环境 overlay（docs/13 P0-6 收口）：发布流水线必须通过 `kustomize edit set image ...:<git-sha>` 锁定不可变 tag。
+# 注意 web 基础镜像名为 ghcr.io/hqpush/web（与 20-workloads/ns-web.yaml 对齐），流水线必须一并 set image。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -33,5 +34,11 @@ images:
     newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/ai-query
     newTag: REPLACE_WITH_RELEASE_TAG
-  - name: hqpush/web
+  - name: ghcr.io/hqpush/web
     newTag: REPLACE_WITH_RELEASE_TAG
+# 生产显式固化 HQ_PROFILE=prod（fail-closed 密钥校验），防止基础 ConfigMap 被误改。
+patches:
+  - path: patch-prod-config.yaml
+    target:
+      kind: ConfigMap
+      name: infra-endpoints

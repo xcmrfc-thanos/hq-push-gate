@@ -1,0 +1,7 @@
+# 生产显式固化 HQ_PROFILE=prod（ai-query/biz-service 缺失密钥时 fail-closed 拒绝启动）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: infra-endpoints
+data:
+  HQ_PROFILE: "prod"

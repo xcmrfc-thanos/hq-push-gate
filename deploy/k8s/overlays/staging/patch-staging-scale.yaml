@@ -1,0 +1,50 @@
+# staging 降规模补丁：与 prod 共享拓扑但降低 ws-gateway 副本/HPA 上限与 PDB 下限，节省预发资源。
+# 其余有状态/无状态服务保持基础副本数，确保 PDB 与滚动发布语义在预发仍可演练。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ws-gateway
+  namespace: ns-push
+spec:
+  replicas: 2
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ws-gateway
+  namespace: ns-push
+spec:
+  minReplicas: 2
+  maxReplicas: 8
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: hq-gateway
+  namespace: ns-realtime
+spec:
+  maxReplicas: 4
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: quote-push
+  namespace: ns-realtime
+spec:
+  maxReplicas: 4
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: biz-service
+  namespace: ns-query
+spec:
+  maxReplicas: 4
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ws-gateway
+  namespace: ns-push
+spec:
+  minAvailable: 1

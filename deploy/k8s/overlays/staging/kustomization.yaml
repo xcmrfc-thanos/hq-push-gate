@@ -1,4 +1,6 @@
-# 预发环境 overlay（docs/13 P0-6 收口）：与 prod 共享拓扑，使用不可变 Git SHA 镜像 tag 与较低副本数
+# 预发环境 overlay（docs/13 P0-6 收口）：与 prod 共享拓扑，使用不可变 Git SHA 镜像 tag 与较低副本数。
+# 发布流水线在临时副本中执行 `kustomize edit set image ghcr.io/hqpush/<svc>=<registry>/hqpush/<svc>:<release-tag>`，
+# 不覆盖 latest；web 基础镜像名同样为 ghcr.io/hqpush/web（与 20-workloads/ns-web.yaml 对齐）。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -17,20 +19,28 @@ labels:
     includeTemplates: true
 images:
   - name: ghcr.io/hqpush/hq-gateway
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/quote-push
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/notify
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/ws-gateway
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/ingest-worker
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/outbox-publisher
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/biz-service
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
   - name: ghcr.io/hqpush/ai-query
-    newTag: staging-latest
-  - name: hqpush/web
-    newTag: staging-latest
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: ghcr.io/hqpush/web
+    newTag: REPLACE_WITH_RELEASE_TAG
+# 预发保持 prod-like 的 fail-closed 配置（HQ_PROFILE=prod 才会触发缺失密钥启动失败），
+# 仅对 infra-endpoints 显式固化，避免基础清单漂移。
+patches:
+  - path: patch-hq-profile-prod.yaml
+    target:
+      kind: ConfigMap
+      name: infra-endpoints
+  - path: patch-staging-scale.yaml

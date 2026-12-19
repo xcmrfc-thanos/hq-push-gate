@@ -130,3 +130,4 @@ groups:
 ## 6. 跨 worker 待办
 
 - `deploy/k8s/30-jobs/kline-reconcile.yaml` CronJob 的 securityContext / 资源/标签加固由 @infra 负责（本包不越界修改）；建议复用本文 §1 口径（CronJob 容器同样需要 `runAsNonRoot`、`allowPrivilegeEscalation: false`、`drop: ALL`、`seccompProfile: RuntimeDefault`，若脚本需写临时文件则挂 `/tmp` emptyDir 或 `readOnlyRootFilesystem: false` 并说明原因）。
+- `deploy/k8s/40-stateful/` 中 `kafka-exporter`、`otel-collector`、`tempo` 等基础设施 Deployment 的 securityContext/资源加固由 @infra/@obs 在各自作用域补齐（本包 20-workloads 的 9 个业务 Deployment 已全部完成；prod overlay 渲染校验仅对业务工作负载断言）。

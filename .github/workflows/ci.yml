@@ -138,6 +138,8 @@ jobs:
           kubectl kustomize deploy/k8s/10-config >/dev/null
           kubectl kustomize deploy/k8s/20-workloads >/dev/null
           kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+          kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
+          kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
           kubectl kustomize deploy/k8s/chaos >/dev/null
 
   # 供应链：基础镜像 digest 校验 + 仓库 Trivy 扫描 + CycloneDX SBOM。
