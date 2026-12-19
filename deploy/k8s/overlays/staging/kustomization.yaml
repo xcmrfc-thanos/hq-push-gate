@@ -7,8 +7,14 @@ resources:
   - ../../20-workloads
   - ../../30-jobs
   - ../../50-edge
-commonLabels:
-  hq-env: staging
+labels:
+  - pairs:
+      hq-env: staging
+      environment: staging
+      team: platform
+      app.kubernetes.io/part-of: hq-push-gate
+    includeSelectors: false
+    includeTemplates: true
 images:
   - name: ghcr.io/hqpush/hq-gateway
     newTag: staging-latest

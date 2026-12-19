@@ -1,0 +1,99 @@
+# 各业务命名空间 LimitRange：为未显式声明 resources 的容器提供默认 requests/limits，
+# 并限制单容器上限，防止资源配额被单 Pod 吃满（与 ns-quota.yaml 的 ResourceQuota 配合）。
+# ns-infra 承载 Operator 管理的有状态组件（Kafka/CK/PG/Redis/Flink），不设默认 LimitRange 以免覆盖 Operator 资源模型。
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-realtime
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 512Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "4", memory: 8Gi }
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-push
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 512Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "4", memory: 8Gi }
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-query
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 512Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "4", memory: 8Gi }
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-ai
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 512Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "4", memory: 8Gi }
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-offline
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 100m, memory: 128Mi }
+      default: { cpu: 500m, memory: 512Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "4", memory: 8Gi }
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: ns-web
+  labels:
+    team: platform
+    app.kubernetes.io/part-of: hq-push-gate
+spec:
+  limits:
+    - type: Container
+      defaultRequest: { cpu: 50m, memory: 32Mi }
+      default: { cpu: 200m, memory: 128Mi }
+      min: { cpu: 10m, memory: 16Mi }
+      max: { cpu: "2", memory: 2Gi }

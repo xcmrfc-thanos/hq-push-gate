@@ -5,20 +5,43 @@ kind: Deployment
 metadata:
   name: biz-service
   namespace: ns-query
-  labels: { app: biz-service }
+  labels:
+    app: biz-service
+    app.kubernetes.io/name: biz-service
+    app.kubernetes.io/component: query
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: biz-service }
   template:
     metadata:
-      labels: { app: biz-service }
+      labels:
+        app: biz-service
+        app.kubernetes.io/name: biz-service
+        app.kubernetes.io/component: query
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: ghcr.io/hqpush/biz-service:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23026, name: http }
           envFrom:
@@ -50,6 +73,15 @@ spec:
           resources:
             requests: { cpu: 500m, memory: 512Mi }
             limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service

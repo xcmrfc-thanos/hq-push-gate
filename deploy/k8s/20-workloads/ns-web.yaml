@@ -7,24 +7,44 @@ kind: Deployment
 metadata:
   name: web
   namespace: ns-web
-  labels: { app: web }
+  labels:
+    app: web
+    app.kubernetes.io/name: web
+    app.kubernetes.io/component: web
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: web }
   template:
     metadata:
-      labels: { app: web }
+      labels:
+        app: web
+        app.kubernetes.io/name: web
+        app.kubernetes.io/component: web
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       containers:
         - name: web
           image: ghcr.io/hqpush/web:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 8080, name: http }
           readinessProbe:
@@ -39,12 +59,16 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           volumeMounts:
             - { name: caddy-data, mountPath: /data }
             - { name: caddy-config, mountPath: /config }
+            - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: caddy-data, emptyDir: {} }
         - { name: caddy-config, emptyDir: {} }
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service

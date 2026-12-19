@@ -117,6 +117,28 @@ jobs:
           python3 scripts/migrate/verify_migrations.py
           bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
 
+  # K8s 清单静态加固/成本标签检查 + kustomize 渲染校验。
+  manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 PyYAML
+        run: pip install pyyaml
+      - name: 校验 securityContext / resources / 成本标签 / LimitRange
+        run: python3 scripts/security/check-k8s-hardening.py
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.33.9
+      - name: kustomize 渲染校验（base + dev-desktop）
+        run: |
+          kubectl kustomize deploy/k8s/00-platform >/dev/null
+          kubectl kustomize deploy/k8s/10-config >/dev/null
+          kubectl kustomize deploy/k8s/20-workloads >/dev/null
+          kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+
   # 供应链：基础镜像 digest 校验 + 仓库 Trivy 扫描 + CycloneDX SBOM。
   # 漏洞扫描与现有 security 任务一致先非阻断（基线清零后在 docs/ops/supply-chain.md 记录收紧）；
   # digest 校验为硬门禁，禁止未钉 digest 的基础镜像合入。

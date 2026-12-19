@@ -8,8 +8,14 @@ resources:
   - ../../30-jobs
   - ../../40-stateful
   - ../../50-edge
-commonLabels:
-  hq-env: prod
+labels:
+  - pairs:
+      hq-env: prod
+      environment: prod
+      team: platform
+      app.kubernetes.io/part-of: hq-push-gate
+    includeSelectors: false
+    includeTemplates: true
 images:
   - name: ghcr.io/hqpush/hq-gateway
     newTag: REPLACE_WITH_RELEASE_TAG

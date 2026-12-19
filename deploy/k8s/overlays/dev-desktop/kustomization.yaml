@@ -16,6 +16,17 @@ resources:
   - ../../10-config
   - ../../20-workloads
 
+# 成本/归属标签（app 由各工作负载自带；environment/team 在 overlay 注入）。
+# 使用 labels 而非 commonLabels，避免修改不可变的 Deployment selector。
+labels:
+  - pairs:
+      hq-env: dev-desktop
+      environment: dev
+      team: platform
+      app.kubernetes.io/part-of: hq-push-gate
+    includeSelectors: false
+    includeTemplates: true
+
 images:
   - name: ghcr.io/hqpush/hq-gateway
     newName: hqpush/hq-gateway

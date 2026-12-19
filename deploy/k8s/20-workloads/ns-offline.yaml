@@ -5,20 +5,43 @@ kind: Deployment
 metadata:
   name: ingest-worker
   namespace: ns-offline
-  labels: { app: ingest-worker }
+  labels:
+    app: ingest-worker
+    app.kubernetes.io/name: ingest-worker
+    app.kubernetes.io/component: offline
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 1, maxSurge: 1 }
   selector:
     matchLabels: { app: ingest-worker }
   template:
     metadata:
-      labels: { app: ingest-worker }
+      labels:
+        app: ingest-worker
+        app.kubernetes.io/name: ingest-worker
+        app.kubernetes.io/component: offline
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: ghcr.io/hqpush/ingest-worker:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23027, name: http }
           envFrom:
@@ -34,6 +57,15 @@ spec:
           resources:
             requests: { cpu: 250m, memory: 256Mi }
             limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -50,20 +82,43 @@ kind: Deployment
 metadata:
   name: outbox-publisher
   namespace: ns-offline
-  labels: { app: outbox-publisher }
+  labels:
+    app: outbox-publisher
+    app.kubernetes.io/name: outbox-publisher
+    app.kubernetes.io/component: offline
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 1, maxSurge: 1 }
   selector:
     matchLabels: { app: outbox-publisher }
   template:
     metadata:
-      labels: { app: outbox-publisher }
+      labels:
+        app: outbox-publisher
+        app.kubernetes.io/name: outbox-publisher
+        app.kubernetes.io/component: offline
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: ghcr.io/hqpush/outbox-publisher:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23025, name: http }
           envFrom:
@@ -79,6 +134,15 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: 250m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

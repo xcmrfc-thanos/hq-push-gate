@@ -5,25 +5,51 @@ kind: Deployment
 metadata:
   name: ai-query
   namespace: ns-ai
-  labels: { app: ai-query }
+  labels:
+    app: ai-query
+    app.kubernetes.io/name: ai-query
+    app.kubernetes.io/component: ai
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: ai-query }
   template:
     metadata:
-      labels: { app: ai-query }
+      labels:
+        app: ai-query
+        app.kubernetes.io/name: ai-query
+        app.kubernetes.io/component: ai
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: ghcr.io/hqpush/ai-query:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23041, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
             - secretRef: { name: llm-credentials } # LLM_API_KEY（env 回退渠道）/ HQ_MASTER_KEYS（v1 密文主密钥）/ HQ_PG_PASSWORD（DB 渠道源），流水线注入（不入库）
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
           readinessProbe:
             httpGet: { path: /healthz, port: 23041 }
             initialDelaySeconds: 3
@@ -35,6 +61,15 @@ spec:
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service

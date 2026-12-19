@@ -15,17 +15,39 @@ kind: Deployment
 metadata:
   name: ws-gateway
   namespace: ns-push
-  labels: { app: ws-gateway }
+  labels:
+    app: ws-gateway
+    app.kubernetes.io/name: ws-gateway
+    app.kubernetes.io/component: push
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 4
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: ws-gateway }
   template:
     metadata:
-      labels: { app: ws-gateway }
+      labels:
+        app: ws-gateway
+        app.kubernetes.io/name: ws-gateway
+        app.kubernetes.io/component: push
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
@@ -35,6 +57,7 @@ spec:
       containers:
         - name: app
           image: ghcr.io/hqpush/ws-gateway:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23024, name: ws }
           envFrom:
@@ -62,6 +85,15 @@ spec:
             # B24：按 docs/02 §6.2-B 内存预算上调（512Mi 连用户态连接状态都不足）
             requests: { cpu: "1", memory: 1Gi }
             limits: { cpu: "2", memory: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
       terminationGracePeriodSeconds: 60 # Pod spec 层字段（容器层为非法字段，API 直接拒绝整个 Deployment）
 ---
 apiVersion: v1
@@ -111,20 +143,43 @@ kind: Deployment
 metadata:
   name: notify
   namespace: ns-push
-  labels: { app: notify }
+  labels:
+    app: notify
+    app.kubernetes.io/name: notify
+    app.kubernetes.io/component: push
+    app.kubernetes.io/part-of: hq-push-gate
+    app.kubernetes.io/managed-by: kustomize
+    team: platform
 spec:
   replicas: 2
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 300
+  minReadySeconds: 5
   strategy:
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
   selector:
     matchLabels: { app: notify }
   template:
     metadata:
-      labels: { app: notify }
+      labels:
+        app: notify
+        app.kubernetes.io/name: notify
+        app.kubernetes.io/component: push
+        app.kubernetes.io/part-of: hq-push-gate
+        app.kubernetes.io/managed-by: kustomize
+        team: platform
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: app
           image: ghcr.io/hqpush/notify:0.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23023, name: http }
           envFrom:
@@ -144,6 +199,15 @@ spec:
           resources:
             requests: { cpu: 250m, memory: 256Mi }
             limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service
