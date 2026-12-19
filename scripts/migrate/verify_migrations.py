@@ -2,13 +2,15 @@
 """数据库迁移与发版版本静态校验（零容器依赖，CI 与本地提交前可直接运行）。
 
 校验项：
-1. migrations/postgres/ 与 migrations/clickhouse/ 文件命名遵循 V{n}__{slug}.sql，版本号唯一且
-   从 V1 起连续递增（数值排序口径与 scripts/migrate/apply.sh 一致，V1<V2<V10）；
+1. migrations/postgres/、migrations/clickhouse/ 与（存在时）migrations/doris/ 文件命名遵循
+   V{n}__{slug}.sql，版本号唯一且从 V1 起连续递增（数值排序口径与 scripts/migrate/apply.sh 一致，V1<V2<V10）；
 2. migrations/postgres/ 零 MySQL 遗留方言（AUTO_INCREMENT / ENGINE=InnoDB / ON DUPLICATE KEY / 反引号 / IFNULL）；
 3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK（apply.sh 默认用 --single-transaction 包裹迁移），
    且不使用 CONCURRENTLY 等不可进事务 DDL（如需使用须改用 --no-transaction 并在 docs/ops/migrations.md 登记）；
 4. migrations/clickhouse/ 多语句拆分后每条语句非空且合法起始；
-5. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
+5. migrations/doris/（存在时）按同样命名/版本连续规则校验（Doris 迁移由运维按 docs/ops/compliance-privacy.md
+   手工执行，不参与 scripts/migrate/apply.sh 自动执行）；
+6. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
 """
 from __future__ import annotations
 
@@ -116,6 +118,11 @@ def main() -> int:
     errs = []
     errs.extend(check_dir("migrations/postgres", is_pg=True))
     errs.extend(check_dir("migrations/clickhouse", is_pg=False))
+    doris_dir = ROOT / "migrations/doris"
+    if doris_dir.is_dir() and list(doris_dir.glob("*.sql")):
+        errs.extend(check_dir("migrations/doris", is_pg=False))
+    else:
+        print("  SKIP migrations/doris (not present)")
     errs.extend(check_release_meta())
     if errs:
         for e in errs:

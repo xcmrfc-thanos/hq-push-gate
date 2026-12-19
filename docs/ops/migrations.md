@@ -40,7 +40,8 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 - 每个 PG 迁移文件在独立事务中执行；迁移文件内**不要**再写 `BEGIN;`/`COMMIT;`（`verify_migrations.py` 会报错）；
 - 迁移失败（含 checksum/漂移预检失败）不会登记 `schema_migrations`；已应用的迁移文件不可修改，修正需新增更高版本迁移；
 - `--base N` 仅登记 checksum，不执行 SQL，用于存量库纳入版本管理；
-- ClickHouse 无多语句事务：迁移文件应使用 `IF NOT EXISTS`/幂等 DDL；每条语句按 `;` 拆分经 HTTP 执行，全部成功后才登记 `schema_migrations_ck`，失败重跑需先修复已部分执行对象（建议先 `--dry-run`/在预发验证）。
+- ClickHouse 无多语句事务：迁移文件应使用 `IF NOT EXISTS`/幂等 DDL；每条语句按 `;` 拆分经 HTTP 执行，全部成功后才登记 `schema_migrations_ck`，失败重跑需先修复已部分执行对象（建议先 `--dry-run`/在预发验证）；
+- Doris 迁移（`migrations/doris/`）不参与 `apply.sh` 自动执行（Doris 表重建/动态分区切换由运维按 `docs/ops/compliance-privacy.md` 在维护窗口手工执行），但 `verify_migrations.py` 会在目录存在时校验其命名规范、版本唯一连续与可执行语句非空。
 
 ## 3. K8s 与 CI 接入
 
@@ -48,7 +49,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 - K8s Job：`deploy/k8s/30-jobs/migrate-job.yaml`（ns-infra，`backoffLimit: 0`，Secret `migrate-secrets.pg-password` 注入）。
   发版顺序：`kubectl -n ns-infra delete job migrate-pg --ignore-not-found && kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml` → 等待 complete → 再滚动业务 Deployment；失败时禁止继续发版。
   Job 名称固定，重跑前需删除旧 Job（或流水线用 `kubectl create job --from=cronjob/...` 生成唯一名）。
-- CI 静态门（建议 `@ci` 纳入 GitHub/Gitee 流水线）：`python3 scripts/migrate/verify_migrations.py`（校验命名/唯一连续版本/MySQL 方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG）；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
+- CI 静态门（已由 `@ci` 纳入 GitHub/Gitee 流水线）：`python3 scripts/migrate/verify_migrations.py`（校验 PG/CK/Doris 命名/唯一连续版本/MySQL 方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG）；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
 
 ## 4. Online DDL / 大表变更规范
 
