@@ -202,6 +202,35 @@ spec:
             allow_degradation: true
 ---
 ---
+# RUM 匿名上报：/api/v1/rum -> ns-infra/rum-collector:23043（精确路径优先于 /api/*，不挂 jwtAuth；
+# CORS/OPTIONS 由 rum-collector 自身返回，APISIX 透传 Origin 头与响应头，见 docs/ops/apisix-gateway.md §8）。
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+spec:
+  http:
+    - name: rum-collector
+      match: { paths: ["/api/v1/rum"] }
+      backends:
+        - serviceName: rum-collector
+          servicePort: 23043
+      plugins:
+        - name: limit-count
+          enable: true
+          config:
+            count: 120
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
+---
 # 状态页/维护页（匿名可达）：/status 与 /status/* 转发到 ns-web/status-page（Caddy 托管静态页）。
 # 维护跳转开关见 50-edge/maintenance-route.yaml 与 deploy/status-page/toggle-maintenance.sh。
 apiVersion: apisix.apache.org/v2

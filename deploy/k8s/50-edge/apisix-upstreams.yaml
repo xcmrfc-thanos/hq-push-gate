@@ -215,3 +215,40 @@ spec:
         httpFailures: 3
         tcpFailures: 3
         timeouts: 3
+---
+# RUM 采集（ns-infra/rum-collector，匿名上报；短超时 + /healthz 健康检查）
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 2s
+    send: 5s
+    read: 10s
+  retries: 1
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 1s
+      healthy:
+        interval: 5s
+        successes: 2
+      unhealthy:
+        interval: 2s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 204]
+        successes: 2
+      unhealthy:
+        httpStatuses: [429, 500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2

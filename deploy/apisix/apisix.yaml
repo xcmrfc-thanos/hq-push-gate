@@ -204,6 +204,39 @@ routes:
         redis_timeout: 1000
         allow_degradation: true
 
+  # ---- RUM 匿名上报：POST /api/v1/rum -> rum-collector（精确路径优先于 /api/*，不挂 JWT；CORS/OPTIONS 由服务端处理）----
+  - uri: /api/v1/rum
+    name: rum-collector
+    upstream:
+      nodes:
+        "host.docker.internal:23043": 1 # Compose 环境 rum-collector 服务映射 23043；宿主机进程也可直连
+      type: roundrobin
+      timeout: { connect: 2, send: 5, read: 10 }
+      retries: 1
+      retry_timeout: 1
+      checks:
+        active:
+          type: http
+          http_path: /healthz
+          timeout: 1
+          healthy: { interval: 5, successes: 2 }
+          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+        passive:
+          healthy: { http_statuses: [200, 204], successes: 2 }
+          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
+    plugins:
+      limit-count:
+        count: 120
+        time_window: 60
+        rejected_code: 429
+        key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
+
   # ---- REST API：边缘 JWT + IP 限流（60s 窗口 120 次，超限 429）----
   # 上游为容器网络内服务端口（业务服务统一监听 23021~23026，宿主机映射同号段）
   - uri: /api/*

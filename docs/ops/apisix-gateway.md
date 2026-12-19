@@ -98,3 +98,22 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.hqpush.example.com/
    - 节点 `fs.file-max >= 2 * (副本数 * MAX_CONNS) + 65536`（例 16 副本×50000 → `1665536`，建议 `2097152`）；
    - 推荐节点 `sysctl`：`net.core.somaxconn=65535`、`net.ipv4.tcp_max_syn_backlog=65535`、`net.ipv4.ip_local_port_range=10240 65535`、`net.ipv4.tcp_tw_reuse=1`、`net.ipv4.tcp_fin_timeout=15`、`net.core.rmem_max=16777216`、`net.core.wmem_max=16777216`、`net.ipv4.tcp_rmem=4096 87380 16777216`、`net.ipv4.tcp_wmem=4096 65536 16777216`（保留 `net.ipv4.tcp_syncookies=1`；勿用已移除的 `tcp_tw_recycle`）；
    - 上线前检查：`cat /proc/<pid>/limits | grep -i open`、`ss -s`、`ss -tan state established | wc -l`。
+
+## 8. RUM 匿名上报路由（obs #92/#93 / docs/ops/rum.md）
+
+- **路由**：精确路径 `/api/v1/rum`（避免被 `/api/*` 的 jwt-auth 拦截）→ 前端 RUM 采集服务：
+  - standalone：`deploy/apisix/apisix.yaml` 中 `rum-collector` 路由，upstream `host.docker.internal:23043`（compose `rum-collector` 服务映射 23043）；
+  - K8s：`deploy/k8s/50-edge/apisix-routes.yaml` 中 `ns-infra/rum-collector` ApisixRoute → Service `rum-collector:23043`；`apisix-upstreams.yaml` 配 `/healthz` 健康检查/短超时/`retries:1`。
+- **鉴权**：不挂 `jwt-auth`（登录页/未登录也能上报）；`OPTIONS` 预检透传到 rum-collector，由服务自身返回 CORS 头（插件白名单不含 `cors`）；`limit-count` 共享 Redis 计数 120/min/IP 防刷；
+- **边界**：仅匹配精确 `/api/v1/rum`（POST/OPTIONS 由服务校验，非 POST 返回 405）；`/api/v1/admin/*` 与 `/internal/*` 403 阻断保持不变；`rum-collector` 仅暴露在集群内部，公网只经该路由进入；
+- **验证**：
+  ```bash
+  # 预检应 204 且带 Access-Control-Allow-Origin
+  curl -s -i -X OPTIONS https://api.hqpush.example.com/api/v1/rum -H 'Origin: https://app.example.com' -H 'Access-Control-Request-Method: POST' | head -12
+  # 上报应 204（无 token）
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST https://api.hqpush.example.com/api/v1/rum \
+    -H 'content-type: application/json' -H 'Origin: https://app.example.com' \
+    -d '{"type":"page_load","app":"pc","page":"/","duration_ms":120}'
+  ```
+- **配置**：`RUM_ALLOWED_ORIGINS` 在 `deploy/k8s/40-stateful/observability-rum-collector.yaml` ConfigMap（生产替换为真实 pc/h5 域名，禁止 `*`）；
+- 集成说明：`rum-collector` 的 Deployment/Service/ConfigMap 由 obs 分支提供，已由 integrator 合入 40-stateful；本路由与 upstream 清单在 50-edge/apisix 范围内。
