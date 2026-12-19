@@ -3,6 +3,7 @@ kind: Kustomization
 resources:
   - kline-reconcile.yaml
   - backup.yaml
+  - migrate-job.yaml
 # netguard.py / kline_reconcile.py 从仓库脚本生成（scripts/backfill + scripts/reconcile）：
 configMapGenerator:
   - name: kline-reconcile-scripts

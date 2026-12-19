@@ -2,10 +2,13 @@
 """数据库迁移与发版版本静态校验（零容器依赖，CI 与本地提交前可直接运行）。
 
 校验项：
-1. migrations/postgres/ 与 migrations/clickhouse/ 文件命名遵循 V{n}__{slug}.sql，版本号唯一且递增；
+1. migrations/postgres/ 与 migrations/clickhouse/ 文件命名遵循 V{n}__{slug}.sql，版本号唯一且
+   从 V1 起连续递增（数值排序口径与 scripts/migrate/apply.sh 一致，V1<V2<V10）；
 2. migrations/postgres/ 零 MySQL 遗留方言（AUTO_INCREMENT / ENGINE=InnoDB / ON DUPLICATE KEY / 反引号 / IFNULL）；
-3. migrations/clickhouse/ 多语句拆分后每条语句非空且合法起始；
-4. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
+3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK（apply.sh 默认用 --single-transaction 包裹迁移），
+   且不使用 CONCURRENTLY 等不可进事务 DDL（如需使用须改用 --no-transaction 并在 docs/ops/migrations.md 登记）；
+4. migrations/clickhouse/ 多语句拆分后每条语句非空且合法起始；
+5. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ MYSQL_FORBIDDEN = [
     (re.compile(r"`"), "反引号标识符（PG 应使用双引号）"),
 ]
 
+PG_TX_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT|ROLLBACK)\s*;", re.I | re.M)
+PG_NON_TX_DDL = re.compile(r"\bCONCURRENTLY\b", re.I)
+
 
 def check_dir(rel_dir: str, is_pg: bool = False) -> list[str]:
     d = ROOT / rel_dir
@@ -39,7 +45,7 @@ def check_dir(rel_dir: str, is_pg: bool = False) -> list[str]:
     for f in files:
         m = NAME_RE.match(f.name)
         if not m:
-            errs.append(f"{rel_dir}/{f.name}: invalid filename (expected V<num>__<slug>.sql)")
+            errs.append(f"{rel_dir}/{f.name}: invalid filename (expected V<num>__<slug>.sql with lowercase slug)")
             continue
         ver = int(m.group(1))
         if ver in seen_versions:
@@ -55,12 +61,33 @@ def check_dir(rel_dir: str, is_pg: bool = False) -> list[str]:
             for pat, desc in MYSQL_FORBIDDEN:
                 if pat.search(code_only):
                     errs.append(f"{rel_dir}/{f.name}: forbidden MySQL dialect: {desc}")
+            if PG_TX_CONTROL.search(code_only):
+                errs.append(
+                    f"{rel_dir}/{f.name}: contains top-level BEGIN/COMMIT/ROLLBACK; "
+                    "apply.sh wraps each migration in --single-transaction, remove explicit transaction control"
+                )
+            if PG_NON_TX_DDL.search(code_only):
+                errs.append(
+                    f"{rel_dir}/{f.name}: contains CONCURRENTLY (non-transactional DDL); "
+                    "split into a migration run with --no-transaction and register it in docs/ops/migrations.md"
+                )
         else:
             stmts = [s.strip() for s in code_only.split(";") if s.strip()]
             if not stmts:
                 errs.append(f"{rel_dir}/{f.name}: no executable SQL statements")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
         print(f"  OK {rel_dir}/{f.name} (V{ver}, sha256={digest})")
+
+    # 版本号连续性：从 V1 起连续（数值排序后顺序与目录顺序一致，apply.sh 不会出现空号歧义）
+    if seen_versions:
+        versions = sorted(seen_versions)
+        expected = list(range(1, versions[-1] + 1))
+        missing = [v for v in expected if v not in seen_versions]
+        if missing:
+            errs.append(
+                f"{rel_dir}: non-contiguous migration versions, missing "
+                + ", ".join(f"V{v}" for v in missing)
+            )
     return errs
 
 

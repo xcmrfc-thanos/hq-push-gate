@@ -1,0 +1,64 @@
+# 数据库 Schema 迁移 Job（docs/13 二「Schema 迁移」/ docs/ops/migrations.md）
+# 由发布流水线在应用新版本前执行：
+#   kubectl -n ns-infra delete job migrate-pg --ignore-not-found
+#   kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml
+#   kubectl -n ns-infra wait --for=condition=complete job/migrate-pg --timeout=10m
+# 镜像 ghcr.io/hqpush/db-migrate:0.1.0 由 scripts/migrate/Dockerfile 构建（含 migrations/）。
+# 迁移脚本行为：数值版本排序、每迁移单事务 + pg_advisory_xact_lock、校验和/漂移预检、
+# 失败回滚且不登记 schema_migrations；详见 scripts/migrate/apply.sh 与 docs/ops/migrations.md。
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-pg
+  namespace: ns-infra
+  labels: { app: migrate-pg }
+spec:
+  backoffLimit: 0 # 迁移失败需人工排查（非事务 DDL 可能部分生效），不自动重试
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels: { app: migrate-pg }
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        fsGroup: 10002
+      containers:
+        - name: migrate
+          image: ghcr.io/hqpush/db-migrate:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["--target", "pg"] # 可改为 --verify / --status / --dry-run；禁止并发执行
+          env:
+            - { name: HOME, value: /tmp }
+            - { name: TZ, value: Asia/Shanghai }
+            - { name: PGHOST, value: pg-hq-rw.ns-infra.svc }
+            - { name: PGPORT, value: "5432" }
+            - { name: PGUSER, value: hqpush }
+            - { name: PGDATABASE, value: hqpush }
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: { name: migrate-secrets, key: pg-password }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+---
+# 迁移凭据骨架：与 backup-secrets 的 pg-password 同为 hqpush 口令，由流水线/External Secrets 注入。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: migrate-secrets
+  namespace: ns-infra
+type: Opaque
+stringData:
+  pg-password: ""
