@@ -411,6 +411,46 @@ groups:
           summary: "quote-push 消费中但未产出 ws_push"
           description: "消费与扇出失衡：路由索引为空或写入持续失败。"
 
+      - alert: WsConnectionsRejectedSurge
+        expr: increase(ws_connections_rejected_total[10m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ws-gateway 因连接上限/摘流拒绝连接增多"
+          description: "10 分钟拒绝 {{ $value }} 个连接，检查单实例 WS_GATEWAY_MAX_CONNS、扩容/滚动发布 drain 与重连风暴。"
+
+  # ---- 依赖韧性与熔断（packages/resilience；runtime 接入的 hq_resilience_* 指标）----
+  - name: hq-resilience
+    rules:
+      - alert: CircuitBreakerOpen
+        expr: hq_resilience_state{breaker=~".+"} == 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖熔断器打开: {{ $labels.breaker }}"
+          description: "{{ $labels.job }} 的 {{ $labels.breaker }} 依赖连续失败已熔断（state=2=open），检查 PG/Redis/Kafka 下游与超时配置。"
+
+      - alert: CircuitBreakerHalfOpenStuck
+        expr: hq_resilience_state{breaker=~".+"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖熔断器半开状态持续: {{ $labels.breaker }}"
+          description: "{{ $labels.job }} 的 {{ $labels.breaker }} 熔断器 10 分钟未恢复 closed，检查探测调用与下游恢复情况。"
+
+      - alert: ResilienceTimeoutsHigh
+        expr: |
+          sum by (job, breaker) (rate(hq_resilience_calls_total{outcome=~"timeout|rejected"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖调用超时/熔断拒绝速率高: {{ $labels.breaker }} ({{ $labels.job }})"
+          description: "近 5 分钟 {{ $labels.breaker }} 超时或熔断拒绝 {{ $value }}/s，检查下游延迟与连接池。"
+
   # ---- Flink（Prometheus reporter；指标名以 Flink 1.20 原生指标为准）----
   - name: hq-flink
     rules:

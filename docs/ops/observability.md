@@ -31,10 +31,11 @@
 | `hq-backup` | `BackupJobFailed`、`BackupCronJobStale`、`BackupCronJobSuspended`、`CnpgBackupFailed`、`CnpgBackupMissing` | kube-state-metrics `kube_job_failed`/`kube_job_status_failed`、`kube_cronjob_status_last_successful_time`；CNPG `cnpg_collector_*` | 对齐 docs/ops/backup-restore.md §5；`backup-logical` CronJob 在 ns-infra |
 | `hq-cost-budget` | `HqNamespaceQuotaHigh`（预算类规则待云账单/Kubecost 指标接入后启用） | kube-state-metrics `kube_resourcequota` | 配额水位 >80%；标签口径见 docs/ops/security-context.md §5 |
 | `hq-alert-reliability` | `DeadLetterGrowing`、`NotifyRetryBacklog`、`AlertOfflineBacklog` | notify Go 指标 | 死信/重试/离线积压 |
-| `hq-pipeline` | `OutboxPublishFailing`、`OutboxDeadEvents`、`IngestWriteErrors`、`WsStaleMessagesSurge`、`WsAckForwardFailing`、`QuotePushStalled` | 各服务 Go 指标 | 链路健康 |
+| `hq-pipeline` | `OutboxPublishFailing`、`OutboxDeadEvents`、`IngestWriteErrors`、`WsStaleMessagesSurge`、`WsAckForwardFailing`、`QuotePushStalled`、`WsConnectionsRejectedSurge` | 各服务 Go 指标 | 链路健康 |
+| `hq-resilience` | `CircuitBreakerOpen`、`CircuitBreakerHalfOpenStuck`、`ResilienceTimeoutsHigh` | `hq_resilience_state`、`hq_resilience_calls_total`（packages/resilience） | 依赖熔断/超时（PG/Redis/Kafka） |
 | `hq-flink` | `FlinkCheckpointFailing`、`FlinkJobRestarting`、`FlinkBackpressureHigh`、`FlinkBusyHigh`、`FlinkJobDown` | Flink Prometheus reporter | 检查点/重启/背压 |
 | `hq-kafka` | `KafkaExporterDown`、`KafkaConsumerLagHigh/Critical/Growing`、`KafkaUnderReplicatedPartitions`、`KafkaOfflinePartitions` | kafka-exporter | 消费 lag 与副本健康 |
-| `hq-probes` | （见 `docs/ops/probes.md`）`ProbeFailing` 等 | blackbox-exporter | 公网多点拨测 |
+| `hq-probes` | `ProbeFailing`、`ProbeFailingCritical`、`ProbeLatencyHigh`、`ProbeTLSExpiringSoon` | blackbox-exporter | 公网多点拨测（docs/ops/probes.md） |
 | `hq-rum` | （见 `docs/ops/rum.md`）RUM 错误率/JS 报错 | rum-collector | 前端真实用户体验 |
 
 ## 3. 指标名核对（2026-12 全量审计）
@@ -50,6 +51,9 @@
 | `ingest_ticks_consumed_total`、`ingest_ticks_written_total`、`ingest_write_errors_total` | `services/ingest-worker/cmd/ingest-worker/main.go` | ✅ |
 | `ws_connections`、`ws_quote_frames_total`、`ws_alert_pushes_total`、`ws_kline_frames_total`、`ws_stale_messages_total`、`ws_acks_forwarded_total`、`ws_acks_failed_total` | `services/ws-gateway/cmd/ws-gateway/main.go` | ✅ |
 | `quote_push_ticks_consumed_total`、`quote_push_ws_push_messages_total`、`quote_push_snapshot_errors_total`、`quote_push_route_errors_total`、`quote_push_klines_consumed_total`、`quote_push_kline_ws_push_total` | `services/quote-push/cmd/quote-push/main.go` | ✅ |
+| `ws_connections_rejected_total`、`ws_connection_limit`、`ws_pings_sent_total` | runtime 分支 `services/ws-gateway/cmd/ws-gateway/main.go` | ✅（集成 runtime 后可用；`WsConnectionsRejectedSurge`） |
+| `hq_resilience_state`、`hq_resilience_calls_total`、`hq_resilience_duration_seconds` | runtime 分支 `packages/resilience/resilience.go`（`hq_resilience_state`：0=closed/1=half_open/2=open） | ✅（集成 runtime 后可用；`hq-resilience` 告警组） |
+| `notify_alert_record_cleanup_total`、`notify_send_log_cleanup_total` | runtime 分支 `services/notify/cmd/notify/main.go` | ✅（保留期清理计数） |
 | `hq_gateway_ticks_accepted_total`、`hq_gateway_ticks_rejected_total` | `services/hq-gateway/internal/application/ingest.go` | ✅（看板使用；当前无阈值告警） |
 | `apisix_http_status`、`apisix_http_latency` | APISIX Prometheus 插件（`deploy/apisix/config.yaml` 已启用） | ✅（延迟单位毫秒；`code` 为状态码标签） |
 | `node_filesystem_*`、`node_filesystem_files*` | node-exporter（Compose `node-exporter` / K8s `observability-node-exporter.yaml`） | ✅（需 Prometheus 抓取 job） |
