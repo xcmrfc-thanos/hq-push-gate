@@ -1,6 +1,6 @@
 # 构建上下文 = 仓库根（monorepo 单 module）；服务经 CMD_PATH 指定
 # docker build -f deploy/docker/go.Dockerfile --build-arg CMD_PATH=services/hq-gateway/cmd/hq-gateway -t hqpush/hq-gateway:0.1.0 .
-FROM golang:1.27-alpine AS build
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG CMD_PATH
 WORKDIR /src
 COPY . .
@@ -8,7 +8,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     GOPROXY=https://goproxy.cn,direct CGO_ENABLED=0 go build -o /out/app ./${CMD_PATH}
 
-FROM alpine:3.20
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 RUN adduser -D -u 10001 app
 COPY --from=build /out/app /app
 USER app

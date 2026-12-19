@@ -18,6 +18,7 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write # cosign keyless 签名（GitHub OIDC）
 
 jobs:
   verify-release:
@@ -104,6 +105,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -114,6 +116,46 @@ jobs:
             ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:v${{ needs.verify-release.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Trivy 镜像扫描（HIGH/CRITICAL）
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+
+      - name: 生成镜像 SBOM（Syft / CycloneDX）
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+          format: cyclonedx-json
+          output-file: sbom-${{ matrix.name }}.cdx.json
+          upload-artifact: false
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        with:
+          name: sbom-${{ matrix.name }}
+          path: sbom-${{ matrix.name }}.cdx.json
+          if-no-files-found: error
+
+      - name: 安装 cosign
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        uses: sigstore/cosign-installer@v3.8.1
+
+      - name: cosign 签名镜像 digest 与 SBOM attestation
+        if: github.ref_type == 'tag' || inputs.push_images == true
+        run: |
+          image="ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}"
+          digest="${{ steps.build.outputs.digest }}"
+          if [ -z "${digest}" ]; then echo "ERROR: build-push 未返回 digest" >&2; exit 1; fi
+          cosign sign --yes "${image}@${digest}"
+          cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.name }}.cdx.json" "${image}@${digest}"
 
   create-release:
     needs: [verify-release, build-images]

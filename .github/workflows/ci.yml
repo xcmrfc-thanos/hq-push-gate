@@ -116,3 +116,36 @@ jobs:
         run: |
           python3 scripts/migrate/verify_migrations.py
           bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+
+  # 供应链：基础镜像 digest 校验 + 仓库 Trivy 扫描 + CycloneDX SBOM。
+  # 漏洞扫描与现有 security 任务一致先非阻断（基线清零后在 docs/ops/supply-chain.md 记录收紧）；
+  # digest 校验为硬门禁，禁止未钉 digest 的基础镜像合入。
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验 Dockerfile 基础镜像 digest pin
+        run: bash scripts/security/verify-pins.sh
+      - name: Trivy 仓库扫描（依赖/密钥/配置）
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+          format: table
+      - name: 生成仓库 SBOM（CycloneDX）
+        uses: anchore/sbom-action@v0.17.9
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: sbom-repo.cdx.json
+          upload-artifact: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom-repo
+          path: sbom-repo.cdx.json
+          if-no-files-found: error
