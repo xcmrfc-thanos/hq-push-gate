@@ -60,6 +60,11 @@ hq:
     previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:} # 双令牌轮换灰度期旧口令（可选）
   bench:
     enabled: ${HQ_BENCH_ENABLED:false} # /admin/bench/* 总开关（压测机开启）
+  retention:
+    enabled: ${HQ_RETENTION_ENABLED:true}
+    alert-record-hours: ${HQ_ALERT_RECORD_RETENTION_HOURS:72} # alert_record 物理清理保留期（与 notify 72h 窗口一致）
+    batch-limit: ${HQ_RETENTION_BATCH_LIMIT:1000}
+    max-batches: ${HQ_RETENTION_MAX_BATCHES:20}
 
 management:
   endpoints:

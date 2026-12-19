@@ -1,6 +1,8 @@
 package com.hqpush.biz.application;
 
 import com.hqpush.biz.domain.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,6 +15,7 @@ import java.util.regex.Pattern;
 @Service
 public class CommerceService {
 
+    private static final Logger log = LoggerFactory.getLogger(CommerceService.class);
     private static final Pattern PHONE = Pattern.compile("^1[3-9]\\d{9}$");
     private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
 
@@ -99,6 +102,7 @@ public class CommerceService {
             throw new RuleService.BadRequestException("invalid email");
         }
         users.updateEmail(userId, email);
+        log.info("bind email updated userId={} email={}", userId, PiiMasker.maskEmail(email));
     }
 
     public void bindPhone(String userId, String phone) {
@@ -108,6 +112,7 @@ public class CommerceService {
         }
         rateLimiter.checkPhone(phone);
         users.updatePhone(userId, phone);
+        log.info("bind phone updated userId={} phone={}", userId, PiiMasker.maskPhone(phone));
     }
 
     /** 自助绑定钉钉/飞书群机器人（格式 URL|secret|keyword；空字符串解绑）。

@@ -59,6 +59,11 @@ public class VipCache {
         redis.opsForValue().set(PREFIX + userId, planType + "|" + (exp == 0 ? "" : exp), TTL);
     }
 
+    /** 清除用户套餐缓存（账号注销/数据删除时调用）。 */
+    public void evict(String userId) {
+        redis.delete(PREFIX + userId);
+    }
+
     /** 由套餐档位物化 UserVip（配额按 docs/10 §3.1 硬编码档位推导；expire 不落对象，到期判定在 planType 已处理）。 */
     public static com.hqpush.biz.domain.UserVip materialize(String userId, String planType) {
         CommerceService.Tier t = CommerceService.tier(planType);

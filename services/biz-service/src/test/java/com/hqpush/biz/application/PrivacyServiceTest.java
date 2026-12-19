@@ -1,0 +1,87 @@
+package com.hqpush.biz.application;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** 数据导出 + 注销：覆盖 biz 表删除、令牌吊销与缓存清理。 */
+class PrivacyServiceTest {
+
+    private static final String UID = "01900000-0000-7000-8000-000000000042";
+    private JdbcTemplate jdbc;
+    private TokenService tokens;
+    private VipCache vipCache;
+    private PrivacyService svc;
+
+    @BeforeEach
+    void setup() {
+        jdbc = Mockito.mock(JdbcTemplate.class);
+        tokens = Mockito.mock(TokenService.class);
+        vipCache = Mockito.mock(VipCache.class);
+        svc = new PrivacyService(jdbc, tokens, vipCache);
+    }
+
+    @Test
+    void exportIncludesUserProfileAndAllBizTables() {
+        when(jdbc.queryForList(anyString(), any(Object[].class))).thenReturn(List.of());
+        when(jdbc.queryForList(contains("FROM \"user\""), any(Object[].class)))
+                .thenReturn(List.of(Map.of("id", UID, "username", "alice")));
+
+        Map<String, Object> out = svc.exportUserData(UID);
+        assertTrue(out.containsKey("user"));
+        assertTrue(out.containsKey("alert_rules"));
+        assertTrue(out.containsKey("watch_groups"));
+        assertTrue(out.containsKey("watch_group_items"));
+        assertTrue(out.containsKey("user_vip"));
+        assertTrue(out.containsKey("webhook_endpoints"));
+        assertTrue(out.containsKey("developer_config"));
+        assertTrue(out.containsKey("open_usage_log"));
+        assertTrue(out.containsKey("strategy_radars"));
+        assertTrue(out.containsKey("radar_trigger_logs"));
+        assertTrue(out.containsKey("admin_audit_log"));
+        assertEquals(UID, ((Map<?, ?>) out.get("user")).get("id"));
+        verify(jdbc).queryForList(contains("FROM alert_rule WHERE user_id"), eq(UID));
+        verify(jdbc).queryForList(contains("FROM strategy_radar WHERE user_id"), eq(UID));
+    }
+
+    @Test
+    void deleteAccountRemovesAllUserRowsAndRevokesIdentity() {
+        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
+        when(jdbc.queryForList(contains("SELECT access_key FROM api_developer_config"), eq(UID)))
+                .thenReturn(List.of(Map.of("access_key", "ak_1")));
+        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+        Map<String, Integer> deleted = svc.deleteAccount(UID);
+        assertEquals(1, deleted.get("user"));
+        assertEquals(1, deleted.get("alert_rule"));
+        assertEquals(1, deleted.get("open_usage_log"));
+        assertEquals(1, deleted.get("outbox_event"));
+        assertEquals(1, deleted.get("watch_group"));
+        assertEquals(1, deleted.get("strategy_radar"));
+        assertEquals(1, deleted.get("radar_trigger_log"));
+        assertEquals(1, deleted.get("user_webhook_endpoint"));
+        assertEquals(1, deleted.get("api_developer_config"));
+        assertEquals(1, deleted.get("user_vip"));
+        verify(jdbc).update(contains("DELETE FROM open_usage_log WHERE access_key"), eq("ak_1"));
+        verify(jdbc).update(contains("DELETE FROM outbox_event"), eq(UID));
+        verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
+        verify(tokens).revokeAllForUser(UID);
+        verify(vipCache).evict(UID);
+    }
+
+    @Test
+    void deleteUnknownAccountRejected() {
+        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(0);
+        assertThrows(RuleService.NotFoundException.class, () -> svc.deleteAccount(UID));
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+        verify(tokens, never()).revokeAllForUser(anyString());
+    }
+}
