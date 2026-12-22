@@ -13,6 +13,7 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.environment.CheckpointConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
 import java.time.Duration;
@@ -28,6 +29,11 @@ public class KlineJob {
 
         final StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.enableCheckpointing(60_000);
+        CheckpointConfig cpConfig = env.getCheckpointConfig();
+        cpConfig.setCheckpointTimeout(120_000);
+        cpConfig.setMinPauseBetweenCheckpoints(15_000);
+        cpConfig.setExternalizedCheckpointCleanup(
+                CheckpointConfig.ExternalizedCheckpointCleanup.RETAIN_ON_CANCELLATION);
         env.getConfig().setAutoWatermarkInterval(1000); // 周期 watermark 发射（B21 修复：fromSource 策略未被应用，须流级挂载）
 
         KafkaSource<Tick> tickSource = KafkaSource.<Tick>builder()
@@ -45,7 +51,8 @@ public class KlineJob {
                         .assignTimestampsAndWatermarks(
                                 WatermarkStrategy.<Tick>forBoundedOutOfOrderness(Duration.ofSeconds(5))
                                         .withIdleness(Duration.ofSeconds(10))
-                                        .withTimestampAssigner((t, ts) -> t.getTimestampMs())))
+                                        .withTimestampAssigner((t, ts) -> t.getTimestampMs())),
+                true)
                 .name("kline-1m");
 
         KafkaSink<Kline> klineSink = KafkaSink.<Kline>builder()
@@ -65,9 +72,17 @@ public class KlineJob {
      */
     public static org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator<Kline> buildKlines(
             DataStream<Tick> ticks) {
+        return buildKlines(ticks, false);
+    }
+
+    /**
+     * @param baselineOnFirstTick 冷启动首笔是否作为累计量基线（true 时首笔增量为 0，生产开启）
+     */
+    public static org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator<Kline> buildKlines(
+            DataStream<Tick> ticks, boolean baselineOnFirstTick) {
         return ticks
                 .keyBy(t -> t.getMarket() + ":" + t.getSymbol())
-                .process(new KlineWindowFunction())
+                .process(new KlineWindowFunction(baselineOnFirstTick))
                 .name("kline-1m");
     }
 
