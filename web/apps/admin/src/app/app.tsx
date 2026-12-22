@@ -8,6 +8,7 @@ import { FewshotTab } from "@/features/fewshot";
 import { LlmTab } from "@/features/llm";
 import { MetricsOverview } from "@/features/metrics";
 import { QualityTab } from "@/features/quality";
+import { UsersTab } from "@/features/users";
 import { queryClient } from "@/shared/api/client";
 import { useInternalToken } from "@/shared/api/token";
 import { TokenBox } from "./token-box";
@@ -21,6 +22,7 @@ const NAV_ITEMS = [
   { key: "/fewshot", label: "few-shot 样本" },
   { key: "/quality", label: "质量报表" },
   { key: "/users", label: "用户套餐" },
+  { key: "/user-governance", label: "用户治理" },
 ];
 
 function Console() {
@@ -55,6 +57,7 @@ function Console() {
               <Route path="/fewshot" element={<FewshotTab />} />
               <Route path="/quality" element={<QualityTab />} />
               <Route path="/users" element={<CommerceTab />} />
+              <Route path="/user-governance" element={<UsersTab />} />
             </Routes>
           </>
         ) : (
