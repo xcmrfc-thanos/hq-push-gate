@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""将 docs/assets/*.svg 渲染为 1600px 高清动效 APNG 与静态 PNG（Gitee / GitHub 双原生支持）。
+"""将 docs/assets/*.svg 渲染为 2400px 级 Retina 2x 超清动效 APNG 与静态 PNG（Gitee / GitHub 原生支持）。
 
-实现原理（零第三方依赖，仅用本机 Chrome + Python 标准库）：
-1. 通过 HTML 包装器同步调用 `svg.pauseAnimations(); svg.setCurrentTime(t)` 精确定格每一帧，
-   避免实时录屏丢帧或抖动；
-2. 帧 0 完整写入 IDAT（真彩色无损，消除 128 色量化色带）；
-3. 帧 1..N 与帧 0 做像素差分，将不变像素置为全透明并使用 APNG `DISPOSE_OP_PREVIOUS` + `BLEND_OP_OVER`，
-   兼顾 1600px 真彩画质与极致文件体积（通常 < 2MB）。
+关键优化：
+1. `--force-device-scale-factor=2` 真 2x Retina 渲染，中文小字与发光曲线边缘彻底告别模糊；
+2. `--window-size=W,(H+120)` 留足底部安全边距后精确裁切，彻底消除 macOS Chrome 底部瓦片回绕闪烁；
+3. `memoryview('I')` 32 位整像素极速差分 + `DISPOSE_OP_PREVIOUS` / `BLEND_OP_OVER`，
+   兼顾 2400px Retina 锐利度与紧凑文件体积。
 """
 from __future__ import annotations
 
@@ -23,11 +22,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "docs" / "assets"
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
+# (svg_name, out_stem, css_w, css_h, dpr, frames, duration_sec)
+# css_w=1200 @ dpr=2 => 2400px 物理像素（Retina 屏 1:1 点对点锐利，且 README 展示比例紧凑不占整屏）
 SPECS = [
-    # (svg_name, out_stem, width, height, frames, duration_sec)
-    ("banner-main.svg", "banner", 1600, 440, 32, 4.0),
-    ("pipeline.svg", "pipeline", 1600, 540, 30, 3.6),
-    ("architecture.svg", "architecture", 1600, 1280, 24, 3.6),
+    ("banner-main.svg", "banner", 1200, 270, 2, 24, 4.0),
+    ("pipeline.svg", "pipeline", 1200, 405, 2, 24, 3.6),
+    ("architecture.svg", "architecture", 1200, 960, 2, 18, 3.6),
 ]
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -51,7 +51,7 @@ def paeth(a: int, b: int, c: int) -> int:
     return c
 
 
-def decode_png_rgba(path: pathlib.Path) -> tuple[int, int, list[bytearray]]:
+def decode_png_rgba(path: pathlib.Path, crop_h: int | None = None) -> tuple[int, int, list[bytearray]]:
     raw = path.read_bytes()
     assert raw[:8] == PNG_SIG
     pos = 8
@@ -69,28 +69,29 @@ def decode_png_rgba(path: pathlib.Path) -> tuple[int, int, list[bytearray]]:
         elif ctype == b"IEND":
             break
     assert bit_depth == 8 and color_type in (2, 6), f"unsupported png: depth={bit_depth} ct={color_type}"
+    target_h = min(h, crop_h) if crop_h is not None else h
     bpp = 4 if color_type == 6 else 3
     stride = w * bpp
     decomp = zlib.decompress(bytes(idat))
     rows: list[bytearray] = []
     prev = bytearray(stride)
     idx = 0
-    for _ in range(h):
+    for _ in range(target_h):
         ftype = decomp[idx]
         idx += 1
         row = bytearray(decomp[idx:idx + stride])
         idx += stride
-        if ftype == 1:  # Sub
+        if ftype == 1:
             for i in range(bpp, stride):
                 row[i] = (row[i] + row[i - bpp]) & 0xFF
-        elif ftype == 2:  # Up
+        elif ftype == 2:
             for i in range(stride):
                 row[i] = (row[i] + prev[i]) & 0xFF
-        elif ftype == 3:  # Average
+        elif ftype == 3:
             for i in range(stride):
                 a = row[i - bpp] if i >= bpp else 0
                 row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
-        elif ftype == 4:  # Paeth
+        elif ftype == 4:
             for i in range(stride):
                 a = row[i - bpp] if i >= bpp else 0
                 b = prev[i]
@@ -106,28 +107,28 @@ def decode_png_rgba(path: pathlib.Path) -> tuple[int, int, list[bytearray]]:
             rgba[2::4] = row[2::3]
             rgba[3::4] = b"\xff" * w
             rows.append(rgba)
-    return w, h, rows
+    return w, target_h, rows
 
 
-def encode_rgba_sub(rows: list[bytes | bytearray], w: int) -> bytes:
-    """PNG filter type 1 (Sub) + zlib 压缩，极适合深色渐变与稀疏透明差分帧。"""
+def encode_rgba_sub(rows: list[bytearray], w: int) -> bytes:
+    """PNG filter type 1 (Sub) + zlib 压缩（帧 0 基底用）。"""
     raw = bytearray()
     for row in rows:
-        raw.append(1)  # filter Sub
+        raw.append(1)
         if w == 0:
             continue
         raw.extend(row[:4])
-        # Vectorized via bytes slice difference in pure Python is fast enough on cropped rects
-        mv = memoryview(row)
-        out = bytearray(len(row) - 4)
-        for i in range(4, len(row)):
-            out[i - 4] = (mv[i] - mv[i - 4]) & 0xFF
+        # Fast byte-slice Sub filter
+        n = len(row)
+        out = bytearray(n - 4)
+        for i in range(4, n):
+            out[i - 4] = (row[i] - row[i - 4]) & 0xFF
         raw.extend(out)
     return zlib.compress(bytes(raw), level=9)
 
 
-def encode_rgba_none(rows: list[bytes | bytearray]) -> bytes:
-    """PNG filter type 0 (None) + zlib level 9：对大量全零透明差分像素压缩极快且压缩率极高。"""
+def encode_rgba_none(rows: list[bytearray]) -> bytes:
+    """PNG filter type 0 (None) + zlib level 9（稀疏透明差分帧压缩率极高）。"""
     raw = bytearray()
     for row in rows:
         raw.append(0)
@@ -136,7 +137,7 @@ def encode_rgba_none(rows: list[bytes | bytearray]) -> bytes:
 
 
 def diff_bbox_rgba(base_rows: list[bytearray], cur_rows: list[bytearray], w: int, h: int) -> tuple[int, int, int, int, list[bytearray]]:
-    """计算 cur 相对 base 的最小变更包围盒，并将盒内未变像素置为透明 (0,0,0,0)。"""
+    """32-bit 整像素极速求最小变更包围盒并生成透明差分帧。"""
     top, bottom = h, -1
     left, right = w, -1
     changed_indices: list[int] = []
@@ -150,49 +151,43 @@ def diff_bbox_rgba(base_rows: list[bytearray], cur_rows: list[bytearray], w: int
     if bottom < top:
         return 0, 0, 1, 1, [bytearray(4)]
 
-    # 在变更行内精确求左右边界
     for y in changed_indices:
-        br = base_rows[y]
-        cr = cur_rows[y]
-        # 找最左不同像素
+        bv = memoryview(base_rows[y]).cast("I")
+        cv = memoryview(cur_rows[y]).cast("I")
         for x in range(0, left):
-            o = x * 4
-            if br[o:o + 4] != cr[o:o + 4]:
+            if bv[x] != cv[x]:
                 left = x
                 break
-        # 找最右不同像素
         for x in range(w - 1, right, -1):
-            o = x * 4
-            if br[o:o + 4] != cr[o:o + 4]:
+            if bv[x] != cv[x]:
                 right = x
                 break
 
     bw = right - left + 1
     bh = bottom - top + 1
     sub_rows: list[bytearray] = []
-    x0 = left * 4
-    x1 = (right + 1) * 4
     for y in range(top, bottom + 1):
-        br = base_rows[y]
-        cr = cur_rows[y]
-        if br == cr:
+        if base_rows[y] == cur_rows[y]:
             sub_rows.append(bytearray(bw * 4))
             continue
         out = bytearray(bw * 4)
+        bv = memoryview(base_rows[y]).cast("I")
+        cv = memoryview(cur_rows[y]).cast("I")
+        ov = memoryview(out).cast("I")
         for dx in range(bw):
-            src_o = x0 + dx * 4
-            if br[src_o:src_o + 4] != cr[src_o:src_o + 4]:
-                dst_o = dx * 4
-                out[dst_o:dst_o + 4] = cr[src_o:src_o + 4]
+            sx = left + dx
+            if bv[sx] != cv[sx]:
+                ov[dx] = cv[sx]
         sub_rows.append(out)
     return left, top, bw, bh, sub_rows
 
 
-def render_frame(svg_text: str, width: int, height: int, t: float, out_png: pathlib.Path, workdir: pathlib.Path, idx: int) -> None:
+def render_frame(svg_text: str, css_w: int, css_h: int, dpr: int, t: float,
+                 out_png: pathlib.Path, workdir: pathlib.Path, idx: int) -> None:
     html = (
         "<!doctype html><html><head><meta charset='utf-8'>"
-        "<style>html,body{margin:0;padding:0;overflow:hidden;background:#05080F;}"
-        f"svg{{display:block;width:{width}px;height:{height}px;}}</style>"
+        "<style>html,body{margin:0;padding:0;overflow:hidden;background:#050814;}"
+        f"svg{{display:block;width:{css_w}px;height:{css_h}px;}}</style>"
         f"</head><body>{svg_text}"
         "<script>"
         "const svg=document.querySelector('svg');"
@@ -207,10 +202,9 @@ def render_frame(svg_text: str, width: int, height: int, t: float, out_png: path
         "--headless=new",
         "--no-sandbox",
         "--hide-scrollbars",
-        "--force-device-scale-factor=1",
+        f"--force-device-scale-factor={dpr}",
         f"--user-data-dir={prof_dir}",
-        # macOS headless Chrome 窗口底部约 28~40px 偶发瓦片回绕：额外增加 120px 底部安全边距后精确裁切
-        f"--window-size={width},{height + 120}",
+        f"--window-size={css_w},{css_h + 100}",
         f"--screenshot={out_png}",
         html_path.as_uri(),
     ]
@@ -218,9 +212,10 @@ def render_frame(svg_text: str, width: int, height: int, t: float, out_png: path
     shutil.rmtree(prof_dir, ignore_errors=True)
 
 
-def build_apng(svg_name: str, out_stem: str, width: int, height: int, frames: int, duration_sec: float) -> None:
+def build_apng(svg_name: str, out_stem: str, css_w: int, css_h: int, dpr: int, frames: int, duration_sec: float) -> None:
     svg_path = ASSETS / svg_name
     svg_text = svg_path.read_text(encoding="utf-8")
+    phys_w, phys_h = css_w * dpr, css_h * dpr
     delay_ms = int(round((duration_sec / frames) * 1000))
 
     with tempfile.TemporaryDirectory(prefix=f"apng_{out_stem}_") as tmp:
@@ -228,22 +223,19 @@ def build_apng(svg_name: str, out_stem: str, width: int, height: int, frames: in
         pngs = [workdir / f"frame_{i:03d}.png" for i in range(frames)]
         times = [(i * duration_sec) / frames for i in range(frames)]
 
-        print(f"[{out_stem}] rendering {frames} frames ({width}x{height})...")
+        print(f"[{out_stem}] rendering {frames} frames ({phys_w}x{phys_h} @ {dpr}x Retina)...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             futs = [
-                pool.submit(render_frame, svg_text, width, height, times[i], pngs[i], workdir, i)
+                pool.submit(render_frame, svg_text, css_w, css_h, dpr, times[i], pngs[i], workdir, i)
                 for i in range(frames)
             ]
             for f in futs:
                 f.result()
 
-        w, full_h, raw_base_rows = decode_png_rgba(pngs[0])
-        assert w == width and full_h >= height, f"unexpected size {(w, full_h)} vs {(width, height)}"
-        h = height
-        base_rows = raw_base_rows[:h]
+        w, h, base_rows = decode_png_rgba(pngs[0], crop_h=phys_h)
+        assert (w, h) == (phys_w, phys_h), f"unexpected size {(w, h)} != {(phys_w, phys_h)}"
         base_idat = encode_rgba_sub(base_rows, w)
 
-        # 帧 0 裁切后保存为精确 width×height 静态高清 PNG
         static_png = ASSETS / f"{out_stem}.png"
         static_out = bytearray(PNG_SIG)
         static_out.extend(png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)))
@@ -252,21 +244,16 @@ def build_apng(svg_name: str, out_stem: str, width: int, height: int, frames: in
         static_png.write_bytes(bytes(static_out))
 
         apng_out = bytearray(PNG_SIG)
-        # IHDR: 8-bit RGBA (color_type=6)
         apng_out.extend(png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)))
-        # acTL: num_frames, num_plays=0 (infinite loop)
         apng_out.extend(png_chunk(b"acTL", struct.pack(">II", frames, 0)))
 
         seq = 0
-        # Frame 0: full base image, DISPOSE_OP_NONE (0), BLEND_OP_SOURCE (0)
         apng_out.extend(png_chunk(b"fcTL", struct.pack(">IIIIIHHBB", seq, w, h, 0, 0, delay_ms, 1000, 0, 0)))
         seq += 1
         apng_out.extend(png_chunk(b"IDAT", base_idat))
 
-        # Frame 1..N: delta against Frame 0, DISPOSE_OP_PREVIOUS (2) + BLEND_OP_OVER (1)
         for i in range(1, frames):
-            _, _, raw_cur_rows = decode_png_rgba(pngs[i])
-            cur_rows = raw_cur_rows[:h]
+            _, _, cur_rows = decode_png_rgba(pngs[i], crop_h=phys_h)
             x, y, bw, bh, sub_rows = diff_bbox_rgba(base_rows, cur_rows, w, h)
             apng_out.extend(png_chunk(b"fcTL", struct.pack(">IIIIIHHBB", seq, bw, bh, x, y, delay_ms, 1000, 2, 1)))
             seq += 1
@@ -278,7 +265,7 @@ def build_apng(svg_name: str, out_stem: str, width: int, height: int, frames: in
         apng_path = ASSETS / f"{out_stem}.apng"
         apng_path.write_bytes(bytes(apng_out))
         print(
-            f"[{out_stem}] OK -> {apng_path.name} ({apng_path.stat().st_size / 1024:.0f} KB), "
+            f"[{out_stem}] OK -> {apng_path.name} ({apng_path.stat().st_size / 1024:.0f} KB, {phys_w}x{phys_h}), "
             f"{static_png.name} ({static_png.stat().st_size / 1024:.0f} KB)"
         )
 

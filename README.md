@@ -1,7 +1,7 @@
 <div align="center">
 
 <p align="center">
-  <img src="docs/assets/banner.apng" width="100%" alt="hq-push-gate 智析平台"/>
+  <img src="docs/assets/banner.apng" width="960" alt="hq-push-gate 智析平台"/>
 </p>
 
 # 智析平台 · hq-push-gate
@@ -28,8 +28,8 @@
 
 ## 核心能力
 
-- **🤖 AI 智能选股（`services/ai-query`）**：多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 全局/用户/IP 原子日配额 + `jti` 吊销校验）；支持 14 类白名单条件（实时行情 + MA/MACD/RSI/阶段新高/连涨等日频指标 + 2 层 `all/any` 组合）+ 14 项板块/基本面/资金流过滤与多轮追问；全参数化 `multipart/form-data` 直查 ClickHouse `stock_snapshot_latest` 与 `stock_daily_indicator` 宽表；条件解析缓存与确定性客观盘面汇总。
-- **🪝 策略雷达与多端点 Hooks（`services/biz-service` + `services/notify`）**：实时个股规则与全市场动态选股池雷达（`MarketCalendar` / `AiScreenerClient` / `RadarCooldownStore` / `RadarDispatcher`）统一支持自定义多端点（HMAC v2 Webhook / 飞书 / 钉钉 / 企业微信 / 邮件 / 短信）、变量模板、单雷达细粒度锁、批量冷却、入池/离池通知、`alert-inbox` 72h 可靠投递与 ACK 补拉、跨语言 `SecretBox`（AES-256-GCM）凭据加密与 IPv4/IPv6 全链路 SSRF 防护。
+- **🤖 AI 智能选股（`services/ai-query`）**：多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 全局/用户/IP 原子日配额 + `jti` 吊销校验）；支持 20 类白名单条件（实时行情 + MA/MACD/RSI/阶段新高/连涨等日频指标 + 2 层 `all/any` 组合）+ 16 种排序（基础行情 + 基本面/指标扩展）+ 14 项板块/基本面/资金流过滤、30 天频次预览与多轮追问；全参数化 `multipart/form-data` 直查 ClickHouse `stock_snapshot_latest` 与 `stock_daily_indicator` 宽表；条件解析缓存与确定性客观盘面汇总。
+- **🪝 策略雷达与多端点 Hooks（`services/biz-service` + `services/notify`）**：实时个股规则与全市场动态选股池雷达（`MarketCalendar` / `AiScreenerClient` / `RadarCooldownStore` / `RadarDispatcher`）统一支持自定义多端点（HMAC v2 Webhook / 飞书 / 钉钉 / 企业微信 / 邮件 / 短信）、变量模板、单雷达细粒度锁、批量冷却、入池/离池通知、静默时段与聚合推送、`alert-inbox` 72h 可靠投递与 ACK 补拉、跨语言 `SecretBox`（AES-256-GCM）凭据加密与 IPv4/IPv6 全链路 SSRF 防护。
 - **⚡ 流式计算与海量实时推送（`services/flink` + `quote-push` + `ws-gateway`）**：Flink `2.3.1` `KeyedCoProcessFunction` 分片规则匹配（`ProtoTypeSerializer` 去 Kryo + `rule_bcast` 日志压缩 + `withIdleness` 定时过期清理 + `once` 自动回写闭环）与 Watermark 防乱序 K 线聚合；`quote-push` 200ms 合并刷 Redis 快照并批量扇出 64 固定槽位；`ws-gateway` 64 分片 Hub + 一次性 `ws-ticket` + 权益差频（free 10s / vip 3s）+ 租约 fencing 校验 + 优雅排空停机。
 
 ---
@@ -37,13 +37,13 @@
 ## 实时主链路 · Hot Path
 
 <p align="center">
-  <img src="docs/assets/pipeline.apng" width="100%" alt="实时主链路 · HOT PATH"/>
+  <img src="docs/assets/pipeline.apng" width="960" alt="实时主链路 · HOT PATH"/>
 </p>
 
 ## 系统总体架构 · V3.0
 
 <p align="center">
-  <img src="docs/assets/architecture.apng" width="100%" alt="HQ-PUSH-GATE 系统总体架构"/>
+  <img src="docs/assets/architecture.apng" width="960" alt="HQ-PUSH-GATE 系统总体架构"/>
 </p>
 
 <details>
@@ -68,7 +68,7 @@ Go `1.27.4` · JDK `21`（biz-service 与 Flink 统一 Java 21 LTS）· Node `24
 ### 模式一：4C8G 单机轻量模式（专注 AI 选股 + 策略雷达 + 多端点 Hooks）
 ```bash
 make up-lite                     # 仅启 PostgreSQL 18 + Redis 8.2 + ClickHouse 26.8
-make migrate-all                 # 应用版本化迁移（PG V1~V5 + CK V1~V4）
+make migrate-all                 # 应用版本化迁移（PG V1~V6 + CK V1~V4）
 make sync-meta                   # 同步全市场标的元数据与基本面
 make run-ai-query                # 启动 ai-query (23041)
 make web-dev-pc                  # 启动 PC 前端 (23031)
