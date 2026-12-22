@@ -43,8 +43,9 @@
 
 ## 4. 计划与历史归档（`plans/`）
 
-> 活跃计划位于 `plans/active/`，执行完结后整体移入 `plans/archive/` 只读归档；当前无进行中计划。
+> 活跃计划位于 `plans/active/`，执行完结后整体移入 `plans/archive/` 只读归档。
 
+- **进行中**：[plans/active/deep-hardening-2026-12/SPEC.md](plans/active/deep-hardening-2026-12/SPEC.md) — 全栈深层漏洞清零、功能补全与设计模式重构（2 × 12 路并行 Swarm 计划）
 - **已归档**：[plans/archive/stack-upgrade-2026-12/SPEC.md](plans/archive/stack-upgrade-2026-12/SPEC.md) — 全栈运行时升级、OpenTelemetry 对齐与第三方漏洞清零（Swarm 2-Wave 计划，已完成并归档）
 - **已归档**：[plans/archive/audit-remediation-2026-12/SPEC.md](plans/archive/audit-remediation-2026-12/SPEC.md) — 2026-12 全栈审核整改四波次计划（已全部合入并收口）
 - **历史文档**：[plans/archive/](plans/archive/) — 历史需求/路线图/就绪清单归档（原 `01`/`06`/`08`/`09`/`12`/`13`）
