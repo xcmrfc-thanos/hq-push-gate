@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 运行内建 tick-source 模拟源（bench/tick-source，向 hq-gateway /ingest/ticks 批量灌 tick）。
+# 运行内建 tick-source 模拟源（scripts/bench/tick-source，向 hq-gateway /ingest/ticks 批量灌 tick）。
 # 用法：
 #   scripts/load/run-tick-source.sh [--rate 1000] [--duration 60] [--gateway-url http://127.0.0.1:23021]
 #                                   [--symbols 20] [--batch-size 100] [--markets A_SHARE] [--output FILE]
@@ -45,7 +45,7 @@ export TICK_SOURCE_MARKETS="$MARKETS"
 echo "[run-tick-source] rate=${RATE}/s duration=${DURATION}s gateway=${GATEWAY_URL} symbols=${SYMBOLS} batch=${BATCH_SIZE}" >&2
 if [ -n "$OUTPUT" ]; then
   mkdir -p "$(dirname "$OUTPUT")"
-  go run ./bench/tick-source/cmd/tick-source 2>&1 | tee "$OUTPUT"
+  go run ./scripts/bench/tick-source/cmd/tick-source 2>&1 | tee "$OUTPUT"
 else
-  go run ./bench/tick-source/cmd/tick-source
+  go run ./scripts/bench/tick-source/cmd/tick-source
 fi

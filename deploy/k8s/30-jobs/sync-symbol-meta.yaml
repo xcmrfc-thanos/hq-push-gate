@@ -32,7 +32,7 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           containers:
             - name: sync-symbol-meta
-              image: hqpush/ai-query:0.2.0
+              image: ghcr.io/hqpush/ai-query:0.2.0
               imagePullPolicy: IfNotPresent
               workingDir: /app
               command: ["python", "/app/scripts/sync_symbol_meta.py"]

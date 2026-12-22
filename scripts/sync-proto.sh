@@ -3,5 +3,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cp proto/hq/v1/*.proto flink/src/main/proto/hq/v1/
-echo "protos synced to flink/src/main/proto"
+cp proto/hq/v1/*.proto services/flink/src/main/proto/hq/v1/
+echo "protos synced to services/flink/src/main/proto"

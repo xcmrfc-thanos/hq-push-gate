@@ -184,7 +184,7 @@ services:
     command: ["-config.file=/etc/loki/loki.yml"]
     ports: ["127.0.0.1:23037:3100"]
     volumes:
-      - ../observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./observability/loki/loki.yml:/etc/loki/loki.yml:ro
       - loki_data:/loki
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3100/ready || exit 1"]
@@ -202,7 +202,7 @@ services:
       - /etc/alloy/config.alloy
     ports: ["127.0.0.1:23038:12345"]
     volumes:
-      - ../observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
     depends_on: [loki]
@@ -214,7 +214,7 @@ services:
     command: ["-config.file=/etc/tempo/tempo.yml"]
     ports: ["127.0.0.1:23036:3200"]
     volumes:
-      - ../observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - ./observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
       - tempo_data:/var/tempo
 
   otel-collector:
@@ -223,7 +223,7 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     ports: ["127.0.0.1:23034:4317", "127.0.0.1:23035:4318"]
     volumes:
-      - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      - ./observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
   # 状态页/维护页（infra 提供的镜像；可选演示 profile status，宿主端口 23040 与 APISIX /status 路由对齐）
@@ -254,16 +254,16 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ../observability/blackbox/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro
+      - ./observability/blackbox/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro
 
   prometheus:
     image: prom/prometheus:v3.4.0
     profiles: ["obs"]
     ports: ["127.0.0.1:23007:9090"]
     volumes:
-      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ../observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
-      - ../observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - ./observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on: [alertmanager, blackbox-exporter, rum-collector]
@@ -273,7 +273,7 @@ services:
     profiles: ["obs"]
     ports: ["127.0.0.1:23009:9093"]
     volumes:
-      - ../observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
 
   # 主机/PVC 磁盘水位与文件系统指标（node-exporter；磁盘告警数据源）
   node-exporter:
@@ -308,8 +308,8 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
     volumes:
       - grafana_data:/var/lib/grafana
-      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
   # Doris 单节点（all-in-one，FE+BE；docs/04 §4 外表映射/自有表明细归档）。
   # 资源要求高（≥4GB 内存），按需 --profile doris 启用；/quote/kline 读路径 U0 直读 CK（docs/09 §5.1）

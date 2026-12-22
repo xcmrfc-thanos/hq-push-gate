@@ -12,14 +12,15 @@ coverage.txt
 vendor/
 
 # Java
-flink/target/
+services/flink/target/
 services/biz-service/target/
 *.class
 
-# Node
+# Node（前端位于 web/）
 node_modules/
-apps/*/dist/
-packages/*/dist/
+web/node_modules/
+web/apps/*/dist/
+web/packages/*/dist/
 *.tsbuildinfo
 .vite/
 

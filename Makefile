@@ -7,14 +7,14 @@ BOOTSTRAP ?= localhost:9092
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
+.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-ai-query run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
-	export PATH=$$PATH:$$($(GO) env GOPATH)/bin; buf generate proto
+	cd proto && export PATH=$$PATH:$$($(GO) env GOPATH)/bin && buf generate
 
 proto-lint:
-	export PATH=$$PATH:$$($(GO) env GOPATH)/bin; buf lint proto
+	cd proto && export PATH=$$PATH:$$($(GO) env GOPATH)/bin && buf lint
 
 ## 构建全部 Go 服务
 build:
@@ -25,28 +25,28 @@ biz-build:
 	cd services/biz-service && mvn -q -DskipTests package
 
 flink-build:
-	cd flink && mvn -q -DskipTests package
+	cd services/flink && mvn -q -DskipTests package
 
 flink-submit: flink-build
 	docker compose -f deploy/docker-compose.yml exec flink-jobmanager \
 		/opt/flink/bin/flink run -d -c com.hqpush.flink.job.TickRuleJob /tmp/flink-rules.jar || true
-	@echo "提示：先将 flink/target/flink-rules-1.0.0.jar 拷入 jobmanager 容器（docker cp）"
+	@echo "提示：先将 services/flink/target/flink-rules-1.0.0.jar 拷入 jobmanager 容器（docker cp）"
 
-## 前端（npm workspaces：packages + apps）
+## 前端（web/ 独立 npm workspaces：packages + apps）
 web-install:
-	npm install --no-audit --no-fund
+	cd web && npm install --no-audit --no-fund
 
 web-build: web-install
-	npm run build
+	cd web && npm run build
 
 web-dev-pc:
-	npm run dev --workspace apps/pc-web
+	cd web && npm run dev --workspace apps/pc-web
 web-dev-h5:
-	npm run dev --workspace apps/h5
+	cd web && npm run dev --workspace apps/h5
 web-dev-admin:
-	npm run dev --workspace apps/admin
-web-check: web-install
-	npm run check && npm run typecheck && npm test
+	cd web && npm run dev --workspace apps/admin
+web-check:
+	cd web && npm run check && npm run typecheck && npm test
 web-image:
 	docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
 
@@ -55,32 +55,32 @@ setup:
 	git config --local core.hooksPath .githooks
 	.githooks/pre-commit --dry-run
 
-## 格式化 / 格式检查（Go=gofmt，前端=Biome；Java/Python 暂无格式化工具，见 CLAUDE.md「已知缺口」）
+## 格式化 / 格式检查（Go=gofmt，前端=Biome；Java/Python 暂无格式化工具）
 fmt:
 	gofmt -w $$(git ls-files '*.go')
-	npm run format
+	cd web && npm run format
 
 fmt-check:
 	@out="$$(gofmt -l $$(git ls-files '*.go'))"; if [ -n "$$out" ]; then echo "未 gofmt：$$out"; exit 1; fi
-	npm run check
+	cd web && npm run check
 
 tidy-check:
 	$(GO) mod tidy -diff
 
-## 依赖漏洞扫描（docs/08 §9）：Go / 前端生产依赖 / Python / Java
+## 依赖漏洞扫描（Go / 前端生产依赖 / Python / Java）
 audit: audit-go audit-web audit-py audit-java
 
 audit-go:
 	$(GO) run $(GOVULNCHECK) ./...
 
 audit-web:
-	npm audit --omit=dev --audit-level=high
+	cd web && npm audit --omit=dev --audit-level=high
 
 audit-py:
-	uvx pip-audit -r ai-query/requirements.txt
+	uvx pip-audit -r services/ai-query/requirements.txt
 
 audit-java:
-	$(GO) run $(OSV_SCANNER) scan source -r services/biz-service flink
+	$(GO) run $(OSV_SCANNER) scan source -r services/biz-service services/flink
 
 vet:
 	$(GO) vet ./...
@@ -139,12 +139,14 @@ run-ingest-worker:
 	$(GO) run ./services/ingest-worker/cmd/ingest-worker
 run-outbox-publisher:
 	$(GO) run ./services/outbox-publisher/cmd/outbox-publisher
+run-ai-query:
+	cd services/ai-query && python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041
 
 ## 压测
 run-tick-source:
-	$(GO) run ./bench/tick-source/cmd/tick-source
+	$(GO) run ./scripts/bench/tick-source/cmd/tick-source
 bench-ws:
-	$(GO) run ./bench/ws-bench/cmd/ws-bench
+	$(GO) run ./scripts/bench/ws-bench/cmd/ws-bench
 
 ## K8s 清单加固/渲染与混沌校验（docs/ops/security-context.md、chaos.md）
 k8s-check:

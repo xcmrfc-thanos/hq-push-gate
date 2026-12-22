@@ -60,9 +60,9 @@ check_staged_go_format() {
   fi
 }
 
-# ---- 3. 前端：暂存内容过 Biome（格式 + lint + 分层约束） ----
+# ---- 3. 前端：暂存内容过 Biome（格式 + lint + 分层约束；前端独立位于 web/） ----
 check_staged_biome() (
-  local repo_root temp_root file failed=0 staged_hash checked_hash
+  local repo_root temp_root file rel failed=0 staged_hash checked_hash
   local -a files=()
   repo_root="$(pwd)"
   temp_root="$(mktemp -d "${TMPDIR:-/tmp}/hq-biome.XXXXXX")"
@@ -73,35 +73,37 @@ check_staged_biome() (
       *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.json|*.jsonc|*.css) ;;
       *) continue ;;
     esac
-    [ "$file" = "package-lock.json" ] && continue
+    [ "$file" = "web/package-lock.json" ] && continue
+    rel="${file#web/}"
     files+=("$file")
-    mkdir -p "$(dirname "$temp_root/$file")"
-    git show ":$file" >"$temp_root/$file"
-  done < <(staged 'apps/' 'packages/' 'biome.json' '*.ts' '*.json')
+    mkdir -p "$(dirname "$temp_root/$rel")"
+    git show ":$file" >"$temp_root/$rel"
+  done < <(staged 'web/apps/' 'web/packages/' 'web/biome.json' 'web/*.ts' 'web/*.json')
 
   [ "${#files[@]}" -eq 0 ] && exit 0
   echo "[pre-commit] biome check ${#files[@]} 个暂存前端文件"
 
-  # 配置同样取自 index，避免未暂存的 biome.json 改动影响结果
-  git show ":biome.json" >"$temp_root/biome.json"
-  [ -f "$temp_root/package.json" ] || git show ":package.json" >"$temp_root/package.json"
+  # 配置同样取自 index，避免未暂存的 web/biome.json 改动影响结果
+  git show ":web/biome.json" >"$temp_root/biome.json"
+  [ -f "$temp_root/package.json" ] || git show ":web/package.json" >"$temp_root/package.json"
 
-  if ! "$repo_root/node_modules/.bin/biome" check --write --vcs-enabled=false \
+  if ! "$repo_root/web/node_modules/.bin/biome" check --write --vcs-enabled=false \
     --config-path "$temp_root/biome.json" "$temp_root" >&2; then
     echo "[pre-commit] Biome 检查失败（见上方输出）" >&2
     exit 1
   fi
 
   for file in "${files[@]}"; do
+    rel="${file#web/}"
     staged_hash="$(git show ":$file" | git hash-object --stdin)"
-    checked_hash="$(git hash-object --stdin <"$temp_root/$file")"
+    checked_hash="$(git hash-object --stdin <"$temp_root/$rel")"
     if [ "$staged_hash" != "$checked_hash" ]; then
       echo "[pre-commit] 需要 Biome 修复：$file" >&2
       failed=1
     fi
   done
   if [ "$failed" -ne 0 ]; then
-    echo "执行 npm run format（或 npx biome check --write <文件>），检查结果后重新暂存。" >&2
+    echo "执行 make fmt（或在 web/ 下执行 npm run format），检查结果后重新暂存。" >&2
     exit 1
   fi
 )
@@ -110,9 +112,9 @@ check_no_secret_files
 if has_staged '*.go'; then
   check_staged_go_format
 fi
-if has_staged 'apps/' 'packages/' 'biome.json'; then
-  if [ ! -x node_modules/.bin/biome ]; then
-    echo "[pre-commit] 未找到 node_modules/.bin/biome，先执行 npm ci" >&2
+if has_staged 'web/apps/' 'web/packages/' 'web/biome.json'; then
+  if [ ! -x web/node_modules/.bin/biome ]; then
+    echo "[pre-commit] 未找到 web/node_modules/.bin/biome，先执行 make web-install" >&2
     exit 1
   fi
   check_staged_biome

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 运行内建 ws-bench 压测客户端（bench/ws-bench，建立 WS 连接并订阅行情/告警）。
+# 运行内建 ws-bench 压测客户端（scripts/bench/ws-bench，建立 WS 连接并订阅行情/告警）。
 # 用法：
 #   scripts/load/run-ws-bench.sh [--addr ws://127.0.0.1:23024/ws] [--users 300] [--symbols 5]
 #                                [--duration 40s] [--secret dev-jwt-secret] [--token dev-token-]
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-args=(run ./bench/ws-bench/cmd/ws-bench
+args=(run ./scripts/bench/ws-bench/cmd/ws-bench
   -addr "$ADDR" -users "$USERS" -symbols "$SYMBOLS" -duration "$DURATION"
   -token "$TOKEN")
 if [ -n "$SECRET" ]; then

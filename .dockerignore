@@ -17,7 +17,7 @@ data
 logs
 *.log
 docs
-bench
+scripts/bench
 tmp
 .env
 .mcp.json

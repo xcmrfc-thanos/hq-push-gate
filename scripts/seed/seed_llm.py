@@ -39,7 +39,7 @@ from pathlib import Path
 import psycopg
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(_REPO_ROOT / "ai-query"))
+sys.path.insert(0, str(_REPO_ROOT / "services" / "ai-query"))
 
 from app.infrastructure.secrets import (  # noqa: E402
     SecretError, decrypt, encrypt, load_keys, mask_secret, validate_base_url,

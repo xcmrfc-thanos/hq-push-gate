@@ -20,7 +20,7 @@ class RuleConditionValidatorTest {
     private static final ObjectMapper OM = new ObjectMapper();
 
     private static JsonNode fixture() throws Exception {
-        Path p = Path.of("..", "..", "tests", "fixtures", "conditions.v2.json");
+        Path p = Path.of("..", "..", "proto", "fixtures", "conditions.v2.json");
         return OM.readTree(Files.readAllBytes(p));
     }
 

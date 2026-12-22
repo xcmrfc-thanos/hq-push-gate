@@ -32,7 +32,7 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           containers:
             - name: compute-daily-indicators
-              image: hqpush/ai-query:0.2.0
+              image: ghcr.io/hqpush/ai-query:0.2.0
               imagePullPolicy: IfNotPresent
               workingDir: /app
               command: ["python", "/app/scripts/compute_daily_indicators.py", "--days", "2"]

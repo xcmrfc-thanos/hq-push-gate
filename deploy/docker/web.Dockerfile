@@ -2,19 +2,19 @@
 # 构建上下文 = 仓库根：docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS deps
 WORKDIR /build
-COPY package.json package-lock.json ./
-COPY packages/shared/package.json packages/shared/
-COPY packages/api-client/package.json packages/api-client/
-COPY packages/web-core/package.json packages/web-core/
-COPY apps/pc-web/package.json apps/pc-web/
-COPY apps/h5/package.json apps/h5/
-COPY apps/admin/package.json apps/admin/
+COPY web/package.json web/package-lock.json ./
+COPY web/packages/shared/package.json packages/shared/
+COPY web/packages/api-client/package.json packages/api-client/
+COPY web/packages/web-core/package.json packages/web-core/
+COPY web/apps/pc-web/package.json apps/pc-web/
+COPY web/apps/h5/package.json apps/h5/
+COPY web/apps/admin/package.json apps/admin/
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 
 FROM deps AS builder
-COPY tsconfig.base.json ./
-COPY packages packages
-COPY apps apps
+COPY web/tsconfig.base.json ./
+COPY web/packages packages
+COPY web/apps apps
 RUN npm run build:pc && npm run build:h5 \
  && mkdir -p /out && cp -r apps/pc-web/dist/. /out/ && cp -r apps/h5/dist /out/h5
 

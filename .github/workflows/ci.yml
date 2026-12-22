@@ -1,5 +1,4 @@
-# CI 四门禁（docs/08 §质量底座 / README 工程质量底座条目）：Go / Java / Python / Web + 契约 lint。
-# 本文件曾随仓库重建丢失（docs/12 缺陷 #15 状态回潮），2026-09-12 恢复。
+# CI 四门禁：Go / Java / Python / Web + 契约 / 迁移 / K8s 清单 / 供应链安全
 name: ci
 
 on:
@@ -7,14 +6,25 @@ on:
     branches: [master]
   pull_request:
 
+# PR 连续提交自动取消旧 run，节省 Runner 时间；master 主干不取消确保每次合入完整验收
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+# 最小权限原则（仅读取仓库内容）
+permissions:
+  contents: read
+
 jobs:
   go:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: true
       - name: gofmt
         run: |
           out="$(gofmt -l $(git ls-files '*.go'))"
@@ -22,104 +32,83 @@ jobs:
       - name: go.mod 整洁
         run: go mod tidy -diff
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
 
   java:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21" # biz 编译目标 21；flink 目标 17 可在 21 下构建（README 前置要求表）
+          java-version: "21" # biz 目标 21；flink 目标 17 可在 JDK 21 下构建
           cache: maven
       - name: biz-service tests
         run: mvn -q test
         working-directory: services/biz-service
       - name: flink tests
         run: mvn -q test
-        working-directory: flink
+        working-directory: services/flink
 
   python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12" # README 前置要求口径
-      - run: pip install -r ai-query/requirements.txt pytest pip-audit
-      - run: pip-audit -r ai-query/requirements.txt
-      - run: pytest ai-query/app/tests -q
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: services/ai-query/requirements.txt
+      - run: pip install -r services/ai-query/requirements.txt pytest pip-audit
+      - run: pip-audit -r services/ai-query/requirements.txt
+      - run: pytest services/ai-query/app/tests -q
 
   web:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24 # README 前置要求口径
+          node-version: 24
           cache: npm
+          cache-dependency-path: web/package-lock.json
       - run: npm ci
-      # 与 openmodel frontend-console 同口径：lint/format → 类型 → 单测 → 构建（pc + h5 + admin）
       - run: npm run check
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
 
-  # 依赖漏洞扫描（docs/08 §9；工具版本与 Makefile audit-* 一致）。
-  # 现有基线仍有可达漏洞，修复前不阻断合并：每步 always() 保证四类扫描都跑完，结果看本任务日志；
-  # 基线清零后删除 continue-on-error，改为阻断。
-  security:
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Go（govulncheck，仅报可达漏洞）
-        if: always()
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - uses: actions/setup-node@v4
-        if: always()
-        with:
-          node-version: 24
-      - name: 前端生产依赖（npm audit，high 及以上）
-        if: always()
-        run: npm audit --omit=dev --audit-level=high
-      - uses: actions/setup-python@v5
-        if: always()
-        with:
-          python-version: "3.12"
-      - name: Python（pip-audit）
-        if: always()
-        run: pip install pip-audit && pip-audit -r ai-query/requirements.txt
-      - name: Java（osv-scanner，Maven 传递依赖经 deps.dev 解析）
-        if: always()
-        run: go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan source -r services/biz-service flink
-
   proto:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: bufbuild/buf-setup-action@v1
-      - run: buf lint proto
+      - run: buf lint
+        working-directory: proto
 
   migrations-and-version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 校验 PG/CK 迁移脚本与版本元数据
+      - name: 校验 PG/CK/Doris 迁移脚本与版本元数据
         run: |
           python3 scripts/migrate/verify_migrations.py
-          bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+          bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit
 
-  # K8s 清单静态加固/成本标签检查 + kustomize 渲染校验。
   manifests:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -132,21 +121,54 @@ jobs:
       - uses: azure/setup-kubectl@v4
         with:
           version: v1.33.9
-      - name: kustomize 渲染校验（base + dev-desktop）
+      - name: kustomize 渲染校验（base + jobs + overlays + chaos）
         run: |
           kubectl kustomize deploy/k8s/00-platform >/dev/null
           kubectl kustomize deploy/k8s/10-config >/dev/null
           kubectl kustomize deploy/k8s/20-workloads >/dev/null
+          kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs >/dev/null
           kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
           kubectl kustomize deploy/k8s/chaos >/dev/null
 
-  # 供应链：基础镜像 digest 校验 + 仓库 Trivy 扫描 + CycloneDX SBOM。
-  # 漏洞扫描与现有 security 任务一致先非阻断（基线清零后在 docs/ops/supply-chain.md 记录收紧）；
-  # digest 校验为硬门禁，禁止未钉 digest 的基础镜像合入。
+  # 依赖漏洞扫描（工具版本与 Makefile audit-* 一致）；基线清零前不阻断合并
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go（govulncheck，仅报可达漏洞）
+        if: always()
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - uses: actions/setup-node@v4
+        if: always()
+        with:
+          node-version: 24
+      - name: 前端生产依赖（npm audit，high 及以上）
+        if: always()
+        working-directory: web
+        run: npm audit --omit=dev --audit-level=high
+      - uses: actions/setup-python@v5
+        if: always()
+        with:
+          python-version: "3.12"
+      - name: Python（pip-audit）
+        if: always()
+        run: pip install pip-audit && pip-audit -r services/ai-query/requirements.txt
+      - name: Java（osv-scanner）
+        if: always()
+        run: go run github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1 scan source -r services/biz-service services/flink
+
+  # 供应链：基础镜像 digest 校验（硬门禁）+ Trivy 扫描 + CycloneDX SBOM
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: 校验 Dockerfile 基础镜像 digest pin

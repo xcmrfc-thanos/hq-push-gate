@@ -1,7 +1,8 @@
-# 不可变版本发布流水线（docs/13 P0-6 & deploy/k8s/RUNBOOK-发布与回滚.md）：
+# 不可变版本发布流水线（deploy/k8s/RUNBOOK-发布与回滚.md）：
 # - 推送 v* Tag（如 git tag -a v0.2.0 -m "..." && git push origin v0.2.0）自动触发；
-# - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本静态校验通过；
-# - 构建并推送 13 个镜像（9 个业务服务 + db-backup/db-migrate/status-page + rum-collector）到 GHCR，强制使用不可变 tag v<semver>-<short-sha>（不覆盖 latest）。
+# - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本与基础镜像 digest 校验通过；
+# - 构建并推送 13 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
+# - 支持 workflow_dispatch 预演（push_images=false 时仅执行全量构建验证，不推镜像、不发 Release）。
 name: release
 
 on:
@@ -11,18 +12,21 @@ on:
   workflow_dispatch:
     inputs:
       push_images:
-        description: "是否推送容器镜像到 GHCR（预演可选 false）"
+        description: "是否推送容器镜像到 GHCR（预演可选 false，仅校验构建）"
         type: boolean
         default: false
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
-  contents: write
-  packages: write
-  id-token: write # cosign keyless 签名（GitHub OIDC）
+  contents: read
 
 jobs:
   verify-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.meta.outputs.version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
@@ -31,11 +35,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 校验 VERSION / Tag / CHANGELOG 与数据库迁移脚本
+      - name: 校验 VERSION / Tag / CHANGELOG / 迁移脚本 / 基础镜像 digest
         id: meta
         run: |
           python3 scripts/migrate/verify_migrations.py
           bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+          bash scripts/security/verify-pins.sh
           ver="$(tr -d '[:space:]' < VERSION)"
           short_sha="$(git rev-parse --short=7 HEAD)"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -51,7 +56,11 @@ jobs:
   build-images:
     needs: verify-release
     runs-on: ubuntu-latest
-    if: github.ref_type == 'tag' || inputs.push_images == true
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign keyless 签名（GitHub OIDC）
     strategy:
       fail-fast: false
       matrix:
@@ -126,8 +135,8 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
             ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:v${{ needs.verify-release.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
       - name: Trivy 镜像扫描（HIGH/CRITICAL）
         if: github.ref_type == 'tag' || inputs.push_images == true
@@ -173,6 +182,9 @@ jobs:
     needs: [verify-release, build-images]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: 提取对应版本变更日志

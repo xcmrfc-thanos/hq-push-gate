@@ -39,7 +39,7 @@ HQ_CLICKHOUSE_URL=http://127.0.0.1:23004 HQ_CLICKHOUSE_PASSWORD=hqpush \
   python3 scripts/daily/compute_daily_indicators.py --days 3
 
 # 5. 启动 AI 选股引擎（端口 23041）
-cd ai-query && HQ_PG_HOST=127.0.0.1 HQ_PG_PASSWORD=hqpush python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041
+cd services/ai-query && HQ_PG_HOST=127.0.0.1 HQ_PG_PASSWORD=hqpush python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041
 
 # 6. 启动业务与策略雷达服务（端口 23026）
 cd services/biz-service && mvn spring-boot:run

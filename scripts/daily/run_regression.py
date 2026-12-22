@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(_REPO_ROOT / "ai-query"))
+sys.path.insert(0, str(_REPO_ROOT / "services" / "ai-query"))
 
 from app.application.nl2cond import SYSTEM_PROMPT, UnknownCondition  # noqa: E402
 from app.domain.condition import parse_condition, to_json  # noqa: E402
