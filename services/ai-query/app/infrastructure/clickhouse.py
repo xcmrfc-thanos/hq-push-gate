@@ -17,9 +17,10 @@ from itertools import count
 import httpx
 
 from ..domain.condition import (
-    AmountAbove, ConditionGroup, ConditionNode, ConsecUp, MaBull, MacdGolden, NewHigh,
-    PctChange, PctRange, PriceAbove, PriceBelow, PriceRange, RsiAbove, RsiBelow,
-    VolumeAbove, VolumeBelow, has_indicator_condition,
+    AboveMa, AmountAbove, AmplitudeAbove, ConditionGroup, ConditionNode, ConsecDown, ConsecUp,
+    LimitUp, MacdDeath, MacdGolden, MaBull, NewHigh, PctChange, PctRange, PriceAbove, PriceBelow,
+    PriceRange, RsiAbove, RsiBelow, VolRatioAbove, VolumeAbove, VolumeBelow,
+    has_indicator_condition,
 )
 
 # 排序白名单（固定 SQL 片段，防止排序字段注入；默认按涨跌幅降序贴合 A 股选股习惯）
@@ -30,7 +31,15 @@ SORT_WHITELIST: dict[str, str] = {
     "volume_desc": "volume DESC, last_price DESC",
     "last_desc": "last_price DESC",
     "last_asc": "last_price ASC",
+    "amplitude_desc": "amplitude DESC, last_price DESC",
+    "vol_ratio_desc": "vol_ratio_5d DESC, last_price DESC",
+    "rsi_asc": "rsi14 ASC, last_price DESC",
 }
+
+# 依赖日频指标列的排序（含指标列时可用；必要时自动联查 stock_daily_indicator）
+_INDICATOR_SORTS = frozenset({"vol_ratio_desc", "rsi_asc"})
+
+_MA_COL_MAP: dict[int, str] = {5: "ma5", 10: "ma10", 20: "ma20", 60: "ma60"}
 
 MARKET_WHITELIST = frozenset({"A_SHARE", "HK", "US", "CRYPTO"})
 SNAPSHOT_TABLE_WHITELIST = frozenset({"stock_snapshot_latest", "tick_local"})
@@ -86,6 +95,19 @@ def _cond_fragment(cond: ConditionNode, params: dict[str, str], seq: count) -> s
         return "ind_new_high_60d = 1" if cond.period == 60 else "ind_new_high_20d = 1"
     if isinstance(cond, ConsecUp):
         return _bind(params, seq, "ind_consec_up >= {p:UInt16}", cond.days)
+    if isinstance(cond, AboveMa):
+        col = _MA_COL_MAP[cond.period]
+        return f"{col} > 0 AND close >= {col}"
+    if isinstance(cond, VolRatioAbove):
+        return _bind(params, seq, "vol_ratio_5d >= {p:Float64}", cond.threshold)
+    if isinstance(cond, AmplitudeAbove):
+        return _bind(params, seq, "amplitude >= {p:Float64}", cond.threshold)
+    if isinstance(cond, ConsecDown):
+        return _bind(params, seq, "consec_down_days >= {p:UInt16}", cond.days)
+    if isinstance(cond, MacdDeath):
+        return "ind_macd_cross = -1"
+    if isinstance(cond, LimitUp):
+        return _bind(params, seq, "pre_close > 0 AND pct >= {p:Float64}", cond.threshold)
     raise ValueError("unreachable")  # pragma: no cover
 
 
@@ -135,7 +157,81 @@ def _hit_reason(cond: ConditionNode, row: dict) -> str:
         return f"创{cond.period}日新高"
     if t == "CONSEC_UP":
         return f"连涨 >= {cond.days} 天"
+    if t == "ABOVE_MA":
+        return f"站上{cond.period}日均线"
+    if t == "VOL_RATIO_ABOVE":
+        return f"5日放量 >= {cond.threshold}倍"
+    if t == "AMPLITUDE_ABOVE":
+        return f"振幅 >= {cond.threshold}%"
+    if t == "CONSEC_DOWN":
+        return f"连跌 >= {cond.days} 天"
+    if t == "MACD_DEATH":
+        return "MACD死叉"
+    if t == "LIMIT_UP":
+        return f"涨停(>= {cond.threshold}%)"
     return ""
+
+
+def _preview_fragment(cond: ConditionNode, params: dict[str, str], seq: count) -> str:
+    """历史频次预览条件 → stock_daily_indicator 固定片段（数值全部参数绑定）。"""
+    if isinstance(cond, ConditionGroup):
+        children = cond.all if cond.all is not None else cond.any
+        joiner = " AND " if cond.all is not None else " OR "
+        return "(" + joiner.join(
+            _preview_fragment(child, params, seq) for child in (children or [])) + ")"
+    if isinstance(cond, PriceAbove):
+        return _bind(params, seq, "close > {p:Float64}", cond.threshold)
+    if isinstance(cond, PriceBelow):
+        return _bind(params, seq, "close < {p:Float64}", cond.threshold)
+    if isinstance(cond, PriceRange):
+        name = f"p{next(seq)}"
+        params[name + "lo"] = repr(cond.low)
+        params[name + "hi"] = repr(cond.high)
+        return f"close >= {{{name}lo:Float64}} AND close <= {{{name}hi:Float64}}"
+    if isinstance(cond, PctChange):
+        if cond.direction == "up":
+            return _bind(params, seq, "pct_chg >= {p:Float64}", cond.threshold)
+        if cond.direction == "down":
+            return _bind(params, seq, "pct_chg <= -{p:Float64}", cond.threshold)
+        return _bind(params, seq, "abs(pct_chg) >= {p:Float64}", cond.threshold)
+    if isinstance(cond, VolumeAbove):
+        return _bind(params, seq, "volume > {p:Float64}", cond.threshold)
+    if isinstance(cond, VolumeBelow):
+        return _bind(params, seq, "volume < {p:Float64}", cond.threshold)
+    if isinstance(cond, PctRange):
+        name = f"p{next(seq)}"
+        params[name + "lo"] = repr(cond.low_pct)
+        params[name + "hi"] = repr(cond.high_pct)
+        return f"pct_chg >= {{{name}lo:Float64}} AND pct_chg <= {{{name}hi:Float64}}"
+    if isinstance(cond, AmountAbove):
+        return _bind(params, seq, "amount > {p:Float64}", cond.threshold)
+    if isinstance(cond, AmplitudeAbove):
+        # 日频指标表无 high/low，预览以 |pct_chg| 作为振幅下界近似，并附 note 提示
+        return _bind(params, seq, "abs(pct_chg) >= {p:Float64}", cond.threshold)
+    if isinstance(cond, LimitUp):
+        return _bind(params, seq, "pct_chg >= {p:Float64}", cond.threshold)
+    if isinstance(cond, MaBull):
+        return "ma_bull = 1"
+    if isinstance(cond, MacdGolden):
+        return "macd_cross = 1"
+    if isinstance(cond, MacdDeath):
+        return "macd_cross = -1"
+    if isinstance(cond, RsiBelow):
+        return _bind(params, seq, "rsi14 > 0 AND rsi14 <= {p:Float64}", cond.threshold)
+    if isinstance(cond, RsiAbove):
+        return _bind(params, seq, "rsi14 >= {p:Float64}", cond.threshold)
+    if isinstance(cond, NewHigh):
+        return "is_new_high_60d = 1" if cond.period == 60 else "is_new_high_20d = 1"
+    if isinstance(cond, ConsecUp):
+        return _bind(params, seq, "consec_up_days >= {p:UInt16}", cond.days)
+    if isinstance(cond, ConsecDown):
+        return _bind(params, seq, "consec_down_days >= {p:UInt16}", cond.days)
+    if isinstance(cond, AboveMa):
+        col = _MA_COL_MAP[cond.period]
+        return f"{col} > 0 AND close >= {col}"
+    if isinstance(cond, VolRatioAbove):
+        return _bind(params, seq, "vol_ratio_5d >= {p:Float64}", cond.threshold)
+    raise ValueError("unreachable")  # pragma: no cover
 
 
 class ClickHouseReader:
@@ -186,7 +282,8 @@ class ClickHouseReader:
 
         having = _cond_fragment(cond, params, count())
         table = self.snapshot_table
-        if not has_indicator_condition(cond):
+        use_indicator = has_indicator_condition(cond) or sort_by in _INDICATOR_SORTS
+        if not use_indicator:
             sql = f"""
 SELECT symbol,
        argMax(last_price, (ts_ms, ingest_version)) AS last_price,
@@ -196,7 +293,8 @@ SELECT symbol,
           / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
           0.0) AS pct,
        argMax(volume, (ts_ms, ingest_version))     AS volume,
-       argMax(amount, (ts_ms, ingest_version))     AS amount
+       argMax(amount, (ts_ms, ingest_version))     AS amount,
+       argMax(amplitude, (ts_ms, ingest_version))  AS amplitude
 FROM {table}
 WHERE {' AND '.join(where_parts)}
 GROUP BY symbol
@@ -215,12 +313,22 @@ SELECT s.symbol AS symbol,
        s.pct AS pct,
        s.volume AS volume,
        s.amount AS amount,
+       s.amplitude AS amplitude,
        coalesce(i.ind_ma_bull, 0) AS ind_ma_bull,
        coalesce(i.ind_macd_cross, 0) AS ind_macd_cross,
        coalesce(i.ind_rsi14, 0.0) AS ind_rsi14,
        coalesce(i.ind_new_high_20d, 0) AS ind_new_high_20d,
        coalesce(i.ind_new_high_60d, 0) AS ind_new_high_60d,
-       coalesce(i.ind_consec_up, 0) AS ind_consec_up
+       coalesce(i.ind_consec_up, 0) AS ind_consec_up,
+       coalesce(i.ind_rsi14, 0.0) AS rsi14,
+       coalesce(i.vol_ratio_5d, 0.0) AS vol_ratio_5d,
+       coalesce(i.ind_consec_up, 0) AS consec_up_days,
+       coalesce(i.consec_down_days, 0) AS consec_down_days,
+       coalesce(i.ma5, 0.0) AS ma5,
+       coalesce(i.ma10, 0.0) AS ma10,
+       coalesce(i.ma20, 0.0) AS ma20,
+       coalesce(i.ma60, 0.0) AS ma60,
+       coalesce(i.ind_close, 0.0) AS close
 FROM (
   SELECT symbol,
          argMax(last_price, (ts_ms, ingest_version)) AS last_price,
@@ -230,19 +338,27 @@ FROM (
             / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
             0.0) AS pct,
          argMax(volume, (ts_ms, ingest_version))     AS volume,
-         argMax(amount, (ts_ms, ingest_version))     AS amount
+         argMax(amount, (ts_ms, ingest_version))     AS amount,
+         argMax(amplitude, (ts_ms, ingest_version))  AS amplitude
   FROM {table}
   WHERE {' AND '.join(where_parts)}
   GROUP BY symbol
 ) AS s
 LEFT JOIN (
   SELECT symbol,
+         argMax(close, (date, ingest_version)) AS ind_close,
+         argMax(ma5, (date, ingest_version)) AS ma5,
+         argMax(ma10, (date, ingest_version)) AS ma10,
+         argMax(ma20, (date, ingest_version)) AS ma20,
+         argMax(ma60, (date, ingest_version)) AS ma60,
          argMax(ma_bull, (date, ingest_version)) AS ind_ma_bull,
          argMax(macd_cross, (date, ingest_version)) AS ind_macd_cross,
          argMax(rsi14, (date, ingest_version)) AS ind_rsi14,
+         argMax(vol_ratio_5d, (date, ingest_version)) AS vol_ratio_5d,
          argMax(is_new_high_20d, (date, ingest_version)) AS ind_new_high_20d,
          argMax(is_new_high_60d, (date, ingest_version)) AS ind_new_high_60d,
-         argMax(consec_up_days, (date, ingest_version)) AS ind_consec_up
+         argMax(consec_up_days, (date, ingest_version)) AS ind_consec_up,
+         argMax(consec_down_days, (date, ingest_version)) AS consec_down_days
   FROM stock_daily_indicator
   WHERE market = {{mkt:String}}
     AND date >= today() - {{ind_days:UInt16}}
@@ -284,10 +400,106 @@ FORMAT JSON
                 "pct": pct,
                 "volume": float(r["volume"]),
                 "amount": float(r.get("amount", 0.0)),
+                "amplitude": float(r.get("amplitude", 0.0) or 0.0),
+                "rsi14": float(r.get("rsi14", 0.0) or 0.0),
+                "vol_ratio_5d": float(r.get("vol_ratio_5d", 0.0) or 0.0),
+                "consec_up_days": int(float(r.get("consec_up_days", 0) or 0)),
+                "consec_down_days": int(float(r.get("consec_down_days", 0) or 0)),
+                "ma5": float(r.get("ma5", 0.0) or 0.0),
+                "ma20": float(r.get("ma20", 0.0) or 0.0),
+                "ma60": float(r.get("ma60", 0.0) or 0.0),
             }
             row["hit_reason"] = _hit_reason(cond, row)
             out.append(row)
         return out
+
+    def preview_frequency(self, cond: ConditionNode, market: str = "A_SHARE", days: int = 30,
+                          allowed_symbols: list[str] | None = None) -> dict:
+        """近 days 个交易日每日命中标的数预览（基于 stock_daily_indicator，全参数化绑定）。
+
+        返回 {days, avg_daily, max_daily, min_daily, recent: [{date, hits}]}；
+        纯实时价条件按日频数据近似估算并附 note 提示；行情结果永远实时执行。
+        """
+        if market not in MARKET_WHITELIST:
+            raise ValueError(f"unsupported market: {market}")
+        days = max(1, min(int(days), 120))
+        pure_realtime = not has_indicator_condition(cond)
+        note: str | None = None
+        if pure_realtime:
+            note = "纯实时行情条件按近 %d 个交易日日频数据近似估算，实际命中以实时快照为准" % days
+        if allowed_symbols is not None and len(allowed_symbols) == 0:
+            base = {"days": days, "avg_daily": 0.0, "max_daily": 0, "min_daily": 0, "recent": []}
+            if note:
+                base["note"] = note
+            return base
+
+        params: dict[str, str] = {
+            "mkt": market,
+            "ind_days": str(max(days * 2, days + 7)),
+            "lim": str(days),
+        }
+        where_parts = ["market = {mkt:String}", "date >= today() - {ind_days:UInt16}"]
+        if allowed_symbols is not None:
+            safe_syms = [s for s in allowed_symbols if s and s.replace(".", "").replace("-", "").isalnum()]
+            params["syms"] = "[" + ",".join(f"'{s}'" for s in safe_syms) + "]"
+            where_parts.append("symbol IN {syms:Array(String)}")
+        having = _preview_fragment(cond, params, count())
+        sql = f"""
+SELECT toString(date) AS date, count() AS hits
+FROM (
+  SELECT date,
+         symbol,
+         argMax(close, ingest_version) AS close,
+         argMax(pct_chg, ingest_version) AS pct_chg,
+         argMax(volume, ingest_version) AS volume,
+         argMax(amount, ingest_version) AS amount,
+         argMax(ma5, ingest_version) AS ma5,
+         argMax(ma10, ingest_version) AS ma10,
+         argMax(ma20, ingest_version) AS ma20,
+         argMax(ma60, ingest_version) AS ma60,
+         argMax(ma_bull, ingest_version) AS ma_bull,
+         argMax(macd_cross, ingest_version) AS macd_cross,
+         argMax(rsi14, ingest_version) AS rsi14,
+         argMax(vol_ratio_5d, ingest_version) AS vol_ratio_5d,
+         argMax(is_new_high_20d, ingest_version) AS is_new_high_20d,
+         argMax(is_new_high_60d, ingest_version) AS is_new_high_60d,
+         argMax(consec_up_days, ingest_version) AS consec_up_days,
+         argMax(consec_down_days, ingest_version) AS consec_down_days
+  FROM stock_daily_indicator
+  WHERE {' AND '.join(where_parts)}
+  GROUP BY date, symbol
+)
+WHERE {having}
+GROUP BY date
+ORDER BY date DESC
+LIMIT {{lim:UInt32}}
+FORMAT JSON
+"""
+        form = {"query": sql, **{f"param_{k}": v for k, v in params.items()}}
+        resp = self._http.post(
+            self.base + "/",
+            files={k: (None, v) for k, v in form.items()},
+            headers={"Authorization": _basic(self.user, self.password)},
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"clickhouse {resp.status_code}: {resp.text[:200]}")
+        recent = [
+            {"date": str(r.get("date", "")), "hits": int(float(r.get("hits", 0) or 0))}
+            for r in resp.json().get("data", [])
+        ]
+        recent.sort(key=lambda x: x["date"])
+        hits_list = [x["hits"] for x in recent]
+        total = sum(hits_list)
+        result = {
+            "days": days,
+            "avg_daily": round(total / len(hits_list), 2) if hits_list else 0.0,
+            "max_daily": max(hits_list) if hits_list else 0,
+            "min_daily": min(hits_list) if hits_list else 0,
+            "recent": recent,
+        }
+        if note:
+            result["note"] = note
+        return result
 
     def close(self) -> None:
         """释放底层 HTTP 连接池（lifespan 退出时调用）。"""

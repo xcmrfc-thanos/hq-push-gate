@@ -162,6 +162,48 @@ class ConsecUp(_Overlay):
     days: int = Field(ge=2, le=20)
 
 
+class AboveMa(_Overlay):
+    """收盘站上 N 日均线（N ∈ {5, 10, 20, 60}）。"""
+    type: Literal["ABOVE_MA"] = "ABOVE_MA"
+    period: Literal[5, 10, 20, 60] = 20
+
+    @field_validator("period", mode="before")
+    @classmethod
+    def _coerce_period(cls, v):
+        if isinstance(v, str) and v.isdigit():
+            return int(v)
+        return v
+
+
+class VolRatioAbove(_Overlay):
+    """5 日放量倍数 >= threshold（0 < threshold <= 100）。"""
+    type: Literal["VOL_RATIO_ABOVE"] = "VOL_RATIO_ABOVE"
+    threshold: float = Field(gt=0, le=MAX_PCT)
+
+
+class AmplitudeAbove(_Overlay):
+    """日内振幅 >= threshold%（0 < threshold <= 100）。"""
+    type: Literal["AMPLITUDE_ABOVE"] = "AMPLITUDE_ABOVE"
+    threshold: float = Field(gt=0, le=MAX_PCT)
+
+
+class ConsecDown(_Overlay):
+    """连续下跌天数 >= days（2..20）。"""
+    type: Literal["CONSEC_DOWN"] = "CONSEC_DOWN"
+    days: int = Field(ge=2, le=20)
+
+
+class MacdDeath(_Overlay):
+    """MACD 死叉（DIF 下穿 DEA）。"""
+    type: Literal["MACD_DEATH"] = "MACD_DEATH"
+
+
+class LimitUp(_Overlay):
+    """涨停（默认 9.8%，可按板块覆盖阈值兼容不同涨跌幅限制）。"""
+    type: Literal["LIMIT_UP"] = "LIMIT_UP"
+    threshold: float = Field(default=9.8, gt=0, le=MAX_PCT)
+
+
 BoardCode = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
 
 
@@ -243,9 +285,13 @@ class ConditionShapeError(ValueError):
 Condition = Union[
     PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove,
     MaBull, MacdGolden, RsiBelow, RsiAbove, NewHigh, ConsecUp,
+    AboveMa, VolRatioAbove, AmplitudeAbove, ConsecDown, MacdDeath, LimitUp,
 ]
 
-_DAILY_INDICATOR_TYPES = frozenset({"MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP"})
+_DAILY_INDICATOR_TYPES = frozenset({
+    "MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP",
+    "ABOVE_MA", "VOL_RATIO_ABOVE", "CONSEC_DOWN", "MACD_DEATH",
+})
 
 
 class ConditionGroup(BaseModel):
@@ -273,6 +319,12 @@ _LEAF_MODELS = {
     "RSI_ABOVE": RsiAbove,
     "NEW_HIGH": NewHigh,
     "CONSEC_UP": ConsecUp,
+    "ABOVE_MA": AboveMa,
+    "VOL_RATIO_ABOVE": VolRatioAbove,
+    "AMPLITUDE_ABOVE": AmplitudeAbove,
+    "CONSEC_DOWN": ConsecDown,
+    "MACD_DEATH": MacdDeath,
+    "LIMIT_UP": LimitUp,
 }
 
 

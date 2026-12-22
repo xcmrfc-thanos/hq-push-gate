@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from ..domain.condition import ScreenFilters
@@ -20,12 +21,64 @@ class FilterBackendUnavailableError(RuntimeError):
     """显式 filters 需要 PG symbol_meta，但后端不可用/查询失败（禁止静默降级为未过滤）。"""
 
 
+_FUNDAMENTAL_SORTS: dict[str, tuple[str, bool]] = {
+    "pe_asc": ("pe_ttm", False),
+    "pe_desc": ("pe_ttm", True),
+    "market_cap_desc": ("market_cap", True),
+    "market_cap_asc": ("market_cap", False),
+    "turnover_desc": ("turnover_rate", True),
+    "main_inflow_desc": ("main_net_inflow", True),
+    "roe_desc": ("roe", True),
+}
+
+_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "pe_ttm": ("pe_ttm", "pe"),
+    "turnover_rate": ("turnover_rate", "turnover"),
+    "main_net_inflow": ("main_net_inflow", "main_inflow", "main_inflow_min"),
+}
+
+
+def _row_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def sort_rows_by_fundamental(rows: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
+    """按基本面字段排序（缺失/非数值自动沉底，稳定排序不修改入参）。"""
+    spec = _FUNDAMENTAL_SORTS.get(sort_by)
+    if spec is None:
+        raise ValueError(f"unsupported fundamental sort: {sort_by}")
+    field, reverse = spec
+
+    def key(row: dict[str, Any]):
+        keys = _FIELD_ALIASES.get(field, (field,))
+        num = None
+        for key_name in keys:
+            num = _row_number(row.get(key_name))
+            if num is not None:
+                break
+        if num is None:
+            return (1, 0.0)
+        return (0, -num if reverse else num)
+
+    return sorted(rows, key=key)
+
+
 def _escape_like(value: str) -> str:
     """转义 LIKE/ILIKE 通配符（反斜杠优先），防止 %/_ 扩大匹配范围。"""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SymbolMetaRepo:
+    sort_rows_by_fundamental = staticmethod(sort_rows_by_fundamental)
+
     def __init__(self, pool) -> None:
         self._pool = pool
 
