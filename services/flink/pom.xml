@@ -73,7 +73,7 @@
     <dependency>
       <groupId>at.yawk.lz4</groupId>
       <artifactId>lz4-java</artifactId>
-      <version>1.11.4</version>
+      <version>1.16.0</version>
       <scope>runtime</scope>
     </dependency>
     <!-- Flink Prometheus metrics reporter（JM/TM 指标抓取；随作业 jar 打包，镜像无需额外 opt jar） -->
