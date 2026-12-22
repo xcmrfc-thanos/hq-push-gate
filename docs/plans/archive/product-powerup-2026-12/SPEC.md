@@ -133,7 +133,7 @@ python3 scripts/security/check-k8s-hardening.py
 ```
 
 ### 给 Coordinator 的直接派发提示词
-> 请严格按 `docs/plans/active/product-powerup-2026-12/SPEC.md` 编排执行两批 × 12 路并行 Swarm：
+> 请严格按 `docs/plans/archive/product-powerup-2026-12/SPEC.md` 编排执行两批 × 12 路并行 Swarm（计划已归档）：
 > 1. 先以 `workspace: "share"` 一次性并行拉起 Batch 1 全部 12 个 Worker（`p1-migrations-v6` ~ `p1-web-admin-users`），每个 Worker 只读 `SPEC.md` §1 和 `batch-1.md` 中自己的单章，严禁越界改文件，汇报限 8 行以内；
 > 2. Batch 1 全部完成后逐一 cherry-pick 合入 `master` 并跑通 Gate 1；
 > 3. Gate 1 全绿后，以 `workspace: "share"` 一次性并行拉起 Batch 2 全部 12 个 Worker（`p2-ai-chat-api` ~ `p2-release-v030-docs`），每个 Worker 只读 `SPEC.md` §1 和 `batch-2.md` 中自己的单章；
