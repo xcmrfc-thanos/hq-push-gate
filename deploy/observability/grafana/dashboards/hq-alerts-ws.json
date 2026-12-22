@@ -66,6 +66,27 @@
           ]
         }
       ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "背压与端到端延迟（背压/延迟阈值 1500ms）",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "hq-prom" },
+      "targets": [
+        { "expr": "sum(quote_push_queue_depth)", "legendFormat": "待刷队列深度" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m])))", "legendFormat": "quote-push tick E2E P99 (ms)" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(ws_push_e2e_latency_ms_bucket[5m])))", "legendFormat": "ws-gateway 下行 E2E P99 (ms)" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "慢消费者丢弃与端点降级",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "hq-prom" },
+      "targets": [
+        { "expr": "sum by (tier, msg_type) (rate(ws_slow_consumer_drops_total[5m]))", "legendFormat": "丢弃速率 {{tier}}/{{msg_type}}" },
+        { "expr": "sum(increase(notify_endpoint_degraded_total[5m]))", "legendFormat": "端点降级(5m)" }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] }
     }
   ]
 }

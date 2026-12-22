@@ -558,3 +558,52 @@ groups:
         annotations:
           summary: "Kafka 存在离线分区"
           description: "controller 报告离线分区，相关 topic 读写将失败。"
+
+  # ---- 背压、端到端延迟与端点熔断（quote-push / ws-gateway / notify Go 指标）----
+  - name: hq-backpressure
+    rules:
+      - alert: QuotePushQueueBacklog
+        expr: quote_push_queue_depth > 500 and deriv(quote_push_queue_depth[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "quote-push 待刷/待扇出队列深度持续升高 ({{ $labels.instance }})"
+          description: "quote_push_queue_depth 当前 {{ $value }} 且 10 分钟趋势仍在上升，合并窗口 flush/写入 ws_push 可能阻塞，检查下游 Redis/Kafka 与消费滞后。"
+
+      - alert: TickE2ELatencyHigh
+        expr: |
+          label_replace(
+            histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m]))),
+            "pipeline", "quote-push", "", ""
+          ) > 1500
+          or
+          label_replace(
+            histogram_quantile(0.99, sum by (le) (rate(ws_push_e2e_latency_ms_bucket[5m]))),
+            "pipeline", "ws-gateway", "", ""
+          ) > 1500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "行情端到端延迟 P99 >1500ms ({{ $labels.pipeline }})"
+          description: "{{ $labels.pipeline }} 端到端延迟 P99={{ $value }}ms（阈值 1500ms，持续 5 分钟），检查行情接入、合并窗口、ws_push 扇出与网络抖动。"
+
+      - alert: WsSlowConsumerDropSpike
+        expr: |
+          sum by (tier, msg_type) (increase(ws_slow_consumer_drops_total[5m])) > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WS 慢消费者队列满丢弃突增 ({{ $labels.tier }}/{{ $labels.msg_type }})"
+          description: "5 分钟内 tier={{ $labels.tier }} msg_type={{ $labels.msg_type }} 丢弃 {{ $value }} 条，客户端消费过慢或下行带宽不足，检查慢消费者与推送节流。"
+
+      - alert: NotifyEndpointDegraded
+        expr: increase(notify_endpoint_degraded_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "外部 Webhook 端点连续失败降级"
+          description: "15 分钟内新增 {{ $value }} 次端点降级（连续失败达 10 次触发自动熔断），检查目标 URL 可达性、签名配置与下游恢复后测试恢复。"
