@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # ai-query/ 进入 path
@@ -82,6 +81,29 @@ def test_clickhouse_indicator_subquery_date_pruning():
     reader.close()
 
 
+def _parse_multipart_field_names(raw: bytes, boundary: str) -> dict[str, str]:
+    """解析 multipart/form-data 请求体，返回 {字段名: 值}（仅用于断言真实线格式）。"""
+    fields: dict[str, str] = {}
+    marker = b"--" + boundary.encode()
+    for part in raw.split(marker)[1:]:
+        if part.startswith(b"--"):
+            break
+        part = part.lstrip(b"\r\n")
+        head, sep, body = part.partition(b"\r\n\r\n")
+        assert sep, f"malformed multipart part: {part[:80]!r}"
+        headers = head.decode("utf-8")
+        name = None
+        for line in headers.split("\r\n"):
+            if line.lower().startswith("content-disposition:"):
+                for token in line.split(";"):
+                    token = token.strip()
+                    if token.startswith("name="):
+                        name = token[len("name="):].strip('"')
+        assert name is not None, f"missing field name in part headers: {headers!r}"
+        fields[name] = body.rstrip(b"\r\n").decode("utf-8")
+    return fields
+
+
 def test_clickhouse_screen_posts_form_body():
     captured: dict = {}
 
@@ -90,9 +112,13 @@ def test_clickhouse_screen_posts_form_body():
         captured["url"] = str(request.url)
         captured["content_type"] = request.headers.get("content-type", "")
         captured["auth"] = request.headers.get("authorization", "")
-        captured["form"] = {
-            k: v[0] for k, v in urllib.parse.parse_qs(request.content.decode()).items()
-        }
+        captured["raw_body"] = request.content
+        if captured["content_type"].startswith("multipart/form-data"):
+            boundary = captured["content_type"].split("boundary=", 1)[1].strip('"')
+            captured["form"] = _parse_multipart_field_names(request.content, boundary)
+        else:
+            captured["form"] = {}
+        captured["content_type_ok"] = captured["content_type"].startswith("multipart/form-data")
         return httpx.Response(200, json={
             "data": [{
                 "symbol": "600519", "last_price": "1330.0", "pre_close": "1300.0",
@@ -110,10 +136,15 @@ def test_clickhouse_screen_posts_form_body():
     )
     assert captured["method"] == "POST"
     assert captured["url"] == "http://ck.test:8123/"
-    assert captured["content_type"].startswith("application/x-www-form-urlencoded")
+    assert captured["content_type_ok"], captured["content_type"]
+    assert "boundary=" in captured["content_type"]
+    assert not captured["content_type"].startswith("application/x-www-form-urlencoded")
     assert captured["auth"].startswith("Basic ")
+    assert b"Content-Disposition: form-data; name=\"query\"" in captured["raw_body"]
+    assert b"Content-Disposition: form-data; name=\"param_mkt\"" in captured["raw_body"]
     assert "query" in captured["form"]
     assert "FROM stock_snapshot_latest" in captured["form"]["query"]
+    assert "FORMAT JSON" in captured["form"]["query"]
     assert captured["form"]["param_mkt"] == "A_SHARE"
     assert captured["form"]["param_syms"].startswith("['000000','000001'")
     assert len(rows) == 1 and rows[0]["symbol"] == "600519"

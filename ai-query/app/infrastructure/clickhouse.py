@@ -260,12 +260,13 @@ FORMAT JSON
         sql, params = self.build_sql(
             cond, market=market, limit=limit, sort_by=sort_by, allowed_symbols=allowed_symbols,
         )
-        # ClickHouse 应用场景：POST / + application/x-www-form-urlencoded 表单体
-        # （query 与 param_* 全在 body 中传输，避免 6000 标的参数触发 414 URI Too Long）
+        # ClickHouse HTTP 入口不解析 x-www-form-urlencoded，只接受 multipart/form-data
+        # （与官方 clickhouse-connect 一致：files 中的普通字段编码为 multipart 表单字段）；
+        # query 与 param_* 全在 body 中传输，避免 6000 标的参数触发 414 URI Too Long。
         form = {"query": sql, **{f"param_{k}": v for k, v in params.items()}}
         resp = self._http.post(
             self.base + "/",
-            data=form,
+            files={k: (None, v) for k, v in form.items()},
             headers={"Authorization": _basic(self.user, self.password)},
         )
         if resp.status_code != 200:
