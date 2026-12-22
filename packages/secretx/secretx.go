@@ -165,6 +165,11 @@ func ValidateBaseURL(raw string) (string, error) {
 		return "", fmt.Errorf("%w: base_url userinfo rejected: %s", ErrSecret, raw)
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	// 任何携带 IPv6 zone-id（如 fe80::1%eth0）的 host 一律拒绝；判定前先剥离 %zone，
+	// 既防止 zone 干扰 net.ParseIP，也避免解析器将 zone 地址当作普通主机名放行。
+	if strings.IndexByte(host, '%') >= 0 {
+		return "", fmt.Errorf("%w: base_url zone-id rejected: %s", ErrSecret, raw)
+	}
 	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return "", fmt.Errorf("%w: base_url host rejected: %s", ErrSecret, raw)
@@ -219,13 +224,21 @@ func isHexString(s string) bool {
 }
 
 // blockedExtraCIDRs 补充 IsPublicIP 拒绝段：CGNAT（含阿里云元数据 100.100.100.200）、
-// "本网络"保留段、IETF 协议分配、基准测试网与保留/广播段。
+// "本网络"保留段、IETF 协议分配、基准测试网与保留/广播段，
+// 以及全部 IPv6 过渡/内嵌 IPv4 地址段（NAT64、6to4、Teredo、IPv4-compatible、SIIT）。
 var blockedExtraCIDRs = []*net.IPNet{
 	mustCIDR("100.64.0.0/10"),
 	mustCIDR("0.0.0.0/8"),
 	mustCIDR("192.0.0.0/24"),
 	mustCIDR("198.18.0.0/15"),
 	mustCIDR("240.0.0.0/4"),
+	// IPv6 过渡/内嵌 IPv4 段。
+	mustCIDR("64:ff9b::/96"),    // NAT64 well-known prefix
+	mustCIDR("64:ff9b:1::/48"),  // NAT64 local-use prefix
+	mustCIDR("2002::/16"),       // 6to4
+	mustCIDR("2001::/32"),       // Teredo
+	mustCIDR("::/96"),           // IPv4-compatible（如 ::127.0.0.1、::169.254.169.254）
+	mustCIDR("::ffff:0:0:0/96"), // SIIT IPv4-translatable
 }
 
 func mustCIDR(cidr string) *net.IPNet {

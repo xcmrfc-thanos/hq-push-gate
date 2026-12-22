@@ -129,7 +129,14 @@ func Call(ctx context.Context, timeout time.Duration, fn func(context.Context) e
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- fn(cctx) }()
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("resilience panic: %v", r)
+			}
+		}()
+		done <- fn(cctx)
+	}()
 	select {
 	case err := <-done:
 		if err == nil && cctx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
@@ -226,7 +233,17 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 	}
 	b.mu.Unlock()
 
-	err := Call(ctx, b.cfg.Timeout, fn)
+	// timeout<=0 时 Call 直接执行 fn，panic 会向上传播；用 defer recover 兜底并转为错误，
+	// 确保后续状态机能正确递减 halfOpenFlight、记录失败，不把熔断器永久锁死在半开态。
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("resilience panic: %v", r)
+			}
+		}()
+		err = Call(ctx, b.cfg.Timeout, fn)
+	}()
 	elapsed := b.now().Sub(start)
 
 	// 调用方主动取消不视为依赖故障：释放探测名额、保持当前状态。

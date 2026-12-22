@@ -191,6 +191,62 @@ func TestIsPublicIP_BlocksCGNATAndMappedV6(t *testing.T) {
 	}
 }
 
+func TestIsPublicIP_BlocksIPv6TransitionSegments(t *testing.T) {
+	for _, raw := range []string{
+		// NAT64
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::7f00:1",
+		"64:ff9b::169.254.169.254",
+		"64:ff9b::a9fe:a9fe",
+		"64:ff9b:1::127.0.0.1",
+		// 6to4
+		"2002:7f00:1::",
+		"2002:a9fe:a9fe::",
+		// Teredo
+		"2001:0:4136:e378:8000:63bf:3fff:fdd2",
+		// IPv4-compatible
+		"::127.0.0.1",
+		"::7f00:1",
+		"::169.254.169.254",
+		"::a9fe:a9fe",
+		// SIIT IPv4-translatable
+		"::ffff:0:7f00:1",
+		"::ffff:0:a9fe:a9fe",
+	} {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("parse %q failed", raw)
+		}
+		if IsPublicIP(ip) {
+			t.Fatalf("IsPublicIP(%s) must be false", raw)
+		}
+	}
+	// 正常公网 IPv6 仍应放行。
+	if !IsPublicIP(net.ParseIP("2606:4700:4700::1111")) {
+		t.Fatal("IsPublicIP(2606:4700:4700::1111) must be true")
+	}
+}
+
+func TestValidateBaseURL_RejectsIPv6TransitionAndZoneID(t *testing.T) {
+	for _, bad := range []string{
+		"http://[64:ff9b::7f00:1]/v1",
+		"http://[64:ff9b::169.254.169.254]/v1",
+		"http://[2002:7f00:1::]/v1",
+		"http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1",
+		"http://[::127.0.0.1]/v1",
+		"http://[::169.254.169.254]/v1",
+		"http://[::ffff:0:7f00:1]/v1",
+		// IPv6 zone-id 一律拒绝（含 URL 编码形式）。
+		"http://[fe80::1%25eth0]/v1",
+		"http://[fe80::1%eth0]/v1",
+		"http://[::1%25lo]/v1",
+	} {
+		if _, err := ValidateBaseURL(bad); !errors.Is(err, ErrSecret) {
+			t.Fatalf("%q must be rejected with ErrSecret, got %v", bad, err)
+		}
+	}
+}
+
 func TestValidateBaseURL_RejectsNumericIPAndUserinfo(t *testing.T) {
 	for _, bad := range []string{
 		"https://2130706433",

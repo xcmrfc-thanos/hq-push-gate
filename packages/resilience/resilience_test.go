@@ -3,6 +3,7 @@ package resilience
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -102,6 +103,66 @@ func TestCallTimeoutAndParentCancel(t *testing.T) {
 	err = Call(parent, time.Second, func(context.Context) error { return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("want parent cancel, got %v", err)
+	}
+}
+
+func TestCallRecoversPanicWithTimeout(t *testing.T) {
+	err := Call(context.Background(), time.Second, func(context.Context) error {
+		panic("boom")
+	})
+	if err == nil || !strings.Contains(err.Error(), "resilience panic") {
+		t.Fatalf("want resilience panic error, got %v", err)
+	}
+	// panic 不能在超时后遗漏；非空返回即证明 goroutine 没有持锁或崩溃。
+	if !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("panic detail lost: %v", err)
+	}
+}
+
+func TestBreakerHalfOpenPanicReleasesFlightWhenTimeoutDisabled(t *testing.T) {
+	now := time.Unix(3000, 0)
+	b := newBreakerWithClock("dep", Config{MaxFailures: 1, OpenTimeout: time.Second, HalfOpenMax: 1, Timeout: 0},
+		nil, func() time.Time { return now })
+	if err := b.Do(context.Background(), func(context.Context) error { return errors.New("down") }); err == nil {
+		t.Fatal("expected initial failure")
+	}
+	if b.State() != StateOpen {
+		t.Fatalf("state = %s, want open", b.State())
+	}
+	now = now.Add(time.Second)
+	if b.State() != StateHalfOpen {
+		t.Fatalf("state = %s, want half_open", b.State())
+	}
+	err := b.Do(context.Background(), func(context.Context) error { panic("business panic") })
+	if err == nil || !strings.Contains(err.Error(), "resilience panic") {
+		t.Fatalf("want resilience panic error, got %v", err)
+	}
+	if b.State() != StateOpen {
+		t.Fatalf("half-open panic must reopen breaker, got %s", b.State())
+	}
+	// 探测名额必须已释放：下一轮冷却后仍可进入半开并成功闭合。
+	now = now.Add(time.Second)
+	if err := b.Do(context.Background(), func(context.Context) error { return nil }); err != nil {
+		t.Fatalf("probe after panic should be admitted, got %v", err)
+	}
+	if b.State() != StateClosed || b.Failures() != 0 {
+		t.Fatalf("state=%s failures=%d, want closed/0", b.State(), b.Failures())
+	}
+}
+
+func TestBreakerPanicCountsFailureWhenClosed(t *testing.T) {
+	b := NewBreaker("closed-panic", Config{MaxFailures: 2, Timeout: 0}, nil)
+	if err := b.Do(context.Background(), func(context.Context) error { panic("p1") }); err == nil {
+		t.Fatal("panic must surface as error")
+	}
+	if b.State() != StateClosed || b.Failures() != 1 {
+		t.Fatalf("state=%s failures=%d, want closed/1", b.State(), b.Failures())
+	}
+	if err := b.Do(context.Background(), func(context.Context) error { panic("p2") }); err == nil {
+		t.Fatal("second panic must surface as error")
+	}
+	if b.State() != StateOpen {
+		t.Fatalf("state=%s, want open after panic threshold", b.State())
 	}
 }
 
