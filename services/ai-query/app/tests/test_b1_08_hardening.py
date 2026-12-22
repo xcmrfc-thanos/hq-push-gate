@@ -213,6 +213,18 @@ def test_jwt_requires_explicit_access_typ_and_extracts_jti(monkeypatch):
     ident = resolve_identity({"Authorization": f"Bearer {access}"}, "127.0.0.1", cfg)
     assert ident.uid == "u1" and ident.jti == "j1"
 
+    # APISIX 同时注入 X-User-Id 与透传 Authorization 时，应一并提取匹配的 jti 供吊销检查
+    ident_with_hdr = resolve_identity(
+        {"X-User-Id": "u1", "Authorization": f"Bearer {access}"}, "127.0.0.1", cfg
+    )
+    assert ident_with_hdr.uid == "u1" and ident_with_hdr.jti == "j1"
+
+    # JWT uid 与 X-User-Id 不一致时不采纳 JWT 的 jti
+    ident_mismatch = resolve_identity(
+        {"X-User-Id": "u2", "Authorization": f"Bearer {access}"}, "127.0.0.1", cfg
+    )
+    assert ident_mismatch.uid == "u2" and ident_mismatch.jti is None
+
 
 def test_identity_revoked_checks_jti_and_deleted_uid():
     class FakeRdb:
@@ -254,6 +266,13 @@ def test_middleware_rejects_revoked_or_deleted_identity_with_401(monkeypatch):
         app.state.rdb = FakeRdb({"revoke:access:j1"})
         r1 = client.post("/api/v1/ai/query", json={"q": "股价大于1元"}, headers=headers)
         assert r1.status_code == 401
+        # APISIX 同时传 X-User-Id + Authorization 时同样命中 revoke:access:{jti}
+        r1_apisix = client.post(
+            "/api/v1/ai/query",
+            json={"q": "股价大于1元"},
+            headers={"X-User-Id": "u1", **headers},
+        )
+        assert r1_apisix.status_code == 401
 
         app.state.rdb = FakeRdb({"auth:deleted:u1"})
         r2 = client.post("/api/v1/ai/query", json={"q": "股价大于1元"}, headers=headers)

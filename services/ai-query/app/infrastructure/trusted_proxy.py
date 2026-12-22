@@ -192,23 +192,26 @@ def parse_jwt_uid(token: str, secret: bytes | None = None, now: float | None = N
 
 def resolve_identity(headers, peer_host: str | None,
                      cfg: TrustedProxyConfig) -> ResolvedIdentity:
-    """仅当直连对端可信时解析身份（身份头优先，JWT uid/jti 兜底）。"""
+    """仅当直连对端可信时解析身份（身份头优先，同时从同请求 Bearer JWT 提取 jti 供吊销校验）。"""
     if not cfg.is_trusted(peer_host):
         return ResolvedIdentity()
     header_name = os.environ.get("HQ_USER_HEADER", "X-User-Id").strip() or "X-User-Id"
     raw_hdr = _get_header(headers, header_name)
     uid = _valid_uid(raw_hdr)
-    if uid:
-        return ResolvedIdentity(uid=uid)
+
+    claims: ResolvedIdentity | None = None
     auth = _get_header(headers, "Authorization")
     if auth.lower().startswith("bearer "):
         secret_env = os.environ.get("HQ_JWT_SECRET", "").strip()
         secret = secret_env.encode("utf-8") if secret_env else None
-        if secret is None and os.environ.get("AI_REQUIRE_JWT_SIG", "").strip() == "1":
-            return ResolvedIdentity()
-        claims = parse_jwt_claims(auth[7:].strip(), secret)
-        return claims or ResolvedIdentity()
-    return ResolvedIdentity()
+        if secret is not None or os.environ.get("AI_REQUIRE_JWT_SIG", "").strip() != "1":
+            claims = parse_jwt_claims(auth[7:].strip(), secret)
+
+    if uid:
+        # APISIX 注入 X-User-Id 并透传 Authorization 时，若 JWT 归属同一 uid 则一并提取 jti 供 revoke:access:{jti} 校验
+        jti = claims.jti if (claims is not None and claims.uid == uid) else None
+        return ResolvedIdentity(uid=uid, jti=jti)
+    return claims or ResolvedIdentity()
 
 
 def resolve_user_id(headers, peer_host: str | None, cfg: TrustedProxyConfig) -> str | None:
