@@ -128,3 +128,57 @@ func TestKlinePublishedMetricWithSlotLabelDoesNotPanic(t *testing.T) {
 	incKlinePublished(klinePublished, "7")
 	incKlinePublished(klinePublished, "8")
 }
+
+type failingRouteIndex struct {
+	gws map[string][]string
+}
+
+func (f *failingRouteIndex) SymbolGateways(_ context.Context, sym string) ([]string, error) {
+	return f.gws[sym], nil
+}
+func (f *failingRouteIndex) GatewaysOfSymbols(_ context.Context, syms []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(syms))
+	for _, s := range syms {
+		out[s] = f.gws[s]
+	}
+	return out, nil
+}
+func (f *failingRouteIndex) GatewaySlots(context.Context, string) ([]uint32, error) {
+	return nil, context.DeadlineExceeded
+}
+
+// 回归：路由槽位查询失败时 flush 不计入发布，并递增路由失败指标。
+func TestFlushRouteErrorIncrementsMetric(t *testing.T) {
+	merger := application.NewMerger()
+	merger.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", LastPrice: 10, PreClose: 9, TimestampMs: 1}, "trace-a")
+	idx := &failingRouteIndex{gws: map[string][]string{"A_SHARE:600000": {"gw-a"}}}
+	router := application.NewRouter(idx, time.Minute)
+	pub := &fakePublisher{}
+	breaker := resilience.NewBreaker("test_quote_push_kafka_err", resilience.DefaultConfig(), nil)
+	published := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_published_err_total"}, []string{"slot"})
+	snapErrs := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_snap_errs_err_total"}, []string{})
+	routeErrs := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_route_errs_err_total"}, []string{})
+
+	flush(context.Background(), merger, router, fakeSnapshotStore{}, pub, breaker, published, snapErrs, routeErrs, slog.Default())
+
+	if pub.batchCalls != 0 {
+		t.Fatalf("expect no publish on route error, got %d", pub.batchCalls)
+	}
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(routeErrs); err != nil {
+		t.Fatal(err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := 0.0
+	for _, mf := range mfs {
+		for _, m := range mf.GetMetric() {
+			got += m.GetCounter().GetValue()
+		}
+	}
+	if got != 1 {
+		t.Fatalf("expect route error metric incremented to 1, got %v", got)
+	}
+}

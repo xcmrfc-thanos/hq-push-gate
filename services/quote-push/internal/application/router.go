@@ -47,6 +47,8 @@ func NewRouter(idx RouteIndex, ttl time.Duration) *Router {
 
 // Resolve 返回 symKey 的投递目标集合。
 // 仅对缓存 miss 的 symbol 做一次批量查询；单个 symbol 查询失败降级跳过而不中断整批。
+// 任一网关的槽位查询（Redis）失败时返回已解析的部分目标并向上透传错误，
+// 由调用方（如 snapshot_kline 消费循环）触发重试，避免静默丢 K 线并提交 offset。
 func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Target, error) {
 	gwBySym := make(map[string][]string, len(symKeys))
 	misses := make([]string, 0, len(symKeys))
@@ -80,13 +82,17 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 	}
 
 	out := make(map[string][]Target, len(symKeys))
+	var firstErr error
 	for _, sym := range symKeys {
 		gws := gwBySym[sym]
 		targets := make([]Target, 0, len(gws))
 		for _, gw := range gws {
 			slots, err := r.gatewaySlots(ctx, gw)
 			if err != nil {
-				continue // 单实例槽位查询失败：降级跳过
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue // 继续解析其余网关，但最终向上透传错误
 			}
 			if len(slots) == 0 {
 				continue // 实例暂未持有槽位（扩缩容中），跳过
@@ -97,6 +103,9 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 			})
 		}
 		out[sym] = targets
+	}
+	if firstErr != nil {
+		return out, firstErr
 	}
 	return out, nil
 }

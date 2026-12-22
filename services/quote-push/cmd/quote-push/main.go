@@ -77,6 +77,7 @@ func main() {
 	klineConsumed := metrics.Counter("quote_push_klines_consumed_total", "消费的闭合 K 线数")
 	klinePublished := metrics.Counter("quote_push_kline_ws_push_total", "K 线写入 ws_push 条数", "slot")
 	klineCurErrs := metrics.Counter("quote_push_kline_cur_write_errors_total", "Redis kline:cur 写失败次数")
+	pushQueueDepth := metrics.Gauge("quote_push_push_queue_depth", "待推送行情队列深度（合并窗口待 flush 标的数）")
 
 	// 行情合并窗口 flush
 	flushDone := make(chan struct{})
@@ -89,6 +90,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				pushQueueDepth.WithLabelValues().Set(float64(merger.Len()))
 				flush(ctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log)
 			}
 		}
@@ -253,8 +255,10 @@ func main() {
 	adminR := gin.New()
 	adminR.Use(gin.Recovery())
 	adminR.Use(obs.TraceGinMiddleware())
-	metrics.RegisterGin(adminR, func(context.Context) bool {
-		return rdb.Ping(context.Background()).Err() == nil
+	metrics.RegisterGin(adminR, func(ctx context.Context) bool {
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return rdb.Ping(pctx).Err() == nil
 	})
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: adminR, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
