@@ -1,6 +1,6 @@
 # biz-service：宿主机 mvn package 后 COPY（构建上下文 = 仓库根）
 # docker build -f deploy/docker/biz.Dockerfile -t hqpush/biz-service:0.1.0 .
-FROM eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b
+FROM eclipse-temurin:25-jre@sha256:daac5882d913911e9e6a8636545b89fa774963a97a2f18f57825d288246ff15a
 WORKDIR /app
 # OpenTelemetry Java Agent（版本与 SHA-256 来自官方 v2.34.0 Release checksums.txt 实测校验）
 ARG OTEL_AGENT_VERSION=2.34.0
