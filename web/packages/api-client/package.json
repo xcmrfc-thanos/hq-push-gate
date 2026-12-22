@@ -7,6 +7,6 @@
   "types": "src/index.ts",
   "dependencies": {
     "@hq/shared": "*",
-    "ky": "^1.14.2"
+    "ky": "^2.3.0"
   }
 }
