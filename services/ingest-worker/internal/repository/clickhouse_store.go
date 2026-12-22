@@ -32,6 +32,7 @@ func NewClickHouseStore(ctx context.Context, dsn string) (*ClickHouseStore, erro
 		return nil, err
 	}
 	if err := conn.Ping(ctx); err != nil {
+		_ = conn.Close()
 		return nil, fmt.Errorf("clickhouse ping: %w", err)
 	}
 	return &ClickHouseStore{conn: conn}, nil

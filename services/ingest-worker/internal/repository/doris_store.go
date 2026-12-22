@@ -24,6 +24,7 @@ func NewDorisStore(ctx context.Context, dsn string) (*DorisStore, error) {
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
 	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("doris ping: %w", err)
 	}
 	return &DorisStore{db: db}, nil
@@ -68,7 +69,7 @@ func buildAlertEventInsert(rows []AlertEventRow) (string, []any) {
 		}
 		sb.WriteString("(?, ?, ?, ?, ?, ?, ?, ?)")
 		args = append(args, r.EventID, r.RuleID, r.Version, r.Market, r.Symbol, r.Title,
-			time.UnixMilli(r.TriggerTS).Format(time.DateTime), r.DetailJSON)
+			time.UnixMilli(r.TriggerTS).UTC().Format(time.DateTime), r.DetailJSON)
 	}
 	return sb.String(), args
 }
