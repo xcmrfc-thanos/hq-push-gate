@@ -24,12 +24,18 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	signalCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// runCtx 控制租约续期/ACK 转发/心跳/复核器等后台组件（drain 宽限期内保持存活）；
+	// consumerCtx 单独控制槽位消费者，摘流时先停消费者再释放租约。
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	consumerCtx, cancelConsumers := context.WithCancel(context.Background())
+	defer cancelConsumers()
 
 	cfg := config.Load()
 	configx.GuardProd([3]string{"WS_GATEWAY_JWT_SECRET", cfg.JWTSecret, "dev-jwt-secret"})
-	shutdownTracing := obs.InitTracing(ctx, "ws-gateway")
+	shutdownTracing := obs.InitTracing(runCtx, "ws-gateway")
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -64,22 +70,32 @@ func main() {
 
 	// 槽位消费者按租约状态启停（扩缩容只调整租约，不创建/删除 Topic）
 	var consumersMu sync.Mutex
+	var consumersWG sync.WaitGroup
+	stopping := false
 	consumers := make(map[uint32]context.CancelFunc)
 	startConsumer := func(slot uint32) {
 		consumersMu.Lock()
 		defer consumersMu.Unlock()
+		if stopping {
+			return
+		}
 		if _, ok := consumers[slot]; ok {
 			return
 		}
-		cctx, cancel := context.WithCancel(ctx)
+		cctx, cancel := context.WithCancel(consumerCtx)
 		consumers[slot] = cancel
 		c := application.NewSlotConsumer(cfg.KafkaBrokers, slot, cfg.GatewayID, offsets, hub, log).
 			WithLeaseGuard(leaseMgr.ValidateOwnership).
+			WithFencingToken(leaseMgr.FencingToken).
 			WithMetrics(func() { staleSkipped.WithLabelValues().Inc() },
-				func(int) { quoteFrames.WithLabelValues().Inc() },
+				func(n int) { quoteFrames.WithLabelValues().Add(float64(n)) },
 				func() { alertPushes.WithLabelValues().Inc() },
-				func(int) { klineFrames.WithLabelValues().Inc() })
-		go c.Run(cctx)
+				func(n int) { klineFrames.WithLabelValues().Add(float64(n)) })
+		consumersWG.Add(1)
+		go func() {
+			defer consumersWG.Done()
+			c.Run(cctx)
+		}()
 	}
 	stopConsumer := func(slot uint32) {
 		consumersMu.Lock()
@@ -92,8 +108,16 @@ func main() {
 
 	leaseMgr.OnAcquire = func(_ context.Context, slot uint32) { startConsumer(slot) }
 	leaseMgr.OnLose = func(_ context.Context, slot uint32) { stopConsumer(slot) }
-	go leaseMgr.Run(ctx, cfg.LeaseRenew)
-	go acker.Run(ctx)
+	leaseDone := make(chan struct{})
+	go func() {
+		defer close(leaseDone)
+		leaseMgr.Run(runCtx, cfg.LeaseRenew)
+	}()
+	ackerDone := make(chan struct{})
+	go func() {
+		defer close(ackerDone)
+		acker.Run(runCtx)
+	}()
 
 	// 心跳：conn:{userId} TTL 续期（心跳×3）
 	go func() {
@@ -101,12 +125,12 @@ func main() {
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-runCtx.Done():
 				return
 			case <-ticker.C:
 				// B22 修复：symkeys 传在线订阅集合——symgw 索引 15s TTL 需心跳续期，
 				// 此前传 nil 导致长连接扇出 15s 后断流（quote-push 路由查不到实例）。
-				_ = subIndex.Touch(ctx, hub.UserIDs(), hub.Symbols())
+				_ = subIndex.Touch(runCtx, hub.UserIDs(), hub.Symbols())
 			}
 		}
 	}()
@@ -116,9 +140,10 @@ func main() {
 	userVip := repository.NewRedisUserVipStore(rdb).WithBreaker(redisBreaker)
 	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip).
 		WithConnectionLimit(cfg.MaxConns, func() { connsRejected.WithLabelValues().Inc() }).
-		WithKeepalive(cfg.PingInterval, cfg.ReadTimeout, func() { pingsSent.WithLabelValues().Inc() })
+		WithKeepalive(cfg.PingInterval, cfg.ReadTimeout, func() { pingsSent.WithLabelValues().Inc() }).
+		WithAllowedOrigins(cfg.AllowedOrigins)
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
-	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(ctx)
+	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(runCtx)
 	var draining atomic.Bool
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -139,13 +164,12 @@ func main() {
 	}()
 	log.Info("ws-gateway started", "gateway_id", cfg.GatewayID, "slots", cfg.Slots, "addr", cfg.HTTPAddr)
 
-	<-ctx.Done()
-	// 摘流顺序（docs/13 §一）：先 readyz=not-ready 并拒绝新连接，再通知在线客户端重连，
-	// 等待 drain 宽限期后退出；/readyz 在 DrainGrace 期间持续返回 503。
+	<-signalCtx.Done()
+	// 摘流顺序（docs/13 §一）：先 readyz=not-ready 并拒绝新连接，再通知在线客户端重连；
+	// 等待 DrainGrace 期间保持 AckForwarder 存活处理在途 ACK。
 	draining.Store(true)
 	wsSrv.SetDraining()
 	log.Info("ws-gateway draining", "active_conns", hub.Count())
-	// drain：通知客户端重连，等待优雅退出
 	hub.DrainAll(func(c *application.Conn) {
 		select {
 		case c.SysCh <- wsproto.SysData{Code: "drain"}:
@@ -153,6 +177,42 @@ func main() {
 		}
 	})
 	time.Sleep(cfg.DrainGrace)
-	_ = srv.Close()
+
+	// 1) 停 SlotConsumer（此时租约仍有效，退出冲刷 offset 可通过 fencing 校验）
+	consumersMu.Lock()
+	stopping = true
+	for slot, cancel := range consumers {
+		cancel()
+		delete(consumers, slot)
+	}
+	consumersMu.Unlock()
+	consumersStopped := make(chan struct{})
+	go func() {
+		consumersWG.Wait()
+		close(consumersStopped)
+	}()
+	select {
+	case <-consumersStopped:
+	case <-time.After(5 * time.Second):
+		log.Warn("slot consumers stop timeout")
+	}
+
+	// 2) 取消后台 ctx：租约 releaseAll → 排空 AckForwarder
+	cancelRun()
+	select {
+	case <-leaseDone:
+	case <-time.After(4 * time.Second):
+		log.Warn("lease release timeout")
+	}
+	select {
+	case <-ackerDone:
+	case <-time.After(4 * time.Second):
+		log.Warn("ack forwarder drain timeout")
+	}
+
+	// 3) 关闭 HTTP 服务
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = srv.Shutdown(sctx)
+	cancel()
 	log.Info("ws-gateway stopped")
 }

@@ -57,6 +57,8 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 	if len(symKeys) > 0 {
 		pipe.Expire(ctx, contract.RedisGwSubsPrefix+s.gatewayID, s.ttl)
 		for _, k := range symKeys {
+			// 活跃 symbol 自愈：索引键过期丢失后由心跳重新登记并续期
+			pipe.SAdd(ctx, contract.RedisSymGwPrefix+k, s.gatewayID)
 			pipe.Expire(ctx, contract.RedisSymGwPrefix+k, s.ttl)
 		}
 	}

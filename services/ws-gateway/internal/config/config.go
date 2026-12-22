@@ -20,6 +20,8 @@ type Config struct {
 	JWTSecret     string
 	NotifyURL     string // notify 内部 API（ACK 回调）
 	InternalToken string
+	// AllowedOrigins Origin 白名单（WS_GATEWAY_ALLOWED_ORIGINS，逗号分隔；空=默认同源检查）
+	AllowedOrigins []string
 
 	LeaseTTL     time.Duration // 槽位租约 TTL
 	LeaseRenew   time.Duration // 租约续期周期
@@ -59,6 +61,7 @@ func Load() Config {
 		JWTSecret:      e.Str("JWT_SECRET", "dev-jwt-secret"),
 		NotifyURL:      e.Str("NOTIFY_URL", "http://127.0.0.1:23023"),
 		InternalToken:  e.Str("INTERNAL_TOKEN", "dev-internal-token"),
+		AllowedOrigins: splitCSV(e.Str("ALLOWED_ORIGINS", "")),
 		LeaseTTL:       e.Duration("LEASE_TTL", 15*time.Second),
 		LeaseRenew:     e.Duration("LEASE_RENEW", 5*time.Second),
 		MaxSubs:        e.Int("MAX_SUBS", 200),
@@ -69,4 +72,18 @@ func Load() Config {
 		DrainGrace:     e.Duration("DRAIN_GRACE", 10*time.Second),
 		EntitleRecheck: e.Duration("ENTITLE_RECHECK", 5*time.Minute),
 	}
+}
+
+func splitCSV(v string) []string {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

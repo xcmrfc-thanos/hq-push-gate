@@ -2,7 +2,9 @@ package application
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -41,12 +43,15 @@ type SlotConsumer struct {
 	leaseGuard     func(ctx context.Context, slot uint32) bool
 	lastLeaseCheck time.Time
 	leaseValid     bool
+
+	fencingToken func(slot uint32) (int64, bool)
 }
 
-// RedisOffsetStore 分区 offset 存取。
+// RedisOffsetStore 分区 offset 存取（提交需带 fencing 校验）。
 type RedisOffsetStore interface {
 	GetSlotOffset(ctx context.Context, slot uint32) (int64, bool, error)
 	SetSlotOffset(ctx context.Context, slot uint32, offset int64) error
+	SetSlotOffsetFenced(ctx context.Context, slot uint32, gatewayID string, fencing int64, offset int64) error
 }
 
 func NewSlotConsumer(brokers []string, slot uint32, selfID string, rdb RedisOffsetStore, sink SlotSink, log *slog.Logger) *SlotConsumer {
@@ -66,6 +71,12 @@ func (c *SlotConsumer) WithMetrics(staleSkipped func(), quotesSent func(int), al
 // 租约已迁移/过期时过滤消息，避免 OnLose 回调前旧实例继续投递。
 func (c *SlotConsumer) WithLeaseGuard(fn func(ctx context.Context, slot uint32) bool) *SlotConsumer {
 	c.leaseGuard = fn
+	return c
+}
+
+// WithFencingToken 注入当前槽位 fencing token 读取器（offset 提交带 fencing 校验）。
+func (c *SlotConsumer) WithFencingToken(fn func(slot uint32) (int64, bool)) *SlotConsumer {
+	c.fencingToken = fn
 	return c
 }
 
@@ -98,26 +109,18 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 	})
 	defer reader.Close()
 
-	if off, ok, err := c.rdb.GetSlotOffset(ctx, c.slot); err != nil {
-		c.log.Error("read slot offset failed", "slot", c.slot, "err", err)
-		_ = reader.SetOffset(kafka.LastOffset)
-	} else if ok {
-		_ = reader.SetOffset(off)
-	} else {
-		_ = reader.SetOffset(kafka.LastOffset) // 首次接入不回放历史
+	startOffset, ok := c.loadStartOffset(ctx)
+	if !ok {
+		return
 	}
+	_ = reader.SetOffset(startOffset) // 首次接入（无 offset）从最新开始，不回放历史
 
 	var lastCommitted int64 = -1
 	var pending int64 = -1
 	flush := func(fctx context.Context, offset int64) {
-		if offset < 0 || offset == lastCommitted {
-			return
-		}
-		lastCommitted = offset
-		if err := c.rdb.SetSlotOffset(fctx, c.slot, offset); err != nil {
-			c.log.Error("commit slot offset failed", "slot", c.slot, "err", err)
-		}
+		lastCommitted = c.commitOffset(fctx, offset, lastCommitted)
 	}
+	backoff := 100 * time.Millisecond
 	for {
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
@@ -128,13 +131,92 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 				cancel()
 				return
 			}
-			c.log.Error("fetch ws_push failed", "slot", c.slot, "err", err)
+			if errors.Is(err, kafka.OffsetOutOfRange) {
+				c.log.Warn("slot offset out of range, resetting to latest", "slot", c.slot, "err", err)
+				if serr := reader.SetOffset(kafka.LastOffset); serr != nil {
+					c.log.Error("reset slot offset failed", "slot", c.slot, "err", serr)
+				}
+				backoff = 100 * time.Millisecond
+				continue
+			}
+			c.log.Error("fetch ws_push failed", "slot", c.slot, "err", err, "backoff", backoff)
+			select {
+			case <-ctx.Done():
+				fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				flush(fctx, pending)
+				cancel()
+				return
+			case <-time.After(backoff):
+			}
+			if backoff < 2*time.Second {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = 100 * time.Millisecond
+		if !c.leaseStillValid(ctx) {
+			// 失租：不推进 pending、不提交 offset（避免旧实例覆盖继任者进度）
+			if c.staleSkipped != nil {
+				c.staleSkipped()
+			}
 			continue
 		}
 		isAlert := c.handle(ctx, m)
 		pending = m.Offset + 1
 		if isAlert || pending-lastCommitted >= commitEvery {
 			flush(ctx, pending) // 告警即时提交；行情/K线节流提交（幂等消费 + 重启续读）
+		}
+	}
+}
+
+// commitOffset 带 fencing 校验提交 offset；仅在 SetSlotOffsetFenced 成功后更新 lastCommitted。
+// 失租（fencing token 不存在或租约不匹配）时不提交、不推进 lastCommitted。
+func (c *SlotConsumer) commitOffset(ctx context.Context, offset, lastCommitted int64) int64 {
+	if offset < 0 || offset == lastCommitted {
+		return lastCommitted
+	}
+	fencing := int64(0)
+	if c.fencingToken != nil {
+		tok, ok := c.fencingToken(c.slot)
+		if !ok {
+			if c.log != nil {
+				c.log.Warn("skip offset commit: lease not held", "slot", c.slot, "offset", offset)
+			}
+			return lastCommitted
+		}
+		fencing = tok
+	}
+	if err := c.rdb.SetSlotOffsetFenced(ctx, c.slot, c.selfID, fencing, offset); err != nil {
+		if c.log != nil {
+			c.log.Error("commit slot offset failed", "slot", c.slot, "offset", offset, "err", err)
+		}
+		return lastCommitted
+	}
+	return offset
+}
+
+// loadStartOffset 读取已提交 offset；Redis 错误时退避重试，不静默跳到 LastOffset。
+func (c *SlotConsumer) loadStartOffset(ctx context.Context) (int64, bool) {
+	backoff := 100 * time.Millisecond
+	for {
+		off, ok, err := c.rdb.GetSlotOffset(ctx, c.slot)
+		if err == nil {
+			if ok {
+				return off, true
+			}
+			return kafka.LastOffset, true
+		}
+		if ctx.Err() != nil {
+			return 0, false
+		}
+		c.log.Error("read slot offset failed, retrying", "slot", c.slot, "err", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return 0, false
+		case <-time.After(backoff):
+		}
+		if backoff < 2*time.Second {
+			backoff *= 2
 		}
 	}
 }
@@ -221,7 +303,7 @@ func pct(last, preClose float64) float64 {
 	if preClose <= 0 {
 		return 0
 	}
-	return (last - preClose) / preClose * 100
+	return math.Round((last-preClose)/preClose*10000) / 100
 }
 
 // ruleFromEventID 从 event_id（r{rule}-v{ver}-w{win}）解析规则 ID；

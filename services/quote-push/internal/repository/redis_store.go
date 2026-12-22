@@ -46,6 +46,44 @@ func (s *RedisStore) SymbolGateways(ctx context.Context, symKey string) ([]strin
 	return out, err
 }
 
+// GatewaysOfSymbols 单次 Pipeline 批量 SMEMBERS 查询多个 symbol 的订阅网关集合。
+// 单个 symbol 查询失败时跳过该 symbol，尽量返回其余成功结果（仅全部失败时返回错误）。
+func (s *RedisStore) GatewaysOfSymbols(ctx context.Context, symKeys []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(symKeys))
+	if len(symKeys) == 0 {
+		return out, nil
+	}
+	var firstErr error
+	err := s.do(ctx, func(cctx context.Context) error {
+		pipe := s.r.Pipeline()
+		cmds := make([]*redis.StringSliceCmd, len(symKeys))
+		for i, k := range symKeys {
+			cmds[i] = pipe.SMembers(cctx, contract.RedisSymGwPrefix+k)
+		}
+		_, execErr := pipe.Exec(cctx)
+		okCount := 0
+		for i, k := range symKeys {
+			vals, e := cmds[i].Result()
+			if e != nil {
+				if firstErr == nil {
+					firstErr = e
+				}
+				continue
+			}
+			okCount++
+			out[k] = vals
+		}
+		if okCount == 0 && execErr != nil {
+			return execErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, firstErr
+}
+
 // GatewaySlots 返回实例租约持有的槽位（gwidslots:{gatewayId}）。
 func (s *RedisStore) GatewaySlots(ctx context.Context, gatewayID string) ([]uint32, error) {
 	var vals []string

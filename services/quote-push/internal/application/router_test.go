@@ -17,6 +17,14 @@ func (f *fakeIndex) SymbolGateways(_ context.Context, symKey string) ([]string, 
 	return f.symGWs[symKey], nil
 }
 
+func (f *fakeIndex) GatewaysOfSymbols(_ context.Context, symKeys []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(symKeys))
+	for _, k := range symKeys {
+		out[k] = f.symGWs[k]
+	}
+	return out, nil
+}
+
 func (f *fakeIndex) GatewaySlots(_ context.Context, gw string) ([]uint32, error) {
 	return f.gwSlots[gw], nil
 }

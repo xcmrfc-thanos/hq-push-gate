@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -56,6 +58,25 @@ func (a *TicketAuth) VerifyToken(token string) (string, error) {
 	return a.inner.VerifyToken(token)
 }
 
+// VerifyTokenRequest 带 HTTP 请求上下文的票据校验：
+// 在消耗一次性 GETDEL 票据前先确认确为 WebSocket Upgrade 请求，并透传 r.Context()。
+func (a *TicketAuth) VerifyTokenRequest(r *http.Request, token string) (string, error) {
+	if len(token) > 3 && token[:3] == "tk_" {
+		if !websocket.IsWebSocketUpgrade(r) {
+			return "", errors.New("ticket auth requires websocket upgrade")
+		}
+		if a.store == nil {
+			return "", errors.New("ticket auth unavailable")
+		}
+		uid, ok := a.store.Take(r.Context(), token)
+		if !ok {
+			return "", errors.New("invalid or expired ticket")
+		}
+		return uid, nil
+	}
+	return a.inner.VerifyToken(token)
+}
+
 // JWTAuth HS256 实现，claims: uid/exp/typ（docs/11 §7.1 契约：typ 必须 = access，
 // refresh token 不得用于 WS；uid 数值 claim 由 biz-service TokenService 统一签发）。
 type JWTAuth struct{ secret []byte }
@@ -68,7 +89,7 @@ func (a *JWTAuth) VerifyToken(token string) (string, error) {
 			return nil, errors.New("unexpected signing method")
 		}
 		return a.secret, nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	if err != nil || !t.Valid {
 		return "", errors.New("invalid token")
 	}
@@ -94,7 +115,7 @@ type SubscriptionOps interface {
 
 // Acker ACK 转发队列。
 type Acker interface {
-	AckAsync(deliveryID string)
+	AckAsync(deliveryID, userID string)
 }
 
 // WSServer WebSocket 服务。
@@ -109,13 +130,14 @@ type WSServer struct {
 	frameRate int
 	userVip   repository.UserVipStore // B22 权益读取（建连初始化；复核器独立于本结构）
 
-	maxConns     int           // 单实例最大在线连接数（<=0 不限）
-	pingInterval time.Duration // 服务端主动 ping 周期（<=0 关闭）
-	readTimeout  time.Duration // 连接读超时
-	active       atomic.Int64  // 当前占用连接名额数（握手/在线）
-	draining     atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
-	onReject     func()        // 超限/摘流拒绝连接回调（指标）
-	onPing       func()        // 服务端 ping 发送成功回调（指标）
+	maxConns       int           // 单实例最大在线连接数（<=0 不限）
+	pingInterval   time.Duration // 服务端主动 ping 周期（<=0 关闭）
+	readTimeout    time.Duration // 连接读超时
+	active         atomic.Int64  // 当前占用连接名额数（握手/在线）
+	draining       atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
+	onReject       func()        // 超限/摘流拒绝连接回调（指标）
+	onPing         func()        // 服务端 ping 发送成功回调（指标）
+	allowedOrigins map[string]struct{}
 }
 
 func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub, acker Acker, log *slog.Logger, maxSubs, frameRate int, userVip repository.UserVipStore) *WSServer {
@@ -131,6 +153,32 @@ func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub,
 func (s *WSServer) WithConnectionLimit(maxConns int, onReject func()) *WSServer {
 	s.maxConns = maxConns
 	s.onReject = onReject
+	return s
+}
+
+// WithAllowedOrigins 设置 Origin 白名单（逗号分隔配置解析后传入；空表示保留默认同源检查）。
+func (s *WSServer) WithAllowedOrigins(origins []string) *WSServer {
+	clean := make(map[string]struct{}, len(origins))
+	for _, o := range origins {
+		o = strings.TrimSpace(o)
+		if o != "" {
+			clean[o] = struct{}{}
+		}
+	}
+	s.allowedOrigins = clean
+	if len(clean) > 0 {
+		s.upgrader.CheckOrigin = func(r *http.Request) bool {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				return true
+			}
+			if _, ok := clean["*"]; ok {
+				return true
+			}
+			_, ok := clean[origin]
+			return ok
+		}
+	}
 	return s
 }
 
@@ -193,15 +241,29 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// 1) 业务授权：Upgrade 阶段复核短期 access token（查询参数或子协议携带）
 	token := r.URL.Query().Get("token")
+	chosenProto := ""
 	if token == "" && len(websocket.Subprotocols(r)) > 0 {
-		token = websocket.Subprotocols(r)[0]
+		chosenProto = websocket.Subprotocols(r)[0]
+		token = chosenProto
 	}
-	userID, err := s.auth.VerifyToken(token)
+	var userID string
+	var err error
+	if ra, ok := s.auth.(interface {
+		VerifyTokenRequest(r *http.Request, token string) (string, error)
+	}); ok {
+		userID, err = ra.VerifyTokenRequest(r, token)
+	} else {
+		userID, err = s.auth.VerifyToken(token)
+	}
 	if err != nil {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	var respHeader http.Header
+	if chosenProto != "" {
+		respHeader = http.Header{"Sec-WebSocket-Protocol": []string{chosenProto}}
+	}
+	conn, err := s.upgrader.Upgrade(w, r, respHeader)
 	if err != nil {
 		return
 	}
@@ -226,20 +288,27 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		AlertCh:   make(chan wsproto.AlertPush, 256),
 		SysCh:     make(chan wsproto.SysData, 8),
 		ErrCh:     make(chan wsproto.ErrorData, 16),
+		PongCh:    make(chan struct{}, 1),
 		Done:      make(chan struct{}),
 	}
 	c.Ent.Store(domain.NewEntitlement(planType))
 	s.hub.Register(c)
-	defer func() {
-		s.hub.Unregister(c)
-		c.CloseOnceClose()
-		_ = conn.Close()
-	}()
 
 	writeDone := make(chan struct{})
 	go s.writeLoop(conn, c, writeDone)
 
-	defer func() { <-writeDone }()
+	// 清理顺序：先关闭连接（唤醒写循环/读循环）→ 等写循环退出 → 摘除 Hub 并按归零 symbol 退订。
+	defer func() {
+		c.CloseOnceClose()
+		_ = conn.Close()
+		<-writeDone
+		removed := s.hub.Unregister(c)
+		if len(removed) > 0 {
+			uctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = s.subs.Unsubscribe(uctx, removed...)
+			cancel()
+		}
+	}()
 	conn.SetReadLimit(4096)
 	readTimeout := s.readTimeout
 	if readTimeout <= 0 {
@@ -275,11 +344,19 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		switch msg.Type {
 		case wsproto.TypePing:
 			_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+			select {
+			case c.PongCh <- struct{}{}:
+			default:
+			}
 		case wsproto.TypeSub:
 			// 逐个登记实际被 Subs 接纳的 symbol（达上限时部分接纳），Hub 反向索引
 			// 与 Subs 精确同步；Redis symgw 索引只登记真实生效的键（避免幽灵路由）
 			added := make([]string, 0, len(msg.Symbols))
 			for _, sym := range msg.Symbols {
+				if !symKeyPattern.MatchString(sym) {
+					sendWSError(c, 40001, "invalid symbol: "+sym)
+					continue
+				}
 				if c.Subs.Has(sym) {
 					continue
 				}
@@ -290,8 +367,10 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 				added = append(added, sym)
 			}
 			if len(added) > 0 {
-				s.hub.LinkSym(c, added...)
-				_ = s.subs.Subscribe(ctx, added...)
+				newly := s.hub.LinkSym(c, added...)
+				if len(newly) > 0 {
+					_ = s.subs.Subscribe(ctx, newly...)
+				}
 				s.log.Info("sub registered", "user_id", userID, "syms", added)
 			}
 			// channels 订阅（docs/04 §7 B21 启用预埋字段）：kline@<period_min>，quote@3s 为默认行为无需注册
@@ -307,15 +386,25 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 				}
 			}
 		case wsproto.TypeUnsub:
-			c.Subs.Remove(msg.Symbols...)
-			s.hub.UnlinkSym(c, msg.Symbols...)
-			_ = s.subs.Unsubscribe(ctx, msg.Symbols...)
+			valid := make([]string, 0, len(msg.Symbols))
+			for _, sym := range msg.Symbols {
+				if symKeyPattern.MatchString(sym) {
+					valid = append(valid, sym)
+				}
+			}
+			if len(valid) > 0 {
+				c.Subs.Remove(valid...)
+				removed := s.hub.UnlinkSym(c, valid...)
+				if len(removed) > 0 {
+					_ = s.subs.Unsubscribe(ctx, removed...)
+				}
+			}
 			for _, ch := range msg.Channel {
 				c.KlineSubs.Remove(klinePeriodOf(ch))
 			}
 		case wsproto.TypeAck:
 			if msg.DeliveryID != "" {
-				s.acker.AckAsync(msg.DeliveryID)
+				s.acker.AckAsync(msg.DeliveryID, c.UserID)
 			}
 		default:
 			sendWSError(c, 40001, "unsupported message type: "+msg.Type)
@@ -325,10 +414,14 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 
 // writeLoop 写循环：告警高优先级通道 + 周期行情合并帧（丢旧保新，B22 per-conn 差频）。
 func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done chan<- struct{}) {
-	defer close(done)
+	defer func() {
+		c.CloseOnceClose()
+		_ = conn.Close()
+		close(done)
+	}()
 	// B22 差频：quote 合并帧周期按权益（free 10s / vip 3s），复核器更新后下轮生效。
 	// 复用单 Timer（每轮 Reset）而非 time.After：20 万连接目标下逐轮分配一次性
-	// timer 的 GC 压力不可忽略；Reset 前排空保证权益动态切换即时生效。
+	// timer 的 GC 压力不可忽略。
 	timer := time.NewTimer(c.Ent.Load().QuoteInterval)
 	defer timer.Stop()
 	var pingC <-chan time.Time
@@ -341,6 +434,10 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 		select {
 		case <-c.Done:
 			return
+		case <-c.PongCh:
+			if !s.write(conn, wsproto.TypePong, nil) {
+				return
+			}
 		case <-pingC:
 			if !s.ping(conn) {
 				return
@@ -362,18 +459,14 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 				return
 			}
 		case <-timer.C:
+			// 行情定时器仅在自身到期分支重置：任何其他事件都不得推迟/重置行情发送，
+			// 否则高频告警/K线事件会饿死行情帧。
 			quotes := c.Quotes.Drain()
 			if len(quotes) > 0 && !s.write(conn, wsproto.TypeQuote, quotes) {
 				return
 			}
+			timer.Reset(c.Ent.Load().QuoteInterval)
 		}
-		if !timer.Stop() { // 周期重置：每轮按当前权益档位刷新间隔
-			select { // 已触发则排空残留值，避免下轮立即空转
-			case <-timer.C:
-			default:
-			}
-		}
-		timer.Reset(c.Ent.Load().QuoteInterval)
 	}
 }
 
@@ -401,6 +494,9 @@ func (s *WSServer) write(conn *websocket.Conn, typ string, data any) bool {
 	}
 	return ok
 }
+
+// symKeyPattern 订阅键白名单：market:symbol（market 为大写枚举，symbol 1..32 位安全字符）。
+var symKeyPattern = regexp.MustCompile(`^[A-Z0-9_]+:[A-Za-z0-9._-]{1,32}$`)
 
 // klineChannelPeriods channels 命名（docs/04 §7 B21）：kline@<period_min>。
 // 值 = 分钟数；未列入枚举的周期返回 false（忽略该 channel）。

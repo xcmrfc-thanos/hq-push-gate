@@ -182,3 +182,32 @@ func TestSubsLimitPartialThenStop(t *testing.T) {
 		t.Fatalf("expect over-limit symbol not dispatched, got %d", n)
 	}
 }
+
+func TestLinkUnlinkReturnRefCountTransitions(t *testing.T) {
+	h := newTestHub()
+	a, b := newDispatchConn("01900000-0000-7000-8000-000000000031"), newDispatchConn("01900000-0000-7000-8000-000000000032")
+	h.Register(a)
+	h.Register(b)
+
+	if added := h.LinkSym(a, "m:600000"); len(added) != 1 || added[0] != "m:600000" {
+		t.Fatalf("first link should report 0->1 added, got %v", added)
+	}
+	if added := h.LinkSym(b, "m:600000"); len(added) != 0 {
+		t.Fatalf("second link on same instance must not report added, got %v", added)
+	}
+	if removed := h.UnlinkSym(a, "m:600000"); len(removed) != 0 {
+		t.Fatalf("unlink with remaining conn must not report removed, got %v", removed)
+	}
+	if removed := h.UnlinkSym(b, "m:600000"); len(removed) != 1 || removed[0] != "m:600000" {
+		t.Fatalf("last unlink should report removed, got %v", removed)
+	}
+
+	// Unregister 返回引用计数归零的 symbol
+	a.Subs.Add("m:000001")
+	if added := h.LinkSym(a, "m:000001"); len(added) != 1 {
+		t.Fatalf("link expected added, got %v", added)
+	}
+	if removed := h.Unregister(a); len(removed) != 1 || removed[0] != "m:000001" {
+		t.Fatalf("unregister should report removed symbol, got %v", removed)
+	}
+}

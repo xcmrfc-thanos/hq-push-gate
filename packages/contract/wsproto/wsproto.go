@@ -76,11 +76,10 @@ type ErrorData struct {
 	Msg  string `json:"msg"`
 }
 
-// Encode 服务端消息编码。
+// Encode 服务端消息编码（单次结构体 json.Marshal，减少高频行情帧的中间分配）。
 func Encode(typ string, data any) ([]byte, error) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(ServerMsg{Type: typ, Data: raw})
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		Data any    `json:"data,omitempty"`
+	}{Type: typ, Data: data})
 }

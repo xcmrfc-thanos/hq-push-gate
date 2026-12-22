@@ -20,6 +20,7 @@ type Conn struct {
 	KlineSubs *domain.KlinePeriods   // K 线周期订阅（channels kline@1m 等）
 	SysCh     chan wsproto.SysData
 	ErrCh     chan wsproto.ErrorData // 非法帧/越权订阅错误提示通道（docs/11 §2.3）
+	PongCh    chan struct{}          // 应用层 ping → pong 帧触发（cap=1 非阻塞）
 	Done      chan struct{}
 	CloseOnce sync.Once
 	Ent       atomic.Pointer[domain.Entitlement] // B22 行情权益快照（atomic 整值替换：建连 Store，复核器周期更新；读用 Load）
@@ -58,7 +59,8 @@ func (h *Hub) Register(c *Conn) {
 	h.total.Add(1)
 }
 
-func (h *Hub) Unregister(c *Conn) {
+// Unregister 摘除连接并返回本实例引用计数归零（不再有任何连接订阅）的 symbol。
+func (h *Hub) Unregister(c *Conn) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if set, ok := h.conns[c.UserID]; ok {
@@ -67,44 +69,60 @@ func (h *Hub) Unregister(c *Conn) {
 			delete(h.conns, c.UserID)
 		}
 	}
+	var removed []string
 	// 反向索引摘除：调用方保证此时该连接的读循环已退出，Subs 不再变更
 	for _, k := range c.Subs.List() {
 		if conns, ok := h.symIndex[k]; ok {
 			delete(conns, c)
 			if len(conns) == 0 {
 				delete(h.symIndex, k)
+				removed = append(removed, k)
 			}
 		}
 	}
 	h.total.Add(-1)
+	return removed
 }
 
 // LinkSym 反向索引登记：serveConn 在 Subs 实际接纳后调用，键与 Subs 精确一致。
-func (h *Hub) LinkSym(c *Conn, symKeys ...string) {
+// 返回本实例上首次从 0→1（此前无任何连接订阅）的 symbol 列表。
+func (h *Hub) LinkSym(c *Conn, symKeys ...string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var added []string
 	for _, k := range symKeys {
 		set, ok := h.symIndex[k]
 		if !ok {
 			set = make(map[*Conn]struct{})
 			h.symIndex[k] = set
 		}
+		if len(set) == 0 {
+			added = append(added, k)
+		}
 		set[c] = struct{}{}
 	}
+	return added
 }
 
 // UnlinkSym 反向索引摘除（幂等，未登记键安全）。
-func (h *Hub) UnlinkSym(c *Conn, symKeys ...string) {
+// 返回本实例引用计数归零的 symbol 列表。
+func (h *Hub) UnlinkSym(c *Conn, symKeys ...string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	var removed []string
 	for _, k := range symKeys {
 		if conns, ok := h.symIndex[k]; ok {
+			if _, subscribed := conns[c]; !subscribed {
+				continue
+			}
 			delete(conns, c)
 			if len(conns) == 0 {
 				delete(h.symIndex, k)
+				removed = append(removed, k)
 			}
 		}
 	}
+	return removed
 }
 
 // Count 当前实例连接数。

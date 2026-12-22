@@ -27,6 +27,22 @@ import (
 	"github.com/hqpush/gate/services/quote-push/internal/repository"
 )
 
+// protoPublisher 发布抽象（*kafkax.Writer 实现；单测可注入 fake）。
+type protoPublisher interface {
+	PublishProto(ctx context.Context, topic, key string, msg proto.Message) error
+	PublishProtoBatch(ctx context.Context, topic string, records []kafkax.ProtoRecord) error
+}
+
+// snapshotStore 快照写入抽象（*repository.RedisStore 实现；单测可注入 fake）。
+type snapshotStore interface {
+	WriteSnapshots(ctx context.Context, ticks []*hqv1.Tick) error
+}
+
+// incKlinePublished 记录 K 线推送指标（按槽位 key 打点）。
+func incKlinePublished(m *prometheus.CounterVec, key string) {
+	m.WithLabelValues(key).Inc()
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -60,6 +76,7 @@ func main() {
 	routeErrs := metrics.Counter("quote_push_route_errors_total", "路由解析失败次数")
 	klineConsumed := metrics.Counter("quote_push_klines_consumed_total", "消费的闭合 K 线数")
 	klinePublished := metrics.Counter("quote_push_kline_ws_push_total", "K 线写入 ws_push 条数", "slot")
+	klineCurErrs := metrics.Counter("quote_push_kline_cur_write_errors_total", "Redis kline:cur 写失败次数")
 
 	// 行情合并窗口 flush
 	flushDone := make(chan struct{})
@@ -90,20 +107,25 @@ func main() {
 	consumeDone := make(chan struct{})
 	go func() {
 		defer close(consumeDone)
-		defer func() { // 退出冲刷：最后一窗的 offset 先提交再关 reader（defer 声明在 reader.Close 之后，先执行）
-			if msgs := pending.Take(); len(msgs) > 0 {
-				commitWithTimeout(reader, msgs, log)
-			}
-		}()
+		backoff := 100 * time.Millisecond
 		for {
 			m, err := reader.FetchMessage(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				log.Error("fetch tick failed", "err", err)
+				log.Error("fetch tick failed", "err", err, "backoff", backoff)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				if backoff < 2*time.Second {
+					backoff *= 2
+				}
 				continue
 			}
+			backoff = 100 * time.Millisecond
 			var t hqv1.Tick
 			if err := proto.Unmarshal(m.Value, &t); err != nil {
 				log.Error("bad tick payload", "err", err)
@@ -145,17 +167,29 @@ func main() {
 		defer close(klineDone)
 		reader := kafkax.NewReader(kafkax.ReaderConfig{
 			Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-kline", Topic: contract.TopicSnapshotKline,
+			StartFromLatest: true,
 		})
 		defer reader.Close()
+		backoff := 100 * time.Millisecond
 		for {
 			m, err := reader.FetchMessage(ctx)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				log.Error("fetch kline failed", "err", err)
+				log.Error("fetch kline failed", "err", err, "backoff", backoff)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(backoff):
+				}
+				if backoff < 2*time.Second {
+					backoff *= 2
+				}
 				continue
 			}
+			backoff = 100 * time.Millisecond
+			msgCtx := kafkax.ContextWithTrace(ctx, m)
 			var k hqv1.Kline
 			if err := proto.Unmarshal(m.Value, &k); err != nil {
 				log.Error("bad kline payload", "err", err)
@@ -164,41 +198,49 @@ func main() {
 			}
 			klineConsumed.WithLabelValues().Inc()
 			symKey := k.Market.String() + ":" + k.Symbol
-			_ = store.WriteKlineCur(ctx, k.Market.String(), k.Symbol, int(k.PeriodMin), m.Value)
+			if err := store.WriteKlineCur(msgCtx, k.Market.String(), k.Symbol, int(k.PeriodMin), m.Value); err != nil {
+				klineCurErrs.WithLabelValues().Inc()
+				obs.LoggerWithTrace(msgCtx, log).Error("write kline cur failed",
+					"market", k.Market.String(), "symbol", k.Symbol, "period", k.PeriodMin, "err", err)
+			}
 			var targets map[string][]application.Target
 			for {
 				var err error
-				targets, err = router.Resolve(ctx, []string{symKey})
+				targets, err = router.Resolve(msgCtx, []string{symKey})
 				if err == nil {
 					break
 				}
-				if ctx.Err() != nil {
+				if msgCtx.Err() != nil {
 					return
 				}
 				routeErrs.WithLabelValues().Inc()
 				log.Error("resolve kline route failed, retrying", "err", err)
 				select {
-				case <-ctx.Done():
+				case <-msgCtx.Done():
 					return
 				case <-time.After(500 * time.Millisecond):
 				}
 			}
 			publishOK := true
+			traceID := k.GetTraceId()
+			if traceID == "" {
+				traceID = obs.TraceFromCtx(msgCtx)
+			}
 			for _, tgt := range targets[symKey] {
 				key := strconv.FormatUint(uint64(tgt.GatewaySlot), 10)
 				wsMsg := &hqv1.WsPushMsg{
 					GatewayId:   tgt.GatewayID,
 					GatewaySlot: tgt.GatewaySlot,
-					TraceId:     k.GetTraceId(),
+					TraceId:     traceID,
 					Payload:     &hqv1.WsPushMsg_Kline{Kline: &k},
 				}
-				if err := publishWithRetry(ctx, writer, kafkaBreaker, contract.TopicWsPush, key, wsMsg, log); err != nil {
+				if err := publishWithRetry(msgCtx, writer, kafkaBreaker, contract.TopicWsPush, key, wsMsg, log); err != nil {
 					// ctx 取消退出：不提交当前 offset，重启后重放（ws 客户端按 bar 幂等覆盖）
 					publishOK = false
 					break
 				}
 				published.WithLabelValues(key).Inc()
-				klinePublished.WithLabelValues().Inc()
+				incKlinePublished(klinePublished, key)
 			}
 			if !publishOK {
 				return
@@ -225,6 +267,7 @@ func main() {
 
 	<-ctx.Done()
 	_ = srv.Close()
+	// 退出顺序：先停消费循环 → 执行最后一次 flush() 冲刷残留窗口 → 再提交 pending offset。
 	select {
 	case <-consumeDone:
 	case <-time.After(5 * time.Second):
@@ -238,6 +281,12 @@ func main() {
 	case <-time.After(2 * time.Second):
 	}
 	<-flushDone
+	fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	flush(fctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log)
+	cancel()
+	if msgs := pending.Take(); len(msgs) > 0 {
+		commitWithTimeout(reader, msgs, log)
+	}
 	log.Info("quote-push stopped")
 }
 
@@ -255,7 +304,7 @@ func commitWithTimeout(reader *kafka.Reader, msgs []kafka.Message, log *slog.Log
 }
 
 // publishWithRetry 发布失败原地退避重试直到成功或 ctx 取消：Kafka 瞬断时不跳过消息/静默丢 K 线。
-func publishWithRetry(ctx context.Context, w *kafkax.Writer, breaker *resilience.Breaker, topic, key string, msg proto.Message, log *slog.Logger) error {
+func publishWithRetry(ctx context.Context, w protoPublisher, breaker *resilience.Breaker, topic, key string, msg proto.Message, log *slog.Logger) error {
 	backoff := 200 * time.Millisecond
 	for {
 		err := breaker.Do(ctx, func(cctx context.Context) error {
@@ -318,8 +367,8 @@ func flush(
 	ctx context.Context,
 	merger *application.Merger,
 	router *application.Router,
-	store *repository.RedisStore,
-	writer *kafkax.Writer,
+	store snapshotStore,
+	writer protoPublisher,
 	breaker *resilience.Breaker,
 	published *prometheus.CounterVec,
 	snapErrs, routeErrs *prometheus.CounterVec,
@@ -355,28 +404,64 @@ func flush(
 		return
 	}
 	batches := router.Fanout(ticks, targetsBySym)
+	if len(batches) == 0 {
+		return
+	}
+	records := make([]kafkax.ProtoRecord, 0, len(batches))
+	keys := make([]string, 0, len(batches))
+	batchCtx := ctx
 	for tgt, bt := range batches {
 		key := strconv.FormatUint(uint64(tgt.GatewaySlot), 10)
 		// 批次 trace：首条 tick 的 trace_id（合并窗口内多链路时为尽力传播）
-		batchCtx := ctx
+		traceID := ""
 		if len(bt) > 0 {
 			if tr := traceByTick[bt[0]]; tr != "" {
-				batchCtx = obs.WithTrace(ctx, tr)
+				traceID = tr
+				if obs.TraceFromCtx(batchCtx) == "" {
+					batchCtx = obs.WithTrace(batchCtx, tr)
+				}
 			}
 		}
-		traceID := obs.TraceFromCtx(batchCtx)
 		wsMsg := &hqv1.WsPushMsg{
 			GatewayId:   tgt.GatewayID,
 			GatewaySlot: tgt.GatewaySlot,
 			TraceId:     traceID,
 			Payload:     &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: bt}},
 		}
-		if err := breaker.Do(batchCtx, func(cctx context.Context) error {
-			return writer.PublishProto(cctx, contract.TopicWsPush, key, wsMsg)
-		}); err != nil {
-			obs.LoggerWithTrace(batchCtx, log).Error("publish ws_push failed", "slot", tgt.GatewaySlot, "err", err)
-			continue
-		}
+		records = append(records, kafkax.ProtoRecord{Key: key, Msg: wsMsg})
+		keys = append(keys, key)
+	}
+	if err := publishBatchWithRetry(batchCtx, writer, breaker, contract.TopicWsPush, records, log); err != nil {
+		obs.LoggerWithTrace(batchCtx, log).Error("publish ws_push batch failed", "count", len(records), "err", err)
+		return
+	}
+	for _, key := range keys {
 		published.WithLabelValues(key).Inc()
+	}
+}
+
+// publishBatchWithRetry 批量发布失败原地指数退避重试直到成功或 ctx 取消（保留熔断保护）。
+func publishBatchWithRetry(ctx context.Context, w protoPublisher, breaker *resilience.Breaker, topic string, records []kafkax.ProtoRecord, log *slog.Logger) error {
+	if len(records) == 0 {
+		return nil
+	}
+	backoff := 200 * time.Millisecond
+	for {
+		err := breaker.Do(ctx, func(cctx context.Context) error {
+			return w.PublishProtoBatch(cctx, topic, records)
+		})
+		if err == nil {
+			return nil
+		}
+		obs.LoggerWithTrace(ctx, log).Error("publish ws_push batch failed, retrying",
+			"topic", topic, "count", len(records), "err", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(backoff):
+		}
+		if backoff < 5*time.Second {
+			backoff *= 2
+		}
 	}
 }
