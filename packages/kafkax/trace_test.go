@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/hqpush/gate/packages/obs"
 )
@@ -49,5 +50,52 @@ func TestTraceHeadersEmitsBothHeaders(t *testing.T) {
 	}
 	if !seenX || !seenTP {
 		t.Fatalf("expected x-trace-id and traceparent headers, got %+v", hdrs)
+	}
+}
+
+func TestTraceHeadersCopiesCallerSlice(t *testing.T) {
+	ctx := obs.WithTrace(context.Background(), "abc123")
+	base := make([]kafka.Header, 1, 4)
+	base[0] = kafka.Header{Key: "x-existing", Value: []byte("keep")}
+	out := traceHeaders(ctx, base)
+	if len(base) != 1 || base[0].Key != "x-existing" {
+		t.Fatalf("caller slice header mutated: %+v", base)
+	}
+	spare := base[:cap(base)]
+	if spare[1].Key != "" || spare[2].Key != "" {
+		t.Fatalf("caller backing array was reused: %+v", spare)
+	}
+	if len(out) != 3 || out[0].Key != "x-existing" {
+		t.Fatalf("unexpected trace headers: %+v", out)
+	}
+}
+
+func TestTraceHeadersRespectsSamplingFlags(t *testing.T) {
+	traceID := trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanID := trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	for _, tc := range []struct {
+		name  string
+		flags trace.TraceFlags
+		want  string
+	}{
+		{"sampled", trace.FlagsSampled, "-01"},
+		{"unsampled", 0, "-00"},
+	} {
+		sc := trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: tc.flags,
+			Remote:     true,
+		})
+		ctx := obs.WithTrace(trace.ContextWithSpanContext(context.Background(), sc), "abc123")
+		var tp string
+		for _, h := range traceHeaders(ctx, nil) {
+			if h.Key == obs.TraceparentHeader {
+				tp = string(h.Value)
+			}
+		}
+		if !strings.HasSuffix(tp, tc.want) {
+			t.Fatalf("%s: traceparent %q should end with %q", tc.name, tp, tc.want)
+		}
 	}
 }

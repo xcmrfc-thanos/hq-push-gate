@@ -77,6 +77,7 @@ func (k *Writer) PublishProtoBatch(ctx context.Context, topic string, records []
 		attribute.String("messaging.destination.name", topic),
 		attribute.Int("messaging.batch.message_count", len(records)))
 	defer span.End()
+	baseHdrs := traceHeaders(ctx, nil)
 	msgs := make([]kafka.Message, 0, len(records))
 	for _, r := range records {
 		val, err := proto.Marshal(r.Msg)
@@ -86,7 +87,7 @@ func (k *Writer) PublishProtoBatch(ctx context.Context, topic string, records []
 			return fmt.Errorf("marshal %T: %w", r.Msg, err)
 		}
 		msgs = append(msgs, kafka.Message{
-			Topic: topic, Key: []byte(r.Key), Value: val, Headers: traceHeaders(ctx, nil),
+			Topic: topic, Key: []byte(r.Key), Value: val, Headers: baseHdrs,
 		})
 	}
 	err := k.w.WriteMessages(ctx, msgs...)
@@ -113,6 +114,7 @@ func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte
 }
 
 // traceHeaders 将 context 中的 trace_id 追加为消息头（X-Trace-Id + W3C traceparent，已有不覆盖）。
+// 返回新切片，绝不复用或修改调用方传入的切片底层数组。
 func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 	id := obs.TraceFromCtx(ctx)
 	if id == "" {
@@ -127,14 +129,15 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 			hasTP = true
 		}
 	}
-	out := hdrs
+	out := make([]kafka.Header, len(hdrs), len(hdrs)+2)
+	copy(out, hdrs)
 	if !hasX {
 		out = append(out, kafka.Header{Key: obs.TraceHeader, Value: []byte(id)})
 	}
 	if !hasTP {
 		tp := obs.TraceparentValue(id)
 		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-			tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-01"
+			tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-" + sc.TraceFlags().String()
 		}
 		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(tp)})
 	}
@@ -172,15 +175,21 @@ func (k *Writer) Close() error { return k.w.Close() }
 
 // DeadLetter 将失败消息转投死信 Topic，附加来源与错误头，保证可观测、可重放、可审计。
 func (k *Writer) DeadLetter(ctx context.Context, sourceTopic string, orig kafka.Message, reason error) {
-	hdrs := append(orig.Headers[:0:0],
+	reasonStr := "unknown"
+	if reason != nil {
+		reasonStr = reason.Error()
+	}
+	hdrs := append(orig.Headers[:len(orig.Headers):len(orig.Headers)],
 		kafka.Header{Key: "x-source-topic", Value: []byte(sourceTopic)},
-		kafka.Header{Key: "x-reason", Value: []byte(reason.Error())},
+		kafka.Header{Key: "x-reason", Value: []byte(reasonStr)},
 		kafka.Header{Key: "x-deadline", Value: []byte(time.Now().UTC().Format(time.RFC3339))},
 	)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := k.PublishRaw(ctx, contract.TopicDeadLetter, string(orig.Key), orig.Value, hdrs...); err != nil {
-		k.log.Error("publish dead letter failed", "source", sourceTopic, "err", err)
+		if k.log != nil {
+			k.log.Error("publish dead letter failed", "source", sourceTopic, "err", err)
+		}
 	}
 }
 
@@ -189,8 +198,7 @@ type ReaderConfig struct {
 	Brokers []string
 	Group   string // 消费组（组消费模式必填）
 	Topic   string
-	Slot    int  // >=0 表示手动消费 ws_push 的该分区（槽位）
-	First   bool // true 从最早 offset 开始
+	Slot    int // >=0 表示手动消费 ws_push 的该分区（槽位）
 	// StartFromLatest 首次建组/无已提交 offset 时从最新开始，避免回放保留期内历史；
 	// 已有组提交 offset 时仍以已提交 offset 为准（由 kafka-go 处理）。
 	StartFromLatest bool
@@ -214,12 +222,17 @@ func NewReader(cfg ReaderConfig) *kafka.Reader {
 
 // NewSlotReader 创建 ws_push 单分区手动消费 Reader（槽位租约持有者专用）。
 // offset 管理由调用方负责（Redis 提交），保证实例重启后从上次进度继续。
-func NewSlotReader(cfg ReaderConfig, startOffset int64) *kafka.Reader {
-	return kafka.NewReader(kafka.ReaderConfig{
+func NewSlotReader(cfg ReaderConfig, startOffset int64) (*kafka.Reader, error) {
+	r := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:   cfg.Brokers,
 		Topic:     cfg.Topic,
 		Partition: cfg.Slot,
 		MinBytes:  1,
 		MaxBytes:  10e6,
 	})
+	if err := r.SetOffset(startOffset); err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
 }

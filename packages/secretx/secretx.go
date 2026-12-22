@@ -8,6 +8,7 @@
 package secretx
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -16,9 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // Prefix 密文格式版本前缀。
@@ -116,6 +119,7 @@ func (r *KeyRing) Encrypt(plaintext string) (string, error) {
 }
 
 // Decrypt 按 kid 选钥解密；篡改/错钥/未知 kid 一律 ErrSecret。
+// 兼容带/不带 `=` 填充的 Base64URL（Go/Python/Java 统一互通，契约 K1）。
 func (r *KeyRing) Decrypt(token string) (string, error) {
 	parts := strings.SplitN(token, ":", 3)
 	if len(parts) != 3 || parts[0] != Prefix {
@@ -126,7 +130,7 @@ func (r *KeyRing) Decrypt(token string) (string, error) {
 	if !ok {
 		return "", ErrSecret
 	}
-	blob, err := base64.URLEncoding.DecodeString(b64)
+	blob, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(b64, "="))
 	if err != nil || len(blob) <= nonceLen {
 		return "", ErrSecret
 	}
@@ -151,26 +155,171 @@ func MaskSecret(s string) string {
 
 // ValidateBaseURL 结构化 SSRF 防护（写入与读取双侧调用）：仅 http/https；
 // 拒绝环回/私有/保留地址与 localhost 变体。只做结构与 IP 字面量校验（不解析 DNS，
-// DNS 重绑定层由部署侧出口策略兜底，docs/11 §7.2 注）。
+// DNS 重绑定层由 SafeDialContext 兜底）。
 func ValidateBaseURL(raw string) (string, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", fmt.Errorf("%w: base_url must be absolute http/https", ErrSecret)
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
+	if u.User != nil {
+		return "", fmt.Errorf("%w: base_url userinfo rejected: %s", ErrSecret, raw)
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
 		return "", fmt.Errorf("%w: base_url host rejected: %s", ErrSecret, raw)
 	}
-	if ip := net.ParseIP(host); ip != nil && !isGlobalIP(ip) {
-		return "", fmt.Errorf("%w: base_url private/reserved address rejected: %s", ErrSecret, raw)
+	if ip := net.ParseIP(host); ip != nil {
+		if !IsPublicIP(ip) {
+			return "", fmt.Errorf("%w: base_url private/reserved address rejected: %s", ErrSecret, raw)
+		}
+	} else if isNumericIPVariant(host) {
+		return "", fmt.Errorf("%w: base_url numeric/hex/octal host rejected: %s", ErrSecret, raw)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-// isGlobalIP 近似判定：排除环回/私有/链路本地/组播/未指定。
-func isGlobalIP(ip net.IP) bool {
-	return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() &&
-		!ip.IsLinkLocalMulticast() && !ip.IsMulticast() && !ip.IsUnspecified()
+// isNumericIPVariant 识别 inet_aton 风格数字/十六进制/八进制 IP 变形主机名
+// （如 2130706433、0x7f000001、0177.0.0.1、127.1），防止解析器将其还原为内网 IP。
+func isNumericIPVariant(host string) bool {
+	if host == "" {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+		if strings.HasPrefix(label, "0x") {
+			if len(label) <= 2 || !isHexString(label[2:]) {
+				return false
+			}
+			continue
+		}
+		for i := 0; i < len(label); i++ {
+			if label[i] < '0' || label[i] > '9' {
+				return false
+			}
+		}
+	}
+	return len(labels) > 0
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// blockedExtraCIDRs 补充 IsPublicIP 拒绝段：CGNAT（含阿里云元数据 100.100.100.200）、
+// "本网络"保留段、IETF 协议分配、基准测试网与保留/广播段。
+var blockedExtraCIDRs = []*net.IPNet{
+	mustCIDR("100.64.0.0/10"),
+	mustCIDR("0.0.0.0/8"),
+	mustCIDR("192.0.0.0/24"),
+	mustCIDR("198.18.0.0/15"),
+	mustCIDR("240.0.0.0/4"),
+}
+
+func mustCIDR(cidr string) *net.IPNet {
+	_, network, err := net.ParseCIDR(cidr)
+	if err != nil {
+		panic("secretx: invalid CIDR " + cidr + ": " + err.Error())
+	}
+	return network
+}
+
+// IsPublicIP 判定目标 IP 是否允许作为出站访问地址：先归一化 IPv4-mapped IPv6，
+// 再拒绝环回/私网/链路本地/组播/未指定/CGNAT/保留与基准测试网段。
+func IsPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, network := range blockedExtraCIDRs {
+		if network.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+// SafeDialContext 构造带 SSRF 防护与 DNS Rebinding 免疫的 DialContext：
+// 先解析全部目标 IP 并逐一校验 IsPublicIP（任一不合规立即 ErrSecret），
+// 再仅用已校验的 IP 字面量发起连接，杜绝 TOCTOU 重绑定。
+func SafeDialContext(base *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if base == nil {
+		base = &net.Dialer{}
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid dial address %q", ErrSecret, addr)
+		}
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("%w: resolve %s: %v", ErrSecret, host, err)
+		}
+		if len(addrs) == 0 {
+			return nil, fmt.Errorf("%w: no address resolved for %s", ErrSecret, host)
+		}
+		for _, ipAddr := range addrs {
+			if !IsPublicIP(ipAddr.IP) {
+				return nil, fmt.Errorf("%w: non-public dial target %s", ErrSecret, ipAddr.IP.String())
+			}
+		}
+		var lastErr error
+		for _, ipAddr := range addrs {
+			conn, err := base.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = ErrSecret
+		}
+		return nil, lastErr
+	}
+}
+
+// SafeHTTPClient 返回禁用自动重定向且所有出站连接均经 SafeDialContext 校验的 HTTP 客户端。
+func SafeHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		DialContext:           SafeDialContext(dialer),
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   20,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {

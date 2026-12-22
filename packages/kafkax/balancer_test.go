@@ -20,7 +20,7 @@ func ids(n int) []int {
 func TestSlotAwareBalancerExactPartition(t *testing.T) {
 	b := NewSlotAwareBalancer()
 	for slot := uint32(0); slot < contract.WsPushSlots; slot++ {
-		msg := kafka.Message{Key: []byte(itoaSlot(slot))}
+		msg := kafka.Message{Topic: contract.TopicWsPush, Key: []byte(itoaSlot(slot))}
 		if got := b.Balance(msg, ids(contract.WsPushSlots)...); int(slot) != got {
 			t.Fatalf("slot %d should map to partition %d, got %d", slot, slot, got)
 		}
@@ -29,7 +29,7 @@ func TestSlotAwareBalancerExactPartition(t *testing.T) {
 
 func TestSlotAwareBalancerFallbackHash(t *testing.T) {
 	b := NewSlotAwareBalancer()
-	msg := kafka.Message{Key: []byte("A_SHARE:600000")}
+	msg := kafka.Message{Topic: contract.TopicTickRaw, Key: []byte("A_SHARE:600000")}
 	got := b.Balance(msg, ids(contract.WsPushSlots)...)
 	if got < 0 || got >= contract.WsPushSlots {
 		t.Fatalf("partition out of range: %d", got)
@@ -43,9 +43,25 @@ func TestSlotAwareBalancerFallbackHash(t *testing.T) {
 		t.Fatalf("fallback partition out of range: %d", got24)
 	}
 	// 非数字 key（如 gateway_id）不得映射到槽位分区
-	gwKey := b.Balance(kafka.Message{Key: []byte("ws-xc-xps15")}, ids(contract.WsPushSlots)...)
+	gwKey := b.Balance(kafka.Message{Topic: contract.TopicWsPush, Key: []byte("ws-xc-xps15")}, ids(contract.WsPushSlots)...)
 	if gwKey < 0 || gwKey >= contract.WsPushSlots {
 		t.Fatalf("gateway key partition out of range: %d", gwKey)
+	}
+}
+
+// 非 ws_push 的 64 分区 topic 即使使用纯数字 key 也必须走 FNV-1a 哈希，
+// 不能误判为槽位直达路由。
+func TestSlotAwareBalancerNonWsPushNumericKeyUsesHash(t *testing.T) {
+	b := NewSlotAwareBalancer()
+	fallback := &kafka.Hash{}
+	partitions := ids(contract.WsPushSlots)
+	for slot := uint32(0); slot < contract.WsPushSlots; slot++ {
+		msg := kafka.Message{Topic: contract.TopicTickRaw, Key: []byte(itoaSlot(slot))}
+		want := fallback.Balance(msg, partitions...)
+		got := b.Balance(msg, partitions...)
+		if got != want {
+			t.Fatalf("non-ws_push numeric key %d: got partition %d, want hash %d", slot, got, want)
+		}
 	}
 }
 

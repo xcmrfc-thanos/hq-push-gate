@@ -1,10 +1,15 @@
 package secretx
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func testRing(t *testing.T, kid string) *KeyRing {
@@ -128,5 +133,99 @@ func TestValidateBaseURL(t *testing.T) {
 		if _, err := ValidateBaseURL(bad); err == nil {
 			t.Fatalf("%q must be rejected", bad)
 		}
+	}
+}
+
+func TestDecryptUnpaddedBase64(t *testing.T) {
+	r := testRing(t, "k1")
+	plaintext := "sk-" + strings.Repeat("a", 64) // 67 字节
+	token, err := r.Encrypt(plaintext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.SplitN(token, ":", 3)
+	if len(parts) != 3 || !strings.HasSuffix(parts[2], "=") {
+		t.Fatalf("expected padded ciphertext from Encrypt, got %q", token)
+	}
+	unpadded := parts[0] + ":" + parts[1] + ":" + strings.TrimRight(parts[2], "=")
+	if strings.HasSuffix(unpadded, "=") {
+		t.Fatalf("token must not keep padding: %q", unpadded)
+	}
+	got, err := r.Decrypt(unpadded)
+	if err != nil || got != plaintext {
+		t.Fatalf("decrypt unpadded: %q %v", got, err)
+	}
+	// 带填充仍兼容。
+	if got, err := r.Decrypt(token); err != nil || got != plaintext {
+		t.Fatalf("decrypt padded: %q %v", got, err)
+	}
+}
+
+func TestIsPublicIP_BlocksCGNATAndMappedV6(t *testing.T) {
+	for _, raw := range []string{
+		"100.100.100.200",
+		"100.64.0.1",
+		"::ffff:127.0.0.1",
+		"::ffff:100.100.100.200",
+		"169.254.169.254",
+		"10.0.0.1",
+		"127.0.0.1",
+		"192.168.1.1",
+		"0.0.0.0",
+		"224.0.0.1",
+		"240.0.0.1",
+	} {
+		ip := net.ParseIP(raw)
+		if ip == nil {
+			t.Fatalf("parse %q failed", raw)
+		}
+		if IsPublicIP(ip) {
+			t.Fatalf("IsPublicIP(%s) must be false", raw)
+		}
+	}
+	if !IsPublicIP(net.ParseIP("8.8.8.8")) {
+		t.Fatal("IsPublicIP(8.8.8.8) must be true")
+	}
+	if IsPublicIP(nil) {
+		t.Fatal("IsPublicIP(nil) must be false")
+	}
+}
+
+func TestValidateBaseURL_RejectsNumericIPAndUserinfo(t *testing.T) {
+	for _, bad := range []string{
+		"https://2130706433",
+		"https://0x7f000001",
+		"https://0177.0.0.1",
+		"https://user:pass@example.com",
+		"https://user@example.com",
+		"https://svc.internal/v1",
+	} {
+		if _, err := ValidateBaseURL(bad); !errors.Is(err, ErrSecret) {
+			t.Fatalf("%q must be rejected with ErrSecret, got %v", bad, err)
+		}
+	}
+}
+
+func TestSafeDialContext_BlocksLocalhost(t *testing.T) {
+	dial := SafeDialContext(&net.Dialer{Timeout: time.Second})
+	for _, addr := range []string{"127.0.0.1:443", "localhost:443"} {
+		conn, err := dial(context.Background(), "tcp", addr)
+		if conn != nil {
+			_ = conn.Close()
+			t.Fatalf("%s must not dial", addr)
+		}
+		if !errors.Is(err, ErrSecret) {
+			t.Fatalf("%s expected ErrSecret, got %v", addr, err)
+		}
+	}
+}
+
+func TestSafeHTTPClientNoRedirect(t *testing.T) {
+	c := SafeHTTPClient(2 * time.Second)
+	if c.CheckRedirect == nil {
+		t.Fatal("CheckRedirect must be configured")
+	}
+	if err := c.CheckRedirect(nil, nil); !errors.Is(err, http.ErrUseLastResponse) {
+		t.Fatalf("expected ErrUseLastResponse, got %v", err)
 	}
 }
