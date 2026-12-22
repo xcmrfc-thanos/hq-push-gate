@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 
 // fakeDispatchStore 决策器持久化桩。
 type fakeDispatchStore struct {
+	mu        sync.Mutex
 	vip       *VipRow
 	email     string
 	phone     string
@@ -43,6 +45,8 @@ func (f *fakeDispatchStore) PhoneOfUser(context.Context, string) (string, error)
 	return f.phone, nil
 }
 func (f *fakeDispatchStore) InsertSendLogs(_ context.Context, logs []*SendLogRow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.logs = append(f.logs, logs...)
 	return f.logErr
 }

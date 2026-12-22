@@ -43,7 +43,7 @@ func (c *vipTestConn) QueryContext(_ context.Context, query string, _ []driver.N
 	if !strings.Contains(query, "FROM user_vip") {
 		return &vipTestRows{cols: []string{"col"}}, nil
 	}
-	cols := []string{"plan_type", "allow_sms", "channel_default", "dingtalk_webhook", "feishu_webhook"}
+	cols := []string{"plan_type", "allow_sms", "channel_default", "dingtalk_webhook", "feishu_webhook", "quiet_hours_json", "daily_push_limit"}
 	rows := [][]driver.Value{}
 	if c.row != nil {
 		rows = append(rows, c.row)
@@ -78,7 +78,7 @@ func vipTestRing(t *testing.T) *secretx.KeyRing {
 }
 
 func vipRow(dingtalk, feishu string) []driver.Value {
-	return []driver.Value{"free", int64(0), "dd", dingtalk, feishu}
+	return []driver.Value{"free", int64(0), "dd", dingtalk, feishu, "", int64(0)}
 }
 
 func vipTestStore(t *testing.T, row []driver.Value, ring *secretx.KeyRing) *PGStore {

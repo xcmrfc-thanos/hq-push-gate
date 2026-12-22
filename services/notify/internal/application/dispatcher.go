@@ -37,14 +37,19 @@ type DispatchStore interface {
 
 // WebhookEndpointRow 用户多端点配置（user_webhook_endpoint，secret 已由存储层解密）。
 type WebhookEndpointRow struct {
-	ID               string
-	UserID           string
-	Name             string
-	EndpointType     string // webhook|feishu|dd|wecom
-	URL              string
-	Secret           string
-	TemplateBody     string
-	TradingHoursOnly int
+	ID                  string
+	UserID              string
+	Name                string
+	EndpointType        string // webhook|feishu|dd|wecom
+	URL                 string
+	Secret              string
+	TemplateBody        string
+	TradingHoursOnly    int
+	QuietHoursJSON      string // PG V6: {"start":"22:00","end":"08:00","tz":"Asia/Shanghai"}；空/null=关闭
+	BatchWindowSec      int    // PG V6: >0 时按 (user_id, endpoint_id) 聚合短窗口合并推送
+	HealthStatus        string // PG V6: healthy|degraded
+	ConsecutiveFailures int    // PG V6: 连续失败次数
+	LastErrorAt         time.Time
 }
 
 // DeveloperRow 开发者推送配置（api_developer_config，docs/10 §6 L3 开放层）。
@@ -61,6 +66,8 @@ type VipRow struct {
 	ChannelDefault  string // sms|email|dd|feishu
 	DingtalkWebhook string // 钉钉群机器人绑定：URL[|secret][|keyword]（docs/10 §4 IM 渠道）
 	FeishuWebhook   string // 飞书群机器人绑定
+	QuietHoursJSON  string // PG V6 用户级静默时段 JSON；空/null=关闭
+	DailyPushLimit  int    // PG V6 每日推送上限（0=不限）
 }
 
 // SanitizeSendLogRecipient 剥离 IM 绑定值中的附加字段（|secret 或 |secret|keyword），
@@ -83,6 +90,12 @@ type SendLogRow struct {
 	ProviderMsgID string
 	Status        string // SENT|FAIL
 	Error         string
+}
+
+// EndpointHealthStore 可选端点健康度持久化接口（PGStore 实现；无 DB 单测桩未实现时自动跳过）。
+type EndpointHealthStore interface {
+	RecordEndpointSuccess(ctx context.Context, endpointID string) error
+	RecordEndpointFailure(ctx context.Context, endpointID string, consecutive int, degraded bool) error
 }
 
 // DispatchConfig 决策器配置。
@@ -108,6 +121,15 @@ type Dispatcher struct {
 	degrad  *prometheus.CounterVec
 	retries *prometheus.CounterVec
 
+	skippedQuietHours *prometheus.CounterVec
+	endpointDegraded  *prometheus.CounterVec
+
+	digest *DigestManager
+	now    func() time.Time
+
+	healthMu       sync.Mutex
+	healthFailures map[string]int
+
 	queueFull *prometheus.CounterVec
 	queue     chan dispatchJob
 	wg        sync.WaitGroup
@@ -131,15 +153,43 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 	if sms == nil {
 		sms = unavailable{name: "sms"}
 	}
-	return &Dispatcher{
+	d := &Dispatcher{
 		store: store, mail: mail, sms: sms, dd: dd, feishu: feishu,
 		wecom:   channel.NewIMSender("wecom"),
 		breaker: breaker, cfg: cfg, log: log,
-		sent:      m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
-		failed:    m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
-		degrad:    m.Counter("notify_channel_degraded_total", "短信降级邮件次数", "reason"),
-		retries:   m.Counter("notify_channel_retries_total", "渠道发送重试次数", "channel"),
-		queueFull: m.Counter("notify_dispatch_queue_full_total", "渠道异步队列满丢事件数"),
+		now:               time.Now,
+		sent:              m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
+		failed:            m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
+		degrad:            m.Counter("notify_channel_degraded_total", "短信降级邮件次数", "reason"),
+		retries:           m.Counter("notify_channel_retries_total", "渠道发送重试次数", "channel"),
+		skippedQuietHours: m.Counter("notify_skipped_quiet_hours_total", "静默时段跳过的外部渠道数", "scope"),
+		endpointDegraded:  m.Counter("notify_endpoint_degraded_total", "外部端点连续失败降级次数"),
+		queueFull:         m.Counter("notify_dispatch_queue_full_total", "渠道异步队列满丢事件数"),
+		healthFailures:    make(map[string]int),
+	}
+	d.digest = newDigestManager(func(b *digestBucket) { d.flushDigestBucket(b) })
+	return d
+}
+
+// WithClock 注入时钟（单测静默时段跨午夜判定）。
+func (d *Dispatcher) WithClock(now func() time.Time) *Dispatcher {
+	if now != nil {
+		d.now = now
+	}
+	return d
+}
+
+func (d *Dispatcher) nowTime() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
+}
+
+// FlushDigest 强制 flush 所有待聚合端点摘要（停机 Drain 零丢弃）。
+func (d *Dispatcher) FlushDigest() {
+	if d.digest != nil {
+		d.digest.FlushAll()
 	}
 }
 
@@ -236,8 +286,11 @@ func (d *Dispatcher) DispatchAsyncWithEndpoints(ctx context.Context, delivery *h
 	}
 }
 
-// Wait 等待异步队列 worker 退出（测试/优雅关闭用）。
-func (d *Dispatcher) Wait() { d.wg.Wait() }
+// Wait 等待异步队列 worker 退出并强制 flush 聚合桶（测试/优雅关闭用）。
+func (d *Dispatcher) Wait() {
+	d.wg.Wait()
+	d.FlushDigest()
+}
 
 // Dispatch 对单用户单事件执行渠道决策与投递；渠道失败仅记日志/落库，
 // 不向上返回错误（告警 WS 主链路不因渠道失败回滚，WS 投递由 InboxService 负责）。
@@ -263,6 +316,14 @@ func (d *Dispatcher) DispatchWithEndpoints(ctx context.Context, delivery *hqv1.A
 	case "sms", "email", "dd", "feishu", "webhook", "wecom":
 		prefer = preferOverride
 	}
+	// 用户级静默时段（PG V6 user_vip.quiet_hours_json）：静默期内跳过全部外部打扰渠道，
+	// 但 alert-inbox 入库与 WS 推送已在 Inbox 链路完成，不受影响。
+	if InQuietHours(vip.QuietHoursJSON, d.nowTime()) {
+		d.skippedQuietHours.WithLabelValues("user").Inc()
+		d.log.Info("skipped_quiet_hours: user quiet hours active, external channels skipped",
+			"user_id", delivery.UserId, "event_id", delivery.EventId, "reason", "skipped_quiet_hours")
+		return
+	}
 	to, err := d.store.EmailOfUser(ctx, delivery.UserId)
 	if err != nil {
 		d.log.Error("dispatch query email failed", "user_id", delivery.UserId, "err", err)
@@ -270,7 +331,7 @@ func (d *Dispatcher) DispatchWithEndpoints(ctx context.Context, delivery *hqv1.A
 	}
 
 	// 多端点 Hook 推送（推送双轨合一）：优先 user_webhook_endpoint，未配置时回退开发者 hook_url。
-	endpointPushed := d.dispatchMultiEndpoints(ctx, delivery, ruleID, endpointIDsJSON, preferOverride)
+	endpointPushed, endpointQuietSkipped := d.dispatchMultiEndpoints(ctx, delivery, ruleID, endpointIDsJSON, preferOverride)
 
 	smsAllowed := vip.AllowSMS && d.breaker.Allow(ctx, "sms", delivery.UserId)
 	mailAllowed := d.breaker.Allow(ctx, "mail", delivery.UserId)
@@ -325,6 +386,10 @@ func (d *Dispatcher) DispatchWithEndpoints(ctx context.Context, delivery *hqv1.A
 		}
 	case "webhook", "wecom": // 多端点推送已在上方执行；未命中可用端点时降级邮件兜底
 		if !endpointPushed {
+			if endpointQuietSkipped {
+				// 端点静默期命中：本轮外部打扰全部跳过（不降级邮件，避免绕过 DND）。
+				return
+			}
 			d.degrad.WithLabelValues("endpoint_unbound_or_quota").Inc()
 		}
 		sendMail()
@@ -407,10 +472,10 @@ func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDeliv
 // 规则指定 endpoint_ids_json 时仅推送白名单内已启用端点；未指定时仅在 preferOverride=webhook/wecom
 // 或开发者模式为 webhook 时推送全部已启用端点；用户未配置任何端点时兼容回退旧 hook_url。
 func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.AlertDelivery,
-	ruleID, endpointIDsJSON, preferOverride string) bool {
+	ruleID, endpointIDsJSON, preferOverride string) (pushed bool, quietSkipped bool) {
 	if !d.flagEnabled("notify_webhook_dispatch", delivery.UserId) {
 		d.degrad.WithLabelValues("feature_flag").Inc()
-		return false
+		return false, false
 	}
 	rows, err := d.store.WebhookEndpointsByUser(ctx, delivery.UserId)
 	if err != nil {
@@ -418,7 +483,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		rows = nil
 	}
 	if len(rows) == 0 {
-		return d.maybeWebhook(ctx, delivery, ruleID)
+		return d.maybeWebhook(ctx, delivery, ruleID), false
 	}
 	explicit := strings.TrimSpace(endpointIDsJSON) != ""
 	var allow map[string]bool
@@ -426,7 +491,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		var ids []string
 		if err := json.Unmarshal([]byte(endpointIDsJSON), &ids); err != nil {
 			d.log.Warn("invalid endpoint_ids_json, skip endpoint dispatch", "rule_id", ruleID, "err", err)
-			return false
+			return false, false
 		}
 		allow = make(map[string]bool, len(ids))
 		for _, id := range ids {
@@ -437,7 +502,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 	} else if preferOverride != "webhook" && preferOverride != "wecom" {
 		dev, derr := d.store.DeveloperByUser(ctx, delivery.UserId)
 		if derr != nil || dev == nil || dev.PushMode != "webhook" {
-			return false
+			return false, false
 		}
 	}
 	triggerMs := delivery.TriggerTs
@@ -454,7 +519,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		"detail":       delivery.DetailJson,
 		"trigger_time": triggerText,
 	}
-	pushed := false
+	pushed = false
 	for _, ep := range rows {
 		if ep == nil {
 			continue
@@ -462,12 +527,20 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		if allow != nil && !allow[ep.ID] {
 			continue
 		}
-		if ep.TradingHoursOnly == 1 && !isMarketTradingHours(delivery.Market.String(), time.Now()) {
+		if ep.TradingHoursOnly == 1 && !isMarketTradingHours(delivery.Market.String(), d.nowTime()) {
 			continue
 		}
 		epType := strings.ToLower(strings.TrimSpace(ep.EndpointType))
 		if epType == "" {
 			epType = "webhook"
+		}
+		// 端点级静默时段（user_webhook_endpoint.quiet_hours_json）：仅跳过该端点，其余端点不受影响。
+		if InQuietHours(ep.QuietHoursJSON, d.nowTime()) {
+			quietSkipped = true
+			d.skippedQuietHours.WithLabelValues("endpoint").Inc()
+			d.log.Info("skipped_quiet_hours: endpoint quiet hours active, endpoint skipped",
+				"user_id", delivery.UserId, "endpoint_id", ep.ID, "event_id", delivery.EventId, "reason", "skipped_quiet_hours")
+			continue
 		}
 		rendered := defaultText
 		if strings.TrimSpace(ep.TemplateBody) != "" {
@@ -475,6 +548,14 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		}
 		if !d.breaker.Allow(ctx, epType, delivery.UserId) {
 			d.degrad.WithLabelValues("endpoint_quota").Inc()
+			continue
+		}
+		// 短窗口聚合合并推送：同一 (user_id, endpoint_id) 窗口内多条告警合并 1 条摘要。
+		if ep.BatchWindowSec > 0 && ep.ID != "" {
+			epCopy := *ep
+			epCopy.EndpointType = epType
+			d.enqueueDigest(delivery, ruleID, &epCopy, rendered)
+			pushed = true
 			continue
 		}
 		switch epType {
@@ -503,7 +584,8 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 					body = string(raw)
 				}
 			}
-			d.send(ctx, "webhook", channel.NewWebhookSender(channel.WebhookTarget{URL: safeURL, AppSecret: ep.Secret}),
+			d.sendTrackedEndpoint(ctx, ep, "webhook",
+				channel.NewWebhookSender(channel.WebhookTarget{URL: safeURL, AppSecret: ep.Secret}),
 				channel.OutboundMessage{
 					UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
 					Recipient: safeURL, Body: body,
@@ -512,7 +594,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 		case "feishu", "dd", "wecom":
 			target := channel.IMTarget{URL: ep.URL, Secret: ep.Secret}
 			sender := d.imSender(epType, target.URL)
-			d.send(ctx, epType, sender, channel.OutboundMessage{
+			d.sendTrackedEndpoint(ctx, ep, epType, sender, channel.OutboundMessage{
 				UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
 				Recipient: target.URL, Body: rendered, IMTarget: &target,
 			}, true)
@@ -521,7 +603,7 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 			d.log.Warn("unsupported endpoint type, skipped", "endpoint_id", ep.ID, "endpoint_type", epType)
 		}
 	}
-	return pushed
+	return pushed, quietSkipped
 }
 
 // alarmEventBody 构造开发者/端点 webhook 告警事件 JSON（invalid detail 降级 null）。
@@ -624,7 +706,7 @@ func imMsg(msg channel.OutboundMessage) channel.OutboundMessage {
 // send 单通道发送 + send_log；成功后 Confirm 熔断计数（仅 count=true 的主通道）。
 // 失败按 3 次指数退避（200ms/500ms）重试；通道未配置/额度拒绝不重试。
 func (d *Dispatcher) send(ctx context.Context, name string, s channel.Sender,
-	msg channel.OutboundMessage, count bool) {
+	msg channel.OutboundMessage, count bool) error {
 	var id string
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -659,6 +741,73 @@ func (d *Dispatcher) send(ctx context.Context, name string, s channel.Sender,
 	}
 	if err := d.store.InsertSendLogs(ctx, []*SendLogRow{row}); err != nil {
 		d.log.Error("insert send log failed", "event_id", msg.EventID, "err", err)
+	}
+	return err
+}
+
+// sendTrackedEndpoint 外部端点发送 + 健康度统计（成功清零健康，连续失败 10 次置 degraded）。
+func (d *Dispatcher) sendTrackedEndpoint(ctx context.Context, ep *WebhookEndpointRow, name string,
+	s channel.Sender, msg channel.OutboundMessage, count bool) error {
+	err := d.send(ctx, name, s, msg, count)
+	d.recordEndpointHealth(ctx, ep, err)
+	return err
+}
+
+const endpointDegradeThreshold = 10
+
+// recordEndpointHealth 记录外部端点连续失败/成功：
+//   - 成功：consecutive_failures=0 且 health_status='healthy'
+//   - 连续失败 >= 10：health_status='degraded'、last_error_at=NOW()，并递增 notify_endpoint_degraded_total
+//   - 无 DB 单测模式（store 未实现 EndpointHealthStore）自动跳过持久化，仅维护内存计数与指标。
+func (d *Dispatcher) recordEndpointHealth(ctx context.Context, ep *WebhookEndpointRow, sendErr error) {
+	if d == nil || ep == nil || strings.TrimSpace(ep.ID) == "" {
+		return
+	}
+	hs, hasStore := d.store.(EndpointHealthStore)
+
+	d.healthMu.Lock()
+	streak, ok := d.healthFailures[ep.ID]
+	if !ok {
+		streak = ep.ConsecutiveFailures
+	}
+	var degraded, newlyDegraded bool
+	if sendErr == nil {
+		streak = 0
+	} else {
+		streak++
+		degraded = streak >= endpointDegradeThreshold
+		newlyDegraded = streak == endpointDegradeThreshold
+	}
+	d.healthFailures[ep.ID] = streak
+	d.healthMu.Unlock()
+
+	// 健康度持久化使用独立短超时上下文，避免消费 ctx 取消导致状态丢失。
+	hctx := context.Background()
+	if ctx != nil && ctx.Err() == nil {
+		hctx = ctx
+	}
+	hctx, cancel := context.WithTimeout(hctx, 3*time.Second)
+	defer cancel()
+	if hasStore {
+		var herr error
+		if sendErr == nil {
+			herr = hs.RecordEndpointSuccess(hctx, ep.ID)
+		} else {
+			herr = hs.RecordEndpointFailure(hctx, ep.ID, streak, degraded)
+		}
+		if herr != nil {
+			d.log.Warn("update endpoint health failed", "endpoint_id", ep.ID, "err", herr)
+		}
+	}
+	if newlyDegraded {
+		d.endpointDegraded.WithLabelValues().Inc()
+		errText := ""
+		if sendErr != nil {
+			errText = sendErr.Error()
+		}
+		d.log.Warn("endpoint degraded after consecutive failures",
+			"endpoint_id", ep.ID, "user_id", ep.UserID, "consecutive_failures", streak,
+			"health_status", "degraded", "err", errText)
 	}
 }
 

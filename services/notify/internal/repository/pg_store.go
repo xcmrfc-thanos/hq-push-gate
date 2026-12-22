@@ -196,7 +196,10 @@ func (s *PGStore) WebhookEndpointsByUser(ctx context.Context, userID string) ([]
 	err := s.do(ctx, func(cctx context.Context) error {
 		rows, err := s.db.QueryContext(cctx,
 			`SELECT id::text, user_id::text, name, endpoint_type, url, COALESCE(secret, ''),
-			        COALESCE(template_body, ''), trading_hours_only
+			        COALESCE(template_body, ''), trading_hours_only,
+			        COALESCE(quiet_hours_json, ''), COALESCE(batch_window_sec, 0),
+			        COALESCE(health_status, 'healthy'), COALESCE(consecutive_failures, 0),
+			        last_error_at
 			 FROM user_webhook_endpoint WHERE user_id = $1 AND enabled = 1 ORDER BY id ASC`, userID)
 		if err != nil {
 			return err
@@ -204,9 +207,15 @@ func (s *PGStore) WebhookEndpointsByUser(ctx context.Context, userID string) ([]
 		defer rows.Close()
 		for rows.Next() {
 			ep := &application.WebhookEndpointRow{}
+			var lastErrAt sql.NullTime
 			if err := rows.Scan(&ep.ID, &ep.UserID, &ep.Name, &ep.EndpointType, &ep.URL,
-				&ep.Secret, &ep.TemplateBody, &ep.TradingHoursOnly); err != nil {
+				&ep.Secret, &ep.TemplateBody, &ep.TradingHoursOnly,
+				&ep.QuietHoursJSON, &ep.BatchWindowSec, &ep.HealthStatus, &ep.ConsecutiveFailures,
+				&lastErrAt); err != nil {
 				return err
+			}
+			if lastErrAt.Valid {
+				ep.LastErrorAt = lastErrAt.Time
 			}
 			if ep.Secret != "" && strings.HasPrefix(ep.Secret, secretx.Prefix+":") {
 				if s.ring == nil {
@@ -227,6 +236,44 @@ func (s *PGStore) WebhookEndpointsByUser(ctx context.Context, userID string) ([]
 		return rows.Err()
 	})
 	return out, err
+}
+
+// RecordEndpointSuccess 外部端点投递成功：清零连续失败并置 healthy（端点健康度自愈）。
+func (s *PGStore) RecordEndpointSuccess(ctx context.Context, endpointID string) error {
+	if strings.TrimSpace(endpointID) == "" {
+		return nil
+	}
+	return s.do(ctx, func(cctx context.Context) error {
+		_, err := s.db.ExecContext(cctx,
+			`UPDATE user_webhook_endpoint
+			 SET consecutive_failures = 0, health_status = 'healthy'
+			 WHERE id = $1`, endpointID)
+		return err
+	})
+}
+
+// RecordEndpointFailure 外部端点投递失败：累计连续失败次数；达阈值时置 degraded 并记录 last_error_at=NOW()。
+func (s *PGStore) RecordEndpointFailure(ctx context.Context, endpointID string, consecutive int, degraded bool) error {
+	if strings.TrimSpace(endpointID) == "" {
+		return nil
+	}
+	if consecutive < 1 {
+		consecutive = 1
+	}
+	return s.do(ctx, func(cctx context.Context) error {
+		if degraded {
+			_, err := s.db.ExecContext(cctx,
+				`UPDATE user_webhook_endpoint
+				 SET consecutive_failures = $2, health_status = 'degraded', last_error_at = NOW()
+				 WHERE id = $1`, endpointID, consecutive)
+			return err
+		}
+		_, err := s.db.ExecContext(cctx,
+			`UPDATE user_webhook_endpoint
+			 SET consecutive_failures = $2
+			 WHERE id = $1`, endpointID, consecutive)
+		return err
+	})
 }
 
 // InsertAlertRecords 幂等批量落库：delivery_id 唯一键 + ON CONFLICT DO NOTHING；
@@ -331,10 +378,12 @@ func (s *PGStore) VipByID(ctx context.Context, userID string) (*application.VipR
 	err := s.do(ctx, func(cctx context.Context) error {
 		row := s.db.QueryRowContext(cctx,
 			`SELECT plan_type, allow_sms, channel_default,
-			        COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, '')
+			        COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, ''),
+			        COALESCE(quiet_hours_json, ''), COALESCE(daily_push_limit, 0)
 			 FROM user_vip WHERE user_id = $1`, userID)
 		var allowSMS int
-		if err := row.Scan(&v.PlanType, &allowSMS, &v.ChannelDefault, &v.DingtalkWebhook, &v.FeishuWebhook); err != nil {
+		if err := row.Scan(&v.PlanType, &allowSMS, &v.ChannelDefault, &v.DingtalkWebhook, &v.FeishuWebhook,
+			&v.QuietHoursJSON, &v.DailyPushLimit); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
