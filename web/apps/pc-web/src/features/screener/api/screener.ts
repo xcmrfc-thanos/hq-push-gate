@@ -2,8 +2,10 @@ import type { CondNode, ScreenFilters } from "@hq/shared";
 import { aiMetaQuery } from "@hq/web-core";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/api";
+import { FREQUENCY_PREVIEW_DAYS } from "../lib/frequency";
 
 export const RESULT_LIMIT = 50;
+export const RESULT_LIMIT_OPTIONS = [20, 50, 100, 200] as const;
 
 export const useAIMeta = () => useQuery(aiMetaQuery(api));
 
@@ -12,13 +14,14 @@ export interface ScreenInput {
   filters?: ScreenFilters;
   market: string;
   sortBy: string;
+  limit?: number;
 }
 
-/** 条件直查（无 LLM，含市场、排序与静态/基本面过滤器） */
+/** 条件直查（无 LLM，含市场、排序、返回条数与静态/基本面过滤器） */
 export const useScreen = () =>
   useMutation({
-    mutationFn: ({ condition, filters, market, sortBy }: ScreenInput) =>
-      api.aiScreen(condition, RESULT_LIMIT, { market, sortBy, filters }),
+    mutationFn: ({ condition, filters, market, sortBy, limit }: ScreenInput) =>
+      api.aiScreen(condition, limit ?? RESULT_LIMIT, { market, sortBy, filters }),
   });
 
 export interface ChatTurnInput {
@@ -26,10 +29,13 @@ export interface ChatTurnInput {
   prevCondition: CondNode | null;
   prevFilters: ScreenFilters;
   prevSortBy: string;
+  /** 上一轮 result.summary 精简文本（冻结契约 prev_summary） */
+  prevSummary?: string | null;
   market: string;
+  limit?: number;
 }
 
-/** 多轮对话式选股（docs/14 P2-2）：携带上一轮状态增量编译条件/过滤/排序并产出客观盘面总结 */
+/** 多轮对话式选股（docs/14 P2-2）：携带上一轮状态/摘要增量编译条件、过滤、排序并产出客观盘面总结 */
 export const useAIChat = () =>
   useMutation({
     mutationFn: (arg: ChatTurnInput) =>
@@ -38,7 +44,30 @@ export const useAIChat = () =>
         prev_condition: arg.prevCondition,
         prev_filters: Object.keys(arg.prevFilters).length > 0 ? arg.prevFilters : undefined,
         prev_sort_by: arg.prevSortBy,
+        prev_summary: arg.prevSummary ?? undefined,
         market: arg.market,
-        limit: RESULT_LIMIT,
+        limit: arg.limit ?? RESULT_LIMIT,
       }),
+  });
+
+/** 近 30 天命中频次预览（保存为策略雷达弹窗自动调用；契约：/api/v1/ai/preview-frequency） */
+export const useFrequencyPreview = (
+  condition: CondNode | null,
+  filters: ScreenFilters,
+  market: string,
+  enabled = true,
+  days = FREQUENCY_PREVIEW_DAYS,
+) =>
+  useQuery({
+    queryKey: ["ai", "preview-frequency", condition, filters, market, days],
+    queryFn: () =>
+      api.aiPreviewFrequency({
+        condition: condition ?? {},
+        filters: Object.keys(filters).length > 0 ? filters : undefined,
+        market,
+        days,
+      }),
+    enabled: enabled && condition !== null,
+    retry: false,
+    staleTime: 0,
   });
