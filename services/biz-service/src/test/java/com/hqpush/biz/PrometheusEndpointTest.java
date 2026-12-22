@@ -17,9 +17,9 @@ class PrometheusEndpointTest {
         assertTrue(scrape.contains("hq_biz_test_counter"), scrape);
         // Spring Boot actuator Prometheus 自动配置/端点类必须可加载（由 registry 依赖触发）
         assertNotNull(Class.forName(
-                "org.springframework.boot.actuate.autoconfigure.metrics.export.prometheus.PrometheusMetricsExportAutoConfiguration"));
+                "org.springframework.boot.micrometer.metrics.autoconfigure.export.prometheus.PrometheusMetricsExportAutoConfiguration"));
         assertNotNull(Class.forName(
-                "org.springframework.boot.actuate.metrics.export.prometheus.PrometheusScrapeEndpoint"));
+                "org.springframework.boot.micrometer.metrics.autoconfigure.export.prometheus.PrometheusScrapeEndpoint"));
         registry.close();
     }
 
