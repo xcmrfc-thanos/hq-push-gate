@@ -228,6 +228,17 @@ class UnknownResult(BaseModel):
     mode: Literal["explain", "off_topic", "unsupported"] = "unsupported"
     explain: str | None = None
 
+    @field_validator("explain")
+    @classmethod
+    def _truncate_explain(cls, v: str | None) -> str | None:
+        if isinstance(v, str) and len(v) > 500:
+            return v[:500]
+        return v
+
+
+class ConditionShapeError(ValueError):
+    """条件结构畸形（如组合组元素不是 JSON 对象）：属于客户端输入错误（400）。"""
+
 
 Condition = Union[
     PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove,
@@ -283,6 +294,8 @@ def parse_condition(raw: str | dict) -> "Condition | ConditionGroup | UnknownRes
 
 
 def _parse_node(raw: dict, depth: int) -> "Condition | ConditionGroup | UnknownResult":
+    if not isinstance(raw, dict):
+        raise ConditionShapeError("group element must be a JSON object")
     if "type" in raw and ("all" in raw or "any" in raw):
         raise ValueError("ambiguous condition: both 'type' and group keys ('all'/'any')")
     if "type" in raw:

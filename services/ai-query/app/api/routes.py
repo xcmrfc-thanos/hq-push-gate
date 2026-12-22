@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 
 from ..application.nl2cond import AIQueryService, UnknownCondition
 from ..domain.condition import (
-    MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, UnknownResult, parse_condition, parse_filters,
+    MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, ConditionShapeError, UnknownResult,
+    parse_condition, parse_filters,
 )
 from ..infrastructure.clickhouse import MARKET_WHITELIST, SORT_WHITELIST
 from ..infrastructure.llm import LLMError
@@ -266,6 +267,8 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
         return JSONResponse({"code": 40001, "msg": f"unsupported sort_by: {req.sort_by}"}, status_code=400)
     try:
         cond = parse_condition(req.condition)
+    except ConditionShapeError as exc:
+        return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
     except ValueError as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
     if isinstance(cond, UnknownResult):

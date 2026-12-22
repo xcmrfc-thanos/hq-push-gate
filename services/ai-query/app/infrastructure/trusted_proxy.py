@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 DEFAULT_TRUSTED_PROXIES = "127.0.0.1,::1"
 _UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_JTI_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _IPNet = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
@@ -131,8 +132,23 @@ def _b64url_decode(seg: str) -> bytes:
     return base64.urlsafe_b64decode(seg + pad)
 
 
-def parse_jwt_uid(token: str, secret: bytes | None = None, now: float | None = None) -> str | None:
-    """解析 Authorization Bearer JWT 的 uid claim；配置 secret 时校验 HS256 签名/typ/exp。"""
+@dataclass(frozen=True)
+class ResolvedIdentity:
+    """可信代理解析后的身份：uid 与可选 access token jti（用于吊销校验）。"""
+    uid: str | None = None
+    jti: str | None = None
+
+
+def _valid_jti(jti) -> str | None:
+    if not jti:
+        return None
+    s = str(jti).strip()
+    return s if _JTI_RE.match(s) else None
+
+
+def parse_jwt_claims(token: str, secret: bytes | None = None,
+                     now: float | None = None) -> ResolvedIdentity | None:
+    """解析 Authorization Bearer JWT；严格要求 typ == "access"，配置 secret 时校验 HS256 签名与 exp。"""
     if not token:
         return None
     parts = token.strip().split(".")
@@ -156,30 +172,63 @@ def parse_jwt_uid(token: str, secret: bytes | None = None, now: float | None = N
             return None
         if not hmac.compare_digest(expected, got):
             return None
-    typ = payload.get("typ")
-    if typ is not None and typ != "access":
+    if payload.get("typ") != "access":
         return None
     exp = payload.get("exp")
     if isinstance(exp, (int, float)) and exp > 0:
         if (now if now is not None else time.time()) >= exp:
             return None
-    return _valid_uid(payload.get("uid"))
-
-
-def resolve_user_id(headers, peer_host: str | None, cfg: TrustedProxyConfig) -> str | None:
-    """仅当直连对端可信时解析用户身份（身份头优先，JWT uid claim 兜底）。"""
-    if not cfg.is_trusted(peer_host):
+    uid = _valid_uid(payload.get("uid"))
+    if uid is None:
         return None
+    return ResolvedIdentity(uid=uid, jti=_valid_jti(payload.get("jti")))
+
+
+def parse_jwt_uid(token: str, secret: bytes | None = None, now: float | None = None) -> str | None:
+    """解析 Authorization Bearer JWT 的 uid claim；配置 secret 时校验 HS256 签名/typ/exp。"""
+    claims = parse_jwt_claims(token, secret, now)
+    return claims.uid if claims is not None else None
+
+
+def resolve_identity(headers, peer_host: str | None,
+                     cfg: TrustedProxyConfig) -> ResolvedIdentity:
+    """仅当直连对端可信时解析身份（身份头优先，JWT uid/jti 兜底）。"""
+    if not cfg.is_trusted(peer_host):
+        return ResolvedIdentity()
     header_name = os.environ.get("HQ_USER_HEADER", "X-User-Id").strip() or "X-User-Id"
     raw_hdr = _get_header(headers, header_name)
     uid = _valid_uid(raw_hdr)
     if uid:
-        return uid
+        return ResolvedIdentity(uid=uid)
     auth = _get_header(headers, "Authorization")
     if auth.lower().startswith("bearer "):
         secret_env = os.environ.get("HQ_JWT_SECRET", "").strip()
         secret = secret_env.encode("utf-8") if secret_env else None
         if secret is None and os.environ.get("AI_REQUIRE_JWT_SIG", "").strip() == "1":
-            return None
-        return parse_jwt_uid(auth[7:].strip(), secret)
-    return None
+            return ResolvedIdentity()
+        claims = parse_jwt_claims(auth[7:].strip(), secret)
+        return claims or ResolvedIdentity()
+    return ResolvedIdentity()
+
+
+def resolve_user_id(headers, peer_host: str | None, cfg: TrustedProxyConfig) -> str | None:
+    """仅当直连对端可信时解析用户身份（身份头优先，JWT uid claim 兜底）。"""
+    return resolve_identity(headers, peer_host, cfg).uid
+
+
+async def identity_revoked(rdb, uid: str | None, jti: str | None) -> bool:
+    """检查 Redis 吊销/注销标记：revoke:access:{jti} 或 auth:deleted:{uid} 命中即拒绝。"""
+    if rdb is None:
+        return False
+    keys: list[str] = []
+    if jti:
+        keys.append(f"revoke:access:{jti}")
+    if uid:
+        keys.append(f"auth:deleted:{uid}")
+    for key in keys:
+        try:
+            if await rdb.exists(key):
+                return True
+        except Exception:  # noqa: BLE001 Redis 异常不阻断（可用性优先），后续业务仍受配额保护
+            continue
+    return False

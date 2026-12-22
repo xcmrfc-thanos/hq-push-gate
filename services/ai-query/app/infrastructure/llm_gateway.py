@@ -132,17 +132,36 @@ class Quota:
     内存模式先全量检查再统一 +1）。user_id 来自可信代理转发的 X-User-Id 或已验签/可信来源 JWT uid claim。
     """
 
+    MEM_ENTRY_LIMIT = 10000
+
     def __init__(self, rdb=None, daily_global: int = 0, daily_per_ip: int = 0,
-                 daily_per_user: int = 0) -> None:
+                 daily_per_user: int = 0, max_mem_entries: int = MEM_ENTRY_LIMIT) -> None:
         self._rdb = rdb
         self.daily_global = daily_global
         self.daily_per_ip = daily_per_ip
         self.daily_per_user = daily_per_user
         self._mem: dict[str, int] = {}
+        self._mem_date: str | None = None
+        self._max_mem_entries = max(1, int(max_mem_entries))
+
+    def _prune_mem(self, date: str) -> None:
+        """清理历史日期键并按上限淘汰最旧条目，避免 Redis 降级时内存无界增长。"""
+        suffix = f":{date}"
+        for key in [k for k in self._mem if not k.endswith(suffix)]:
+            self._mem.pop(key, None)
+        if len(self._mem) > self._max_mem_entries:
+            excess = len(self._mem) - self._max_mem_entries
+            for key in list(self._mem.keys())[:excess]:
+                self._mem.pop(key, None)
 
     async def check_and_incr(self, client_ip: str | None = None, user_id: str | None = None) -> None:
         date = _dt.datetime.now(CST).strftime("%Y%m%d")
         ttl = _cst_midnight_ttl()
+        if self._mem_date != date:
+            self._prune_mem(date)
+            self._mem_date = date
+        elif len(self._mem) > self._max_mem_entries:
+            self._prune_mem(date)
         dims: list[tuple[str, int, str]] = []
         if self.daily_per_user > 0 and user_id:
             dims.append((f"llm:quota:user:{user_id}:{date}", self.daily_per_user,
@@ -177,6 +196,8 @@ class Quota:
                 raise LLMError(msg, status=429, retry_after=ttl)
         for key, _, _ in dims:
             self._mem[key] = self._mem.get(key, 0) + 1
+        if len(self._mem) > self._max_mem_entries:
+            self._prune_mem(date)
 
 
 class LLMGateway:

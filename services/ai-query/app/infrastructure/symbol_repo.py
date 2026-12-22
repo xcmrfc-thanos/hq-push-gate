@@ -20,6 +20,11 @@ class FilterBackendUnavailableError(RuntimeError):
     """显式 filters 需要 PG symbol_meta，但后端不可用/查询失败（禁止静默降级为未过滤）。"""
 
 
+def _escape_like(value: str) -> str:
+    """转义 LIKE/ILIKE 通配符（反斜杠优先），防止 %/_ 扩大匹配范围。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class SymbolMetaRepo:
     def __init__(self, pool) -> None:
         self._pool = pool
@@ -109,15 +114,17 @@ class SymbolMetaRepo:
         if filters.industries:
             like_parts = []
             for ind in filters.industries:
-                like_parts.append("(industry ILIKE %s OR board ILIKE %s)")
-                pat = f"%{ind}%"
+                like_parts.append("(industry ILIKE %s ESCAPE '\\' OR board ILIKE %s ESCAPE '\\')")
+                pat = f"%{_escape_like(ind)}%"
                 args.extend([pat, pat])
             clauses.append("(" + " OR ".join(like_parts) + ")")
         if filters.concepts:
             concept_parts = []
             for concept in filters.concepts:
-                concept_parts.append("(concepts ILIKE %s OR industry ILIKE %s OR board ILIKE %s)")
-                pat = f"%{concept}%"
+                concept_parts.append(
+                    "(concepts ILIKE %s ESCAPE '\\' OR industry ILIKE %s ESCAPE '\\' "
+                    "OR board ILIKE %s ESCAPE '\\')")
+                pat = f"%{_escape_like(concept)}%"
                 args.extend([pat, pat, pat])
             clauses.append("(" + " OR ".join(concept_parts) + ")")
         if filters.pe_min is not None:

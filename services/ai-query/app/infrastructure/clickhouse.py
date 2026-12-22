@@ -108,9 +108,11 @@ def _hit_reason(cond: ConditionNode, row: dict) -> str:
     if t == "PRICE_BELOW":
         return f"last {row['last']} < {cond.threshold}"
     if t == "PCT_CHANGE":
-        arrow = ">=" if cond.direction in ("up", "both") else "<="
-        sign = "" if cond.direction != "down" else "-"
-        return f"pct {sign}{arrow} {cond.threshold}%"
+        if cond.direction in (None, "both"):
+            return f"abs(pct) >= {cond.threshold}%"
+        if cond.direction == "down":
+            return f"pct <= -{cond.threshold}%"
+        return f"pct >= {cond.threshold}%"
     if t == "VOLUME_ABOVE":
         return f"volume {row['volume']:.0f} > {cond.threshold:.0f}"
     if t == "VOLUME_BELOW":

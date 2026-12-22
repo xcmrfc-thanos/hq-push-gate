@@ -115,14 +115,20 @@ async def complete_once(
         traceparent = current_traceparent()
         if traceparent:
             headers["traceparent"] = traceparent
-    resp = await http.post(
-        f"{ch.base_url}/chat/completions",
-        headers=headers,
-        json=body,
-    )
+    try:
+        resp = await http.post(
+            f"{ch.base_url}/chat/completions",
+            headers=headers,
+            json=body,
+        )
+    except httpx.HTTPError as exc:
+        raise LLMError(f"llm transport error: {exc}") from exc
     if resp.status_code != 200:
         raise LLMError(f"llm upstream {resp.status_code}: {resp.text[:200]}", status=resp.status_code)
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError as exc:  # json.JSONDecodeError 是 ValueError 子类
+        raise LLMError(f"invalid llm response json: {resp.text[:200]}", status=resp.status_code) from exc
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:

@@ -47,8 +47,9 @@ from .infrastructure.tracing import (
 from .infrastructure.trusted_proxy import (
     DEFAULT_TRUSTED_PROXIES,
     TrustedProxyConfig,
+    identity_revoked,
     resolve_client_ip,
-    resolve_user_id,
+    resolve_identity,
 )
 
 log = logging.getLogger("ai-query")
@@ -111,7 +112,14 @@ async def trace_middleware(request: Request, call_next):
     trust = _trusted_proxy_config()
     peer = request.client.host if request.client else ""
     client_ip = resolve_client_ip(peer, request.headers.get("x-forwarded-for"), trust)
-    user_id = resolve_user_id(request.headers, peer, trust)
+    ident = resolve_identity(request.headers, peer, trust)
+    user_id = ident.uid
+    rdb = getattr(request.app.state, "rdb", None)
+    if await identity_revoked(rdb, ident.uid, ident.jti):
+        return JSONResponse(
+            {"code": 40101, "msg": "unauthorized"}, status_code=401,
+            headers={"X-Trace-Id": tid},
+        )
 
     request.state.trace_id = tid
     request.state.client_ip = client_ip
@@ -171,17 +179,11 @@ def _prod_gate() -> None:
         missing.append("HQ_MASTER_KEYS（DB 渠道解密）或 LLM_API_KEY（env 回退渠道）")
     if not _env("INTERNAL_TOKEN"):
         missing.append("INTERNAL_TOKEN（渠道 admin 鉴权）")
-    if not _env("HQ_JWT_SECRET"):
-        if _env("AI_REQUIRE_JWT_SIG") == "1":
-            missing.append("HQ_JWT_SECRET（AI_REQUIRE_JWT_SIG=1 要求 JWT 验签）")
-        else:
-            log.warning(
-                "SECURITY: HQ_PROFILE=prod without HQ_JWT_SECRET; "
-                "JWT signature verification disabled (set AI_REQUIRE_JWT_SIG=1 to fail-fast)")
-    if _env("HQ_CLICKHOUSE_URL"):
-        ck_password = os.environ.get("HQ_CLICKHOUSE_PASSWORD", "")
-        if not ck_password or ck_password == "hqpush":
-            missing.append("HQ_CLICKHOUSE_PASSWORD（默认/空密码禁用）")
+    if not (_env("HQ_JWT_SECRET") or _env("HQ_JWT_KEYS")):
+        missing.append("HQ_JWT_SECRET（或 HQ_JWT_KEYS，JWT 验签密钥）")
+    ck_password = os.environ.get("HQ_CLICKHOUSE_PASSWORD", "")
+    if not ck_password or ck_password == "hqpush":
+        missing.append("HQ_CLICKHOUSE_PASSWORD（默认/空密码禁用）")
     if missing:
         raise RuntimeError(f"prod profile missing credentials: {'; '.join(missing)}")
 
@@ -244,6 +246,7 @@ async def lifespan(app: FastAPI):
     )
     app.state.gw = gw
     app.state.pool = pool
+    app.state.rdb = rdb
     app.state.repo = repo
     app.state.fewshots = fewshots
     app.state.ck = ck

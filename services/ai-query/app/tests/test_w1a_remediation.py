@@ -521,21 +521,26 @@ def test_prod_gate_jwt_warning_and_clickhouse_password(monkeypatch):
 
     for name in (
         "HQ_MASTER_KEYS", "HQ_MASTER_KEY", "LLM_API_KEY", "INTERNAL_TOKEN",
-        "HQ_JWT_SECRET", "AI_REQUIRE_JWT_SIG", "HQ_CLICKHOUSE_URL", "HQ_CLICKHOUSE_PASSWORD",
+        "HQ_JWT_SECRET", "HQ_JWT_KEYS", "AI_REQUIRE_JWT_SIG",
+        "HQ_CLICKHOUSE_URL", "HQ_CLICKHOUSE_PASSWORD",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HQ_PROFILE", "prod")
     monkeypatch.setenv("HQ_MASTER_KEYS", "k1=" + "a" * 64)
     monkeypatch.setenv("INTERNAL_TOKEN", "tok")
 
-    # 未配置 HQ_JWT_SECRET 默认只告警不阻断；未设置 ClickHouse URL 不检查密码
-    main_mod._prod_gate()
-
-    monkeypatch.setenv("AI_REQUIRE_JWT_SIG", "1")
+    # prod 强制 JWT 密钥（HQ_JWT_SECRET 或 HQ_JWT_KEYS），缺失即 fail-fast
     with pytest.raises(RuntimeError) as ei:
         main_mod._prod_gate()
     assert "HQ_JWT_SECRET" in str(ei.value)
 
+    # 未设置 ClickHouse URL 时也禁止默认/空密码（ClickHouseReader 默认密码为 hqpush）
+    monkeypatch.setenv("HQ_JWT_KEYS", "k1=" + "b" * 64)
+    with pytest.raises(RuntimeError) as ei_no_url:
+        main_mod._prod_gate()
+    assert "HQ_CLICKHOUSE_PASSWORD" in str(ei_no_url.value)
+
+    monkeypatch.delenv("HQ_JWT_KEYS")
     monkeypatch.setenv("HQ_JWT_SECRET", "s3cr3t")
     monkeypatch.setenv("HQ_CLICKHOUSE_URL", "http://ck:8123")
     monkeypatch.setenv("HQ_CLICKHOUSE_PASSWORD", "hqpush")
