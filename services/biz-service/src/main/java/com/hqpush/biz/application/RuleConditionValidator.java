@@ -207,19 +207,45 @@ public final class RuleConditionValidator {
         return out;
     }
 
-    /** 涨停条件：可选 threshold（默认 9.8，板块差异由实时引擎/默认值处理）。 */
+    /**
+     * 涨停条件：可选 threshold（value 为等价别名；默认 9.8，板块差异由实时引擎/默认值处理），
+     * st 标记透传给实时/试算引擎以区分 ST 5% 阈值。
+     */
     private static ObjectNode limitUpIndicator(JsonNode c) {
         JsonNode t = c.get("threshold");
+        JsonNode v = c.get("value");
         ObjectNode out = OM.createObjectNode();
         out.put("indicator", "LIMIT_UP");
+        Double threshold = null;
         if (t != null) {
-            if (!t.isNumber() || Double.isNaN(t.asDouble())
-                    || t.asDouble() <= 0 || t.asDouble() > MAX_PCT) {
-                fail("threshold must be a number in (0, " + MAX_PCT + "]");
+            threshold = limitUpThreshold(t);
+        }
+        if (v != null) {
+            double vv = limitUpThreshold(v);
+            if (threshold != null && Double.compare(threshold, vv) != 0) {
+                fail("threshold and value must match for LIMIT_UP");
             }
-            out.put("threshold", t.asDouble());
+            threshold = vv;
+        }
+        if (threshold != null) {
+            out.put("threshold", threshold);
+        }
+        JsonNode st = c.get("st");
+        if (st != null) {
+            if (!st.isBoolean()) {
+                fail("st must be boolean");
+            }
+            out.put("st", st.asBoolean());
         }
         return out;
+    }
+
+    private static double limitUpThreshold(JsonNode t) {
+        if (!t.isNumber() || Double.isNaN(t.asDouble())
+                || t.asDouble() <= 0 || t.asDouble() > MAX_PCT) {
+            fail("threshold must be a number in (0, " + MAX_PCT + "]");
+        }
+        return t.asDouble();
     }
 
     private static ObjectNode pctRangeIndicator(JsonNode c) {

@@ -528,6 +528,32 @@
           }
         ]
       }
+    },
+    {
+      "name": "rule_indicator_limit_up_threshold_st",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "threshold": 19.8,
+        "st": true
+      },
+      "canonical": {
+        "indicator": "LIMIT_UP",
+        "threshold": 19.8,
+        "st": true
+      }
+    },
+    {
+      "name": "rule_indicator_limit_up_value_alias",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "value": 19.8
+      },
+      "canonical": {
+        "indicator": "LIMIT_UP",
+        "threshold": 19.8
+      }
     }
   ],
   "invalid_rule": [
@@ -653,6 +679,31 @@
       "input": {
         "threshold": 1,
         "expire_at": -1
+      }
+    },
+    {
+      "name": "rule_limit_up_threshold_value_mismatch",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "threshold": 9.8,
+        "value": 19.8
+      }
+    },
+    {
+      "name": "rule_limit_up_bad_st",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "st": "true"
+      }
+    },
+    {
+      "name": "rule_limit_up_bad_value",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "value": 101
       }
     }
   ]

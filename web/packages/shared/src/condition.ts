@@ -138,11 +138,17 @@ function validateExtendedCondition(node: CondNode): string[] {
       break;
     }
     case "LIMIT_UP": {
-      if (node.threshold !== undefined) {
-        const v = node.threshold;
+      const v = node.threshold ?? node.value;
+      if (v !== undefined) {
         if (typeof v !== "number" || Number.isNaN(v) || v <= 0 || v > 100) {
           errs.push("涨停/阈值: 需在 (0, 100] 内");
         }
+      }
+      if (node.threshold !== undefined && node.value !== undefined && node.threshold !== node.value) {
+        errs.push("涨停/阈值: threshold 与 value 需一致");
+      }
+      if (node.st !== undefined && typeof node.st !== "boolean") {
+        errs.push("涨停/ST 标记: 需为布尔值");
       }
       break;
     }
@@ -222,13 +228,24 @@ export function conditionToRuleInput(
     ruleCond.op = ">";
     ruleCond.value = t;
   } else if (type === "LIMIT_UP") {
-    const t = ruleCond.threshold ?? 9.8;
-    if (typeof t !== "number" || !(t > 0) || t > 100) return { ok: false, reason: "涨停阈值非法" };
+    if (ruleCond.st !== undefined && typeof ruleCond.st !== "boolean") {
+      return { ok: false, reason: "涨停 ST 标记非法" };
+    }
+    const hasTh = ruleCond.threshold !== undefined;
+    const hasVal = ruleCond.value !== undefined;
+    if (hasTh && hasVal && ruleCond.threshold !== ruleCond.value) {
+      return { ok: false, reason: "涨停阈值 threshold 与 value 不一致" };
+    }
+    const t = hasTh ? ruleCond.threshold : hasVal ? ruleCond.value : 9.8;
+    if (typeof t !== "number" || Number.isNaN(t) || !(t > 0) || t > 100) {
+      return { ok: false, reason: "涨停阈值非法" };
+    }
     delete ruleCond.threshold;
+    delete ruleCond.value;
+    delete ruleCond.op;
     ruleType = "INDICATOR";
     ruleCond.indicator = "LIMIT_UP";
-    ruleCond.op = ">";
-    ruleCond.value = t;
+    ruleCond.threshold = t;
   }
   return {
     ok: true,
@@ -310,7 +327,7 @@ function describeNode(node: CondNode): string {
     case "MACD_DEATH":
       return "MACD 死叉";
     case "LIMIT_UP": {
-      const t = num("threshold");
+      const t = num("threshold") || num("value");
       return t > 0 ? `涨停（阈值 ${t}%）` : "涨停";
     }
     case "INDICATOR":

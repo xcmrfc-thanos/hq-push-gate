@@ -153,11 +153,36 @@ class RuleConditionValidatorTest {
                 "{\"indicator\":\"LIMIT_UP\",\"threshold\":9.8}"));
         assertEquals("LIMIT_UP", withTh.path("indicator").asText());
         assertEquals(9.8, withTh.path("threshold").asDouble());
+        assertFalse(withTh.has("st"));
+
+        // value 是 threshold 的等价别名，规范输出统一为 threshold
+        String viaValue = RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"value\":19.8}");
+        assertTrue(jsonEquals(OM.readTree(viaValue), OM.readTree(
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":19.8}")), viaValue);
+        // st 标记透传到规范化结果（Flink/RuleService 依赖它区分 ST 5% 阈值）
+        JsonNode stTrue = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":4.8,\"st\":true}"));
+        assertEquals(4.8, stTrue.path("threshold").asDouble());
+        assertTrue(stTrue.path("st").asBoolean());
+        JsonNode viaValueSt = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"value\":4.8,\"st\":true}"));
+        assertEquals(4.8, viaValueSt.path("threshold").asDouble());
+        assertTrue(viaValueSt.path("st").asBoolean());
+        // threshold 与 value 同时存在时必须一致
+        JsonNode both = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":9.8,\"value\":9.8}"));
+        assertEquals(9.8, both.path("threshold").asDouble());
 
         for (String bad : new String[]{
                 "{\"indicator\":\"LIMIT_UP\",\"threshold\":0}",
                 "{\"indicator\":\"LIMIT_UP\",\"threshold\":101}",
-                "{\"indicator\":\"LIMIT_UP\",\"threshold\":\"9.8\"}"}) {
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":\"9.8\"}",
+                "{\"indicator\":\"LIMIT_UP\",\"value\":0}",
+                "{\"indicator\":\"LIMIT_UP\",\"value\":101}",
+                "{\"indicator\":\"LIMIT_UP\",\"value\":\"9.8\"}",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":9.8,\"value\":19.8}",
+                "{\"indicator\":\"LIMIT_UP\",\"st\":\"true\"}"}) {
             assertThrows(IllegalArgumentException.class,
                     () -> RuleConditionValidator.canonicalize("INDICATOR", bad), bad);
         }

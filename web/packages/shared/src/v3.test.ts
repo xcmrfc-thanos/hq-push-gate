@@ -57,7 +57,12 @@ describe("6 类新增条件：中文描述与校验", () => {
     expect(validateCondition({ type: "MACD_DEATH" }, newTypeMeta)).toEqual([]);
     expect(validateCondition({ type: "LIMIT_UP" }, newTypeMeta)).toEqual([]);
     expect(validateCondition({ type: "LIMIT_UP", threshold: 9.8 }, newTypeMeta)).toEqual([]);
+    expect(validateCondition({ type: "LIMIT_UP", value: 19.8 }, newTypeMeta)).toEqual([]);
+    expect(validateCondition({ type: "LIMIT_UP", threshold: 4.8, st: true }, newTypeMeta)).toEqual([]);
     expect(validateCondition({ type: "LIMIT_UP", threshold: 120 }, newTypeMeta).length).toBeGreaterThan(0);
+    expect(validateCondition({ type: "LIMIT_UP", value: 0 }, newTypeMeta).length).toBeGreaterThan(0);
+    expect(validateCondition({ type: "LIMIT_UP", threshold: 9.8, value: 19.8 }, newTypeMeta).length).toBeGreaterThan(0);
+    expect(validateCondition({ type: "LIMIT_UP", st: "yes" }, newTypeMeta).length).toBeGreaterThan(0);
   });
 
   it("日频专属条件不可直接创建实时订阅，实时新条件映射为 INDICATOR", () => {
@@ -83,7 +88,25 @@ describe("6 类新增条件：中文描述与校验", () => {
     });
     const limitUp = conditionToRuleInput({ type: "LIMIT_UP" }, "A_SHARE", "600000");
     expect(limitUp.ok).toBe(true);
-    if (limitUp.ok) expect(JSON.parse(limitUp.rule.condition)).toMatchObject({ indicator: "LIMIT_UP", value: 9.8 });
+    if (limitUp.ok) {
+      const cond = JSON.parse(limitUp.rule.condition);
+      expect(cond).toEqual({ indicator: "LIMIT_UP", threshold: 9.8 });
+      expect(cond).not.toHaveProperty("value");
+    }
+    // threshold 成为 canonical 字段，st 透传，value 作为兼容输入别名
+    const limitUpSt = conditionToRuleInput({ type: "LIMIT_UP", threshold: 4.8, st: true }, "A_SHARE", "000001");
+    expect(limitUpSt.ok).toBe(true);
+    if (limitUpSt.ok) {
+      expect(JSON.parse(limitUpSt.rule.condition)).toEqual({ indicator: "LIMIT_UP", threshold: 4.8, st: true });
+    }
+    const limitUpAlias = conditionToRuleInput({ type: "LIMIT_UP", value: 19.8 }, "A_SHARE", "300750");
+    expect(limitUpAlias.ok).toBe(true);
+    if (limitUpAlias.ok) {
+      expect(JSON.parse(limitUpAlias.rule.condition)).toEqual({ indicator: "LIMIT_UP", threshold: 19.8 });
+    }
+    expect(conditionToRuleInput({ type: "LIMIT_UP", value: 0 }, "A_SHARE", "600000").ok).toBe(false);
+    expect(conditionToRuleInput({ type: "LIMIT_UP", threshold: 9.8, value: 19.8 }, "A_SHARE", "600000").ok).toBe(false);
+    expect(conditionToRuleInput({ type: "LIMIT_UP", st: "yes" }, "A_SHARE", "600000").ok).toBe(false);
     expect(conditionToRuleInput({ type: "AMPLITUDE_ABOVE", threshold: 0 }, "A_SHARE", "600000").ok).toBe(false);
   });
 });
