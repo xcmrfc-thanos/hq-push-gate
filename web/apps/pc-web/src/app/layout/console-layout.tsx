@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ThemeSwitch } from "@/features/preferences";
 import { ConnectionState } from "@/features/realtime";
-import { queryClient, session, useUnreadAlertCount } from "@/shared/api";
+import { api, queryClient, session, useUnreadAlertCount } from "@/shared/api";
 import { consoleRoutes } from "../router/route-manifest";
 
 const { Header, Sider, Content } = Layout;
@@ -15,7 +15,8 @@ export function ConsoleLayout() {
   const unread = useUnreadAlertCount();
   const [collapsed, setCollapsed] = useState(false);
 
-  const logout = () => {
+  const logout = async () => {
+    await api.logout().catch(() => {}); // 先吊销服务端 access/refresh token，失败不阻断本地登出
     session.getState().clear(); // 实时层随登录态断连并清空；守卫跳转登录页
     queryClient.clear(); // 丢弃上一个账号的服务端数据缓存
   };
@@ -57,7 +58,7 @@ export function ConsoleLayout() {
           <ConnectionState />
           <Typography.Text type="secondary">用户 #{userId ?? "-"}</Typography.Text>
           <ThemeSwitch />
-          <Typography.Link onClick={logout}>退出登录</Typography.Link>
+          <Typography.Link onClick={() => void logout()}>退出登录</Typography.Link>
         </Header>
         <Content style={{ margin: 16 }}>
           <div key={loc.pathname} className="fade-in">

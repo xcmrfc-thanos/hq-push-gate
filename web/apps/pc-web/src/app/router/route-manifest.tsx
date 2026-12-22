@@ -22,6 +22,7 @@ export const consoleRoutes: ConsoleRoute[] = [
     badge: "unread-alerts",
   },
   { path: "/rules", label: "规则", component: lazyPage(() => import("@/features/rules"), "RulesPage") },
+  { path: "/account", label: "个人中心", component: lazyPage(() => import("@/features/session"), "AccountPage") },
 ];
 
 export const DEFAULT_ROUTE = "/market";
