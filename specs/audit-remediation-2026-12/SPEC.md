@@ -18,10 +18,16 @@
    - 源码与测试中禁止硬编码任何真实密钥或绕过 prod 门禁；
    - 禁止删除或弱化既有单测断言来“骗过”CI；
    - 每个 Worker 交付前必须运行本切片指定的验证命令，并在汇报中贴出实际退出码与通过摘要。
-5. **模型防漂移守则（针对 Flash 档模型）**：
-   - 先用只读工具读取目标文件**完整相关函数**后再编辑，禁止凭记忆猜测行号或符号名；
-   - 每个编号任务（如 `T1-A-1`）逐项完成后打钩，不得漏做“小项”；
-   - 若单测失败，必须查清根因并全部修绿再汇报，禁止留 `TODO` 占位符。
+5. **针对 `DeepSeek-V4.1-Flash-1214` 的专项执行纪律（降本 + 防次级边界漏洞）**：
+   - **极简读上下文**：每个 Worker 只读 `SPEC.md` §1-§2 与**自己的单章任务书**，禁止通读其他 Wave 文档；修改前必须先读目标函数完整源码（核实真实枚举/签名，如遇 Spec 小笔误以真实源码为准并在汇报注明）。
+   - **压缩输出省账单**（模型输出单价为输入的 4 倍且易啰嗦）：最终汇报严格控制在 **10 行以内**——仅包含「① 改了哪些文件、② 验收命令退出码与通过计数、③ 发现的越界联动/阻塞（若有）」，禁止长篇复盘或贴大段代码。
+   - **次级逻辑边界 5 项必查清单（提交前逐条自检）**：
+     1. **失败分支状态重置**：探活/重试/冷却/熔断的**失败分支**是否重置时间戳/计数（防超时后每次请求都重复撞超时）；
+     2. **跨模块调用方联动**：若新增了鉴权头、必填字段或签名变更，必须 `grep` 全仓调用方（含 `bench/`、`scripts/`、前端、其他服务）；超出白名单的联动点必须报备 Coordinator；
+     3. **HTTP/协议头完整**：手写 JSON 错误响应必须设 `Content-Type: application/json`，客户端必须检查非 2xx 状态码；
+     4. **异常/超时路径防泄漏**：锁、Timer、Channel、Batch、HTTP Body 在超时或错误返回路径上必须释放/排空，绝不早释分布式锁；
+     5. **测负例而非只测 Happy Path**：新增测试必须覆盖失败、乱序、并发、越权分支，并实际跑过 `-race` / `pytest` / `mvn test` / `vitest`。
+   - **难任务模型升级逃生门**：Wave 0/1/2 全部由 Flash 并行执行；Wave 3 已将 Flink 拆为 `w3-flink-rules` 与 `w3-flink-kline` 两个独立小切片。若任一 Flink 切片在 Flash 上经过 2 轮修复仍未跑通 harness 测试，Coordinator 应立即对该 Worker 执行模型热切（升级至强推理模型），不消耗无效输出 token。
 
 ---
 
@@ -95,8 +101,9 @@ flowchart LR
     W2D["W2-D: ops-cron-lite\nK8s CronJob + Lite + 运维文档"]
   end
 
-  subgraph Wave3["Wave 3: 规模化与集成测试 (3 并行)"]
-    W3A["W3-A: flink-refactor\nKeyedCoProcess + K线乱序 + once"]
+  subgraph Wave3["Wave 3: 规模化与集成测试 (3 并行 + 1 收尾)"]
+    W3A1["W3-A1: flink-rules\nKeyedCoProcess + once闭环"]
+    W3A2["W3-A2: flink-kline\nWatermark闭窗 + 乱序差量"]
     W3B["W3-B: ws-scale-opt\n分片Hub/MGET复核/Ack池/内存"]
     W3C["W3-C: integration-tests\n跨语言与核心链路测试补全"]
   end
@@ -112,10 +119,12 @@ flowchart LR
   W1A --> W2C
   W0A --> W2D
   W0B --> W2D
-  W2A --> W3A
-  W2B --> W3A
+  W2A --> W3A1
+  W2B --> W3A1
+  W2B --> W3A2
   W1B --> W3B
-  W3A --> W3C
+  W3A1 --> W3C
+  W3A2 --> W3C
   W3B --> W3C
 ```
 
@@ -129,12 +138,13 @@ flowchart LR
 | **Wave 1** | `w1-ws-quote` | [wave1-p0-blockers.md](./wave1-p0-blockers.md) §W1-B | `services/ws-gateway/**`, `services/quote-push/**`, `packages/contract/wsproto/**` | `go test -race ./services/ws-gateway/... ./services/quote-push/... ./packages/contract/wsproto/...` |
 | **Wave 1** | `w1-biz-notify` | [wave1-p0-blockers.md](./wave1-p0-blockers.md) §W1-C | `services/biz-service/**`, `services/notify/**` | `go test -race ./services/notify/... && cd services/biz-service && mvn -q test` |
 | **Wave 2** | `w2-push-unify` | [wave2-convergence.md](./wave2-convergence.md) §W2-A | `services/notify/**`, `services/biz-service/.../(BizApplication|StrategyRadar*|WebhookEndpoint*|RadarController|WebhookEndpointController|CommerceService|RuleService|AlertRule|AlertRuleMapper|RetentionScheduler|RetentionService)*` | `go test -race ./services/notify/... && cd services/biz-service && mvn -q test` |
-| **Wave 2** | `w2-data-pipe` | [wave2-convergence.md](./wave2-convergence.md) §W2-B | `services/outbox-publisher/**`, `services/ingest-worker/**`, `services/biz-service/.../(KlineService*|QuoteService*|QuoteController*|ClickHouseConfig*|AlertProxyService*)*` | `go test -race ./services/outbox-publisher/... ./services/ingest-worker/... && cd services/biz-service && mvn -q test` |
+| **Wave 2** | `w2-data-pipe` | [wave2-convergence.md](./wave2-convergence.md) §W2-B | `services/outbox-publisher/**`, `services/ingest-worker/**`, `services/biz-service/.../(KlineService*|QuoteService*|QuoteController*|ClickHouseConfig*|AlertProxyService*|AuthController*)*` | `go test -race ./services/outbox-publisher/... ./services/ingest-worker/... && cd services/biz-service && mvn -q test` |
 | **Wave 2** | `w2-frontend` | [wave2-convergence.md](./wave2-convergence.md) §W2-C | `packages/api-client/**`, `packages/web-core/**`, `apps/pc-web/**`, `apps/h5/**` | `npm run check && npm run typecheck && npm test` |
-| **Wave 2** | `w2-ops-cron` | [wave2-convergence.md](./wave2-convergence.md) §W2-D | `deploy/k8s/30-jobs/**`, `deploy/docker-compose.lite.yml`, `deploy/clickhouse/**`, `deploy/LITE-单机轻量部署指南.md` | `python3 scripts/security/check-k8s-hardening.py && python3 scripts/migrate/verify_migrations.py` |
-| **Wave 3** | `w3-flink` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-A | `flink/**`, `services/biz-service/.../(RuleConditionValidator*|RuleService*|SubscribeService*)*`, `services/notify/internal/application/inbox.go`, `services/notify/internal/repository/pg_store.go` | `cd flink && mvn -q test && cd ../services/biz-service && mvn -q test && cd ../.. && go test -race ./services/notify/...` |
-| **Wave 3** | `w3-ws-scale` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-B | `services/ws-gateway/**`, `services/biz-service/.../VipCache.java` | `go test -race ./services/ws-gateway/... && cd services/biz-service && mvn -q test -Dtest=VipCacheTest` |
-| **Wave 3** | `w3-tests` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-C | 仅在 W3-A/W3-B 合并后执行；新增跨语言/端到端单测文件 | 全量四门禁（见 §4） |
+| **Wave 2** | `w2-ops-cron` | [wave2-convergence.md](./wave2-convergence.md) §W2-D | `deploy/k8s/30-jobs/**`, `deploy/docker-compose.lite.yml`, `deploy/clickhouse/**`, `deploy/LITE-单机轻量部署指南.md`, `bench/tick-source/**`, `services/hq-gateway/internal/source/eastmoney/client*.go`, `deploy/docker-compose.yml`, `deploy/apisix/apisix.yaml`, `deploy/k8s/50-edge/apisix-routes.yaml` | `go test -race ./services/hq-gateway/... ./bench/tick-source/... && python3 scripts/security/check-k8s-hardening.py && python3 scripts/migrate/verify_migrations.py` |
+| **Wave 3** | `w3-flink-rules` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-A1 | `flink/src/main/java/com/hqpush/flink/job/TickRuleJob.java`, `flink/src/main/java/com/hqpush/flink/job/DebugMatchJob.java`, `flink/src/main/java/com/hqpush/flink/function/RuleMatchFunction.java`, `flink/src/main/java/com/hqpush/flink/function/RuleConditions.java`, `flink/src/main/java/com/hqpush/flink/serde/ProtoTypeSerializer.java`, `flink/src/test/java/com/hqpush/flink/function/Rule*Test.java`, `services/biz-service/.../RuleConditionValidator*.java`, `services/notify/internal/application/inbox.go`, `services/notify/internal/application/inbox_test.go`, `services/notify/internal/repository/pg_store.go` | `cd flink && mvn -q test "-Dtest=Rule*Test" && cd ../services/biz-service && mvn -q test -Dtest=RuleConditionValidatorTest && cd ../.. && go test -race ./services/notify/...` |
+| **Wave 3** | `w3-flink-kline` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-A2 | `flink/src/main/java/com/hqpush/flink/job/KlineJob.java`, `flink/src/main/java/com/hqpush/flink/function/KlineWindowFunction.java`, `flink/src/main/java/com/hqpush/flink/function/KlineAggregate.java`, `flink/src/test/java/com/hqpush/flink/job/KlineJobLocalTest.java`, `flink/src/test/java/com/hqpush/flink/function/KlineWindowFunctionTest.java` | `cd flink && mvn -q test "-Dtest=Kline*Test"` |
+| **Wave 3** | `w3-ws-scale` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-B | `services/ws-gateway/**`, `services/biz-service/.../VipCache*.java` | `go test -race ./services/ws-gateway/... && cd services/biz-service && mvn -q test -Dtest=VipCacheTest` |
+| **Wave 3** | `w3-tests` | [wave3-scale-flink.md](./wave3-scale-flink.md) §W3-C | 仅在 W3-A1/W3-A2/W3-B 合并后执行；新增跨语言/端到端单测文件 | 全量四门禁（见 §4） |
 
 > **Workspace 模式要求**：所有同波次并行编写代码的 Worker 必须使用隔离工作区（`workspace: "share"`），每个 Wave 结束后由 Coordinator 按顺序 merge/cherry-pick 回主工作区并跑通门禁，再启动下一个 Wave！
 
@@ -154,6 +164,10 @@ flowchart LR
   (cd ai-query && pytest -q)
   (cd services/biz-service && mvn -q test)
   ```
+  **Coordinator 合入前快速 Diff 抽检重点**（防 Flash 次级边界遗漏）：
+  - `w1-ai-query`：`clickhouse.py` 是否使用 `POST` 表单体而非 GET；`Quota` 是否先校验全维度再扣减（不先扣 global）；`CondCache` 是否不再缓存 `symbols`。
+  - `w1-ws-quote`：`serveConn` defer 是否先关连接再等 `<-writeDone`；`writeLoop` 是否仅在 `case <-timer.C:` 内 `Reset`；`slot_consumer` 失租时是否不推进 `pending` 不提交 offset；`quote-push` `klinePublished.WithLabelValues(key)`。
+  - `w1-biz-notify`：`RuleService` `updateStatus(0)` 是否发 `RULE_DELETE` 且更新后版本号递增；`OpenApiController.wrap` 是否仅读一次 body；`notify` `mailAllowed==false` 是否真拦截不发邮件、飞书加签是否用秒级时间戳放 body、`/internal/alerts/ack` SQL 是否带 `AND user_id = $2`。
 - **Gate 2（Wave 2 结束）**：
   ```bash
   make check
@@ -161,6 +175,10 @@ flowchart LR
   (cd services/biz-service && mvn -q test)
   npm run check && npm run typecheck && npm test
   ```
+  **Coordinator 合入前快速 Diff 抽检重点**：
+  - `w2-push-unify`：`StrategyRadarService` 是否已移除 60s 全局大锁改单雷达细粒度锁且 `cooldownSec` 实际生效；`Dispatcher` 是否读取 `user_webhook_endpoint`。
+  - `w2-data-pipe`：`outbox-publisher` 状态回写 SQL 是否带 `AND status='PROCESSING' AND updated_at=$expected`；`ingest-worker` `PrepareBatch` 是否 `defer Abort()`。
+  - `w2-ops-cron`：确认 `eastmoney/client.go` 主域探活失败时已重置 `fallbackSince`，且 `bench/tick-source` 已带 `X-Internal-Token`。
 - **Gate 3（Wave 3 结束 / 最终验收）**：
   ```bash
   make check
@@ -174,13 +192,11 @@ flowchart LR
 
 ## 5. 给 Swarm Coordinator 的直接派发模板
 
-Coordinator 在收到本 Spec 后，可按如下节奏驱动 `deepseekv4.1flash 1214` workers：
+Coordinator 在收到本 Spec 后，可按如下节奏驱动 `deepseekv4.1flash 1214` workers（每个 brief 必须强调：**10 行以内极简汇报 + 提交前过 §1.5 五项次级边界自检**）：
 
-1. **派发 Wave 0**：同时 spawn `w0-foundation` 和 `w0-edge-hq`（`workspace: "share"`），brief 写明：
-   > "阅读 `specs/audit-remediation-2026-12/SPEC.md` §1-§2 和 `specs/audit-remediation-2026-12/wave0-foundation.md` 中你的章节，严格只在 Owned Files 内修改，逐项实现全部要求并补齐测试，跑通验收命令后贴出结果并汇报改动文件列表。"
-2. **合入 Wave 0 → 跑 Gate 0 → 确认全绿**。
-3. **派发 Wave 1**：同时 spawn `w1-ai-query`、`w1-ws-quote`、`w1-biz-notify`（`workspace: "share"`），分别指向 `wave1-p0-blockers.md` 对应章节。
-4. **合入 Wave 1 → 跑 Gate 1 → 确认全绿**。
-5. **派发 Wave 2**：同时 spawn `w2-push-unify`、`w2-data-pipe`、`w2-frontend`、`w2-ops-cron`（`workspace: "share"`），分别指向 `wave2-convergence.md` 对应章节。
-6. **合入 Wave 2 → 跑 Gate 2 → 确认全绿**。
-7. **派发 Wave 3**：先并行 spawn `w3-flink` 和 `w3-ws-scale`（`workspace: "share"`），合入后再启动 `w3-tests` 补齐跨模块集成测试并跑通最终 **Gate 3**。
+1. **Wave 0**：✅ 已合入 master（`5c19add`, `d004e76`），3 处复核微瑕已排入 Wave 2 `w2-ops-cron` §W2-D-3。
+2. **Wave 1**：🔄 进行中（`w1-ai-query`、`w1-ws-quote`、`w1-biz-notify`）。合入前执行 Gate 1 命令 + 上述 Diff 抽检。
+3. **派发 Wave 2**：同时 spawn `w2-push-unify`、`w2-data-pipe`、`w2-frontend`、`w2-ops-cron`（`workspace: "share"`），brief 写明：
+   > "只读 `specs/audit-remediation-2026-12/SPEC.md` §1-§2 和 `wave2-convergence.md` 中你的章节，严格只在 Owned Files 内修改。提交前执行 §1.5 五项次级边界自检并跑通本节验收命令。最终汇报限 10 行以内（改动文件 + 验收结果摘要 + 任何联动风险）。"
+4. **合入 Wave 2 → 跑 Gate 2 + Diff 抽检 → 确认全绿**。
+5. **派发 Wave 3**：先并行 spawn `w3-flink-rules`、`w3-flink-kline`、`w3-ws-scale`（`workspace: "share"`）；若任一 Flink Worker 2 轮测试未过则升级模型热切；三者合入后再启动 `w3-tests` 补齐跨模块集成测试并跑通最终 **Gate 3**。

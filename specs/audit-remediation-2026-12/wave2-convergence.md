@@ -62,9 +62,9 @@
 5. **补充 `radar_trigger_log` 留存清理**（`RetentionService.java`、`RetentionScheduler.java`）：
    - 按 `V4` 新建的 `idx_radar_log_cleanup` 索引分批清理超保留期（默认 30 天）的 `radar_trigger_log` 行。
 
-### Task W2-A-3：修复 `CommerceService.bindWebhooks` 与 `GET /api/v1/me/plan` 回显
+### Task W2-A-3：修复 `CommerceService.bindWebhooks` 与 `GET /api/v1/me/plan` 脱敏回显
 - `CommerceService.bindWebhooks()`：仅当请求体字段非 `null` 时更新对应字段（空串 `""` 表示显式清空，`null` 表示保持不变），避免修改单个渠道时清空其余绑定和重置 `channel_default`；
-- `GET /api/v1/me/plan`（`CommerceController`）：返回值补充脱敏/可回显的 `channelDefault`、`feishuBound`（bool）/脱敏 URL、`dingtalkBound`（bool）/脱敏 URL，供前端 `HooksPage` 回显。
+- `GET /api/v1/me/plan`（`CommerceController.java:69-73`）：**必须保留原 `UserVip` 全部既有字段**（`userId`/`planType`/`expireTime`/`h5MaxSub`/`apiMaxSub`/`allowSms`/`channelDefault`，避免破坏前端套餐页与 `CommerceControllerTest`），仅对 `dingtalkWebhook` / `feishuWebhook` 的 `|secret` 后段做脱敏（如仅回显基础 URL 掩码，不把加签密钥原样下发），供前端 `HooksPage` 安全回显绑定状态。
 
 ### W2-A 验收命令
 ```bash
@@ -83,6 +83,7 @@ cd services/biz-service && mvn -q test
 - `services/biz-service/src/main/java/com/hqpush/biz/application/QuoteService.java`
 - `services/biz-service/src/main/java/com/hqpush/biz/application/AlertProxyService.java`
 - `services/biz-service/src/main/java/com/hqpush/biz/interfaces/QuoteController.java`
+- `services/biz-service/src/main/java/com/hqpush/biz/interfaces/AuthController.java`
 - `services/biz-service/src/main/java/com/hqpush/biz/config/ClickHouseConfig.java`
 - 对应单测文件
 
@@ -98,7 +99,7 @@ cd services/biz-service && mvn -q test
 3. **分离毒丸解析与 Kafka 熔断 + 兼容历史 `DELETE` 载荷 + 优雅退出**：
    - 在 `main.go` 先执行 `buildRuleMsg(evt)` 解析 JSON 与枚举，解析失败属于不可恢复毒丸直接 `MarkDead`，**不进入 `kafkaBreaker.Do`**；
    - 契约 K2 兜底：若 `p.Op == "DELETE"` 且 `p.Market == ""` 或 `p.RuleType == ""`，仍允许构造 `RuleMsg{RuleId: p.RuleID, Version: p.Version, Op: "DELETE"}` 发送，避免历史未删载荷卡死队列；
-   - 使用 `sync.WaitGroup` 等待轮询与清理协程完成，先 `srv.Shutdown()` 再 `store.Close()`/`writer.Close()`；端口从配置读取（不再硬编码 `:23025`）；启动时调用 `configx.GuardProd` 拦截默认 `PG_DSN`；`CleanupBefore` 使用 `FOR UPDATE SKIP LOCKED`。
+   - 使用 `sync.WaitGroup` 等待轮询与清理协程完成，先 `srv.Shutdown()` 再 `store.Close()`/`writer.Close()`；在 `internal/config/config.go` 新增 `HTTPAddr: e.Str("HTTP_ADDR", ":23025")` 替换硬编码 `:23025`；启动时调用 `configx.GuardProd` 拦截默认 `PG_DSN`；`CleanupBefore` 使用 `FOR UPDATE SKIP LOCKED`。
 
 ### Task W2-B-2：加固 `services/ingest-worker`
 1. **优雅停机等待全部三条归档协程**（`services/ingest-worker/cmd/ingest-worker/main.go`）：
@@ -120,9 +121,10 @@ cd services/biz-service && mvn -q test
    - Redis 缓存读写 `try/catch (DataAccessException)` 降级直查 ClickHouse（不因 Redis 抖动直接 500）。
 2. **`QuoteService.java`**：
    - 将循环逐个调用 `redis.opsForHash().entries()`（最多 50 次串行 RTT）改为 `redis.executePipelined(...)` 1 次 RTT 批量取回。
-3. **`AlertProxyService.java` & `ClickHouseConfig.java`**：
+3. **`AlertProxyService.java` & `ClickHouseConfig.java` & `AuthController.java`**：
    - `AlertProxyService.pull()/ack()` 改用 `.exchange(...)` 显式处理下游 4xx/503 并透传语义化错误，不再被 `GlobalExceptionHandler` 吞为 500；
-   - 为 `RestClient` 配置合理的连接超时（3s）与读超时（8s），避免慢下游无限占满 Tomcat 线程。
+   - 为 `RestClient` 配置合理的连接超时（3s）与读超时（8s），避免慢下游无限占满 Tomcat 线程；
+   - **新增 Web 端一次性 WS 票据接口 `POST /api/v1/auth/ws-ticket`**（`AuthController.java`）：保留原有 3 参构造器不破坏单测，新增 `@Autowired` 4 参构造器注入 `StringRedisTemplate`（或在测试未注入时 503）；校验当前用户 access JWT，生成 `"tk_" + randomHex(16)` 写入 Redis `open:ws:{ticket}` → `userId`（TTL 60s，直接复用 `ws-gateway` 现有 `TicketAuth` `GETDEL` 通道），返回 `{code:0, msg:"ok", data:{"ticket": ticket, "expires_in": 60}}`（供 `w2-frontend` 调用，彻底消除长效 JWT 进 WS URL Query）。
 
 ### W2-B 验收命令
 ```bash
@@ -144,8 +146,9 @@ cd services/biz-service && mvn -q test
 ---
 
 ### Task W2-C-1：加固 `packages/api-client/src/ws.ts` 与 `packages/web-core/src/realtime.ts`
-1. **接入一次性 `ws-ticket`，消除长效 JWT 进 URL Query**（`ws.ts:135-145`、`realtime.ts`）：
-   - `QuoteSocketOptions` 新增可选 `getTicket?: () => Promise<string>`；`realtime.ts` 通过 `POST /api/v1/auth/ws-ticket`（或对应已存在的一次性票据接口，先 grep `ws-ticket` 确认准确路径）获取一次性 `tk_` 票据建连；仅当 `getTicket` 不可用时降级原模式。
+1. **接入一次性 `ws-ticket`，消除长效 JWT 进 URL Query**（`packages/api-client/src/http.ts`、`ws.ts:135-145`、`packages/web-core/src/realtime.ts`）：
+   - 在 `ApiClient`（`packages/api-client/src/http.ts`）新增 `wsTicket(): Promise<{ ticket: string; expires_in: number }>` 调用 `POST /api/v1/auth/ws-ticket`（由本波次 `w2-data-pipe` 新增）；
+   - `QuoteSocketOptions` 新增可选 `getTicket?: () => Promise<string>`；`realtime.ts` 注入 `getTicket: () => api.wsTicket().then((r) => r.ticket)`，建连时以 `?token=<tk_...>` 发起握手；仅当 `getTicket` 未传入或返回 404 时降级原模式。
 2. **修复 Token 过期重连死循环**：
    - `QuoteSocketOptions` 新增 `onAuthFailure?: () => Promise<string | null>`；连续 2 次在 2s 内被服务端关闭（或收到 `401`/`error` 认证帧）时触发刷新 token/重新换票，若刷新失败则停止死循环并切到 `auth_expired` 状态提示重新登录。
 3. **补齐 Pong 超时判活（检测半开僵尸连接）**：
@@ -177,29 +180,48 @@ npm run check && npm run typecheck && npm test
 
 ---
 
-## §W2-D：`w2-ops-cron`（K8s 定时任务补齐 + Lite 模式修复）
+## §W2-D：`w2-ops-cron`（K8s 定时任务 + Lite 模式 + Wave 0 抽检微瑕收口）
 
 ### Owned Files（仅允许修改以下路径）
 - `deploy/k8s/30-jobs/**`
 - `deploy/docker-compose.lite.yml`
 - 新建：`deploy/clickhouse/lite-config.xml`
 - `deploy/LITE-单机轻量部署指南.md`
+- `bench/tick-source/internal/config/config.go`、`bench/tick-source/cmd/tick-source/main.go`
+- `services/hq-gateway/internal/source/eastmoney/client.go`、`services/hq-gateway/internal/source/eastmoney/client_test.go`
+- `deploy/docker-compose.yml`
+- `deploy/apisix/apisix.yaml`、`deploy/k8s/50-edge/apisix-routes.yaml`
 
 ---
 
 ### Task W2-D-1：补齐 K8s 选股宽表每日调度 CronJob
-- 参考 `deploy/k8s/30-jobs/kline-reconcile.yaml` 的安全上下文（`runAsNonRoot`、`readOnlyRootFilesystem`、resource limits、Secret 注入）与风格，新增：
-  1. `deploy/k8s/30-jobs/sync-symbol-meta.yaml`：每个工作日盘前/收盘后运行 `python3 scripts/backfill/sync_symbol_meta.py`（schedule `"30 8,15 * * 1-5"` CST/按集群时区注明）；
-  2. `deploy/k8s/30-jobs/compute-daily-indicators.yaml`：每个工作日收盘后运行 `python3 scripts/daily/compute_daily_indicators.py --days 2`（schedule `"45 15 * * 1-5"`）；
-- 将以上两个文件加入 `deploy/k8s/30-jobs/kustomization.yaml`。
+- 参考 `deploy/k8s/30-jobs/kline-reconcile.yaml` 与 `kustomization.yaml` 的 `configMapGenerator` 挂载模式（并配置 `securityContext`：`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]` 与 `resources.requests/limits`），新增：
+  1. `deploy/k8s/30-jobs/sync-symbol-meta.yaml`：每个工作日盘前/收盘后运行 `python /app/scripts/sync_symbol_meta.py`（schedule `"30 8,15 * * 1-5"`, `timeZone: Asia/Shanghai`；注意 `sync_symbol_meta.py` 依赖 `psycopg`/`httpx`，镜像使用与 `ai-query` 同源的带依赖 Python 镜像如 `hqpush/ai-query:0.2.0`，非裸 `python:3.12-slim`）；
+  2. `deploy/k8s/30-jobs/compute-daily-indicators.yaml`：每个工作日收盘后运行 `python /app/scripts/compute_daily_indicators.py --days 2`（schedule `"45 15 * * 1-5"`, `timeZone: Asia/Shanghai`，同上镜像）；
+- 在 `deploy/k8s/30-jobs/kustomization.yaml` 的 `resources` 中加入这两个 YAML，并在 `configMapGenerator` 新增 `screener-sync-scripts`（包含 `../../../scripts/backfill/netguard.py`、`../../../scripts/backfill/sync_symbol_meta.py`、`../../../scripts/daily/compute_daily_indicators.py`）。
 
 ### Task W2-D-2：修复 `deploy/docker-compose.lite.yml` ClickHouse 512m OOM 与快照数据说明
 - 新增 `deploy/clickhouse/lite-config.xml` 限制 ClickHouse 单机内存（`max_server_memory_usage_to_ram_ratio = 0.6`、`background_pool_size = 2`、`max_concurrent_queries = 16`、`mark_cache_size = 67108864`）并挂载到 `docker-compose.lite.yml` 的 ClickHouse 容器；
 - 将 `docker-compose.lite.yml` 暴露端口绑定到 `127.0.0.1:`；
 - 在 `deploy/LITE-单机轻量部署指南.md` 明确说明 Lite 模式关闭 Kafka/`ingest-worker` 后如何运行快照/元数据与日频指标同步命令以驱动 AI 选股宽表。
 
+### Task W2-D-3：收口 Wave 0 抽检发现的 3 处细节瑕疵
+1. **修复东财主域探活失败未重置计时器**（`services/hq-gateway/internal/source/eastmoney/client.go:227-240`）：
+   - 当备源满 5 分钟探活 `hosts[0]` 失败时（非 `context.Canceled`/`DeadlineExceeded`），必须刷新 `c.fallbackSince.Store(c.nowTime().UnixNano())`，避免 5 分钟后每次拉取都重复撞挂掉的主域多等 4s 超时；
+   - 在 `client_test.go` 新增测试：模拟主域持续失败、推进时钟 5m01s 探活失败后，紧接着推进 10s 再次请求，断言不再尝试主域（仅直连备源），再推进 5m01s 才再次探活主域。
+2. **修复 `bench/tick-source` 未带 `X-Internal-Token` 导致被 401 拒绝**（`bench/tick-source/internal/config/config.go`、`bench/tick-source/cmd/tick-source/main.go:64-78`）：
+   - `Config` 新增 `InternalToken string`（环境变量 `TICK_SOURCE_INTERNAL_TOKEN`，默认 `"dev-internal-token"`）；
+   - `flush()` 改用 `http.NewRequest(http.MethodPost, url, bytes.NewReader(body))`，设置 `Content-Type: application/json` 与 `X-Internal-Token: cfg.InternalToken`；检查 `resp.StatusCode < 200 || resp.StatusCode >= 300` 时打错误日志且不累加 `sent`。
+3. **补齐三处运维与网关联动边角**：
+   - `deploy/docker-compose.yml`：`flink-jobmanager` 的 `"23030:9250"` 改为 `"127.0.0.1:23030:9250"`；
+   - `deploy/apisix/apisix.yaml` 与 `deploy/k8s/50-edge/apisix-routes.yaml`：Lua 拦截非 `access` token 返回 401 前补上 `ngx.header["Content-Type"] = "application/json"`；
+   - **修复 APISIX `/ws` 路由与一次性 `tk_` 票据冲突**：当前 `apisix.yaml` 与 K8s `apisix-routes.yaml` 的 `/ws` 路由挂了 `jwt-auth`，会直接以 401 拦截前端/开放平台换取的 `?token=tk_...` 一次性票据！由于 `ws-gateway` 自身已完整实现 `TicketAuth(GETDEL) → JWTAuth(HS256+exp+typ=access)` 双重鉴权，**从 `/ws` 路由移除 `jwt-auth` 插件（保留 `limit-conn` / `limit-req` 边缘防刷）**，并在注释中写明“WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 `ws-gateway`”。
+
 ### W2-D 验收命令
 ```bash
+go vet ./services/hq-gateway/... ./bench/tick-source/...
+go test -race ./services/hq-gateway/... ./bench/tick-source/...
 python3 scripts/security/check-k8s-hardening.py
 python3 scripts/migrate/verify_migrations.py
+python3 -c "import yaml; yaml.safe_load(open('deploy/apisix/apisix.yaml')); list(yaml.safe_load_all(open('deploy/k8s/50-edge/apisix-routes.yaml'))); print('YAML OK')"
 ```
