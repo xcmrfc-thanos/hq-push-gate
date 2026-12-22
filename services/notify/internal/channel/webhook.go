@@ -37,23 +37,25 @@ func SendWebhookProbe(ctx context.Context, target WebhookTarget, eventType strin
 	if eventType == "" {
 		eventType = "alarm_event"
 	}
-	ts := fmt.Sprintf("%d", time.Now().UnixMilli())
-	nonce := newNonce()
-	bodySum := sha256.Sum256(body)
-	mac := hmac.New(sha256.New, []byte(target.AppSecret))
-	mac.Write([]byte(ts + "." + nonce + "." + hex.EncodeToString(bodySum[:])))
-	sig := hex.EncodeToString(mac.Sum(nil))
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.URL, bytes.NewReader(body))
 	if err != nil {
 		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Hook-Sign", "sha256="+sig)
-	req.Header.Set("X-Hook-Timestamp", ts)
-	req.Header.Set("X-Hook-Nonce", nonce)
-	req.Header.Set("X-Hook-Version", "2")
 	req.Header.Set("X-Event-Type", eventType)
+	// AppSecret 可选：配置时按 v2 加签；为空时不加签、正常发送。
+	if target.AppSecret != "" {
+		ts := fmt.Sprintf("%d", time.Now().UnixMilli())
+		nonce := newNonce()
+		bodySum := sha256.Sum256(body)
+		mac := hmac.New(sha256.New, []byte(target.AppSecret))
+		mac.Write([]byte(ts + "." + nonce + "." + hex.EncodeToString(bodySum[:])))
+		sig := hex.EncodeToString(mac.Sum(nil))
+		req.Header.Set("X-Hook-Sign", "sha256="+sig)
+		req.Header.Set("X-Hook-Timestamp", ts)
+		req.Header.Set("X-Hook-Nonce", nonce)
+		req.Header.Set("X-Hook-Version", "2")
+	}
 
 	start := time.Now()
 	resp, err := webhookHTTP.Do(req)
@@ -95,7 +97,7 @@ func NewWebhookSender(target WebhookTarget) *WebhookSender {
 func (s *WebhookSender) Name() string { return "webhook" }
 
 func (s *WebhookSender) Send(ctx context.Context, msg OutboundMessage) (string, error) {
-	if s.target.URL == "" || s.target.AppSecret == "" {
+	if s.target.URL == "" {
 		return "", fmt.Errorf("%w: webhook target empty", ErrChannelUnavailable)
 	}
 	if err := SendWebhook(ctx, s.target, []byte(msg.Body)); err != nil {

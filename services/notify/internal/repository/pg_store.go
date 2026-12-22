@@ -392,7 +392,8 @@ func (s *PGStore) insertSendLogs(ctx context.Context, logs []*application.SendLo
 			`INSERT INTO notify_send_log
 			 (user_id, rule_id, event_id, channel, provider, recipient, provider_msg_id, status, error)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-			l.UserID, ruleID, l.EventID, l.Channel, l.Provider, l.Recipient,
+			l.UserID, ruleID, l.EventID, l.Channel, l.Provider,
+			application.SanitizeSendLogRecipient(l.Recipient),
 			l.ProviderMsgID, l.Status, l.Error); err != nil {
 			return err
 		}
@@ -650,8 +651,9 @@ func (s *PGStore) ExportUserData(ctx context.Context, userID string) (map[string
 			}
 			logs = append(logs, map[string]any{
 				"id": id, "rule_id": ruleID, "event_id": eventID, "channel": channel,
-				"provider": provider, "recipient": recipient, "provider_msg_id": providerMsgID,
-				"status": status, "error": errMsg, "created_at": createdAt.UTC().Format(time.RFC3339Nano),
+				"provider": provider, "recipient": application.SanitizeSendLogRecipient(recipient),
+				"provider_msg_id": providerMsgID, "status": status, "error": errMsg,
+				"created_at": createdAt.UTC().Format(time.RFC3339Nano),
 			})
 		}
 		if err := rows.Err(); err != nil {

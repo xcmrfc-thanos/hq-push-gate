@@ -63,6 +63,15 @@ type VipRow struct {
 	FeishuWebhook   string // 飞书群机器人绑定
 }
 
+// SanitizeSendLogRecipient 剥离 IM 绑定值中的附加字段（|secret 或 |secret|keyword），
+// 仅保留安全的目标地址，确保 notify_send_log.recipient 落库/导出不含明文加签密钥。
+func SanitizeSendLogRecipient(recipient string) string {
+	if i := strings.IndexByte(recipient, '|'); i >= 0 {
+		return strings.TrimSpace(recipient[:i])
+	}
+	return recipient
+}
+
 // SendLogRow 发送记录（notify_send_log）。
 type SendLogRow struct {
 	UserID        string
@@ -603,7 +612,7 @@ func (d *Dispatcher) send(ctx context.Context, name string, s channel.Sender,
 	}
 	row := &SendLogRow{
 		UserID: msg.UserID, RuleID: msg.RuleID, EventID: msg.EventID,
-		Channel: name, Provider: s.Name(), Recipient: msg.Recipient,
+		Channel: name, Provider: s.Name(), Recipient: SanitizeSendLogRecipient(msg.Recipient),
 		ProviderMsgID: id, Status: "SENT",
 	}
 	if err != nil {

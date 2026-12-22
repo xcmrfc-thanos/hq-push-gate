@@ -161,7 +161,7 @@ func radarLogSend(ctx context.Context, store RadarStore, log *slog.Logger, userI
 	}
 	row := &application.SendLogRow{
 		UserID: userID, RuleID: ruleID, EventID: eventID, Channel: channelName,
-		Provider: provider, Recipient: recipient, ProviderMsgID: providerMsgID, Status: status,
+		Provider: provider, Recipient: application.SanitizeSendLogRecipient(recipient), ProviderMsgID: providerMsgID, Status: status,
 	}
 	if sendErr != nil {
 		row.Error = sendErr.Error()

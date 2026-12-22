@@ -82,3 +82,65 @@ func TestSendWebhookProbe_SignedAndNoRedirect(t *testing.T) {
 		t.Fatal("redirect must not be followed")
 	}
 }
+
+func TestSendWebhookProbe_EmptySecretSendsUnsigned(t *testing.T) {
+	var gotSign, gotTs, gotNonce, gotEvt string
+	origClient := webhookHTTP
+	webhookHTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotSign = r.Header.Get("X-Hook-Sign")
+			gotTs = r.Header.Get("X-Hook-Timestamp")
+			gotNonce = r.Header.Get("X-Hook-Nonce")
+			gotEvt = r.Header.Get("X-Event-Type")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		}),
+	}
+	defer func() { webhookHTTP = origClient }()
+
+	body := []byte(`{"eventType":"alarm_event","title":"无密钥端点"}`)
+	status, _, err := SendWebhookProbe(context.Background(), WebhookTarget{
+		URL: "https://example.com/no-secret",
+	}, "alarm_event", body)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("empty secret send should succeed, got status=%d err=%v", status, err)
+	}
+	if gotEvt != "alarm_event" {
+		t.Fatalf("X-Event-Type = %q, want alarm_event", gotEvt)
+	}
+	if gotSign != "" || gotTs != "" || gotNonce != "" {
+		t.Fatalf("empty secret must not add signing headers: sign=%q ts=%q nonce=%q", gotSign, gotTs, gotNonce)
+	}
+}
+
+func TestWebhookSender_EmptySecretSucceeds(t *testing.T) {
+	var gotSign string
+	origClient := webhookHTTP
+	webhookHTTP = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			gotSign = r.Header.Get("X-Hook-Sign")
+			return &http.Response{
+				StatusCode: http.StatusNoContent,
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		}),
+	}
+	defer func() { webhookHTTP = origClient }()
+
+	sender := NewWebhookSender(WebhookTarget{URL: "https://example.com/hook"})
+	id, err := sender.Send(context.Background(), OutboundMessage{
+		UserID: "u-1", EventID: "evt-1", RuleID: "r-1",
+		Recipient: "https://example.com/hook", Body: `{"eventType":"alarm_event"}`,
+	})
+	if err != nil {
+		t.Fatalf("WebhookSender with empty secret failed: %v", err)
+	}
+	if id != "webhook:evt-1" {
+		t.Fatalf("provider id = %q, want webhook:evt-1", id)
+	}
+	if gotSign != "" {
+		t.Fatalf("empty secret must not send X-Hook-Sign, got %q", gotSign)
+	}
+}

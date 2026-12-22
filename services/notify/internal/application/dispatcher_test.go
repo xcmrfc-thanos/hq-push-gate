@@ -551,3 +551,57 @@ func TestMarketAwareTradingHours(t *testing.T) {
 		t.Fatal("CRYPTO should be 24x7")
 	}
 }
+
+func TestSanitizeSendLogRecipientStripsSecretAndKeyword(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"https://open.feishu.cn/hook/a|sk", "https://open.feishu.cn/hook/a"},
+		{"https://oapi.dingtalk.com/robot/send?access_token=x|sec|kw", "https://oapi.dingtalk.com/robot/send?access_token=x"},
+		{"https://dev.example.com/hook", "https://dev.example.com/hook"},
+		{"13800138000", "13800138000"},
+	}
+	for _, c := range cases {
+		if got := SanitizeSendLogRecipient(c.in); got != c.want {
+			t.Fatalf("SanitizeSendLogRecipient(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestMultiEndpointIMSecretNotPersistedInSendLog(t *testing.T) {
+	feishu := &fakeChSender{name: "feishu"}
+	mail := &fakeChSender{name: "mail"}
+	store := &fakeDispatchStore{
+		vip:   &VipRow{PlanType: "vip1", ChannelDefault: "email"},
+		email: "u@example.com",
+		endpoints: []*WebhookEndpointRow{{
+			ID: "ep-1", EndpointType: "feishu", URL: "https://open.feishu.cn/hook/a",
+			Secret: "super-secret-key", TemplateBody: "{{symbol}}",
+		}},
+	}
+	d := NewDispatcher(store, mail, nil, nil, feishu,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	d.DispatchWithEndpoints(context.Background(), delivery(), "rule-1", "", `["ep-1"]`)
+	if feishu.n != 1 {
+		t.Fatalf("feishu sends = %d, want 1", feishu.n)
+	}
+	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a|super-secret-key" {
+		t.Fatalf("sender must still receive bound secret, got %q", feishu.msgs[0].Recipient)
+	}
+	found := false
+	for _, l := range store.logs {
+		if l.Channel != "feishu" {
+			continue
+		}
+		found = true
+		if strings.Contains(l.Recipient, "super-secret-key") || strings.Contains(l.Recipient, "|") {
+			t.Fatalf("send_log recipient leaked secret: %q", l.Recipient)
+		}
+		if l.Recipient != "https://open.feishu.cn/hook/a" {
+			t.Fatalf("send_log recipient = %q, want sanitized url", l.Recipient)
+		}
+	}
+	if !found {
+		t.Fatalf("missing feishu send log: %+v", store.logs)
+	}
+}

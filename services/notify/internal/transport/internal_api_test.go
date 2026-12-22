@@ -204,3 +204,28 @@ func TestRadarHookWecomReturnsClearBindHint(t *testing.T) {
 		t.Fatalf("expected clear wecom bind hint, got %+v err=%v", env, err)
 	}
 }
+
+func TestRadarSendSanitizesSecretInSendLog(t *testing.T) {
+	store := &loggingRadarStore{}
+	_, _, err := radarSend(context.Background(), radarSendOpts{
+		store: store, userID: "u-1", eventID: "e-1", ruleID: "r-1",
+		channelName: "feishu", provider: "feishu",
+		recipient: "https://open.feishu.cn/hook/a|super-secret-key|keyword",
+		operation: func(context.Context) (int, int64, string, error) {
+			return 200, 5, "ok", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("radarSend unexpected error: %v", err)
+	}
+	if len(store.logs) != 1 {
+		t.Fatalf("expected 1 send log, got %d", len(store.logs))
+	}
+	got := store.logs[0].Recipient
+	if got != "https://open.feishu.cn/hook/a" {
+		t.Fatalf("send log recipient = %q, want sanitized url", got)
+	}
+	if bytes.Contains([]byte(got), []byte("super-secret-key")) {
+		t.Fatalf("send log recipient leaked secret: %q", got)
+	}
+}
