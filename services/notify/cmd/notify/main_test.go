@@ -104,7 +104,7 @@ func TestPublishRetryStripsOldHeadersAndAppendsSingleNewPair(t *testing.T) {
 	// 消息体仍是合法 AlertEvent protobuf
 	var out hqv1.AlertEvent
 	if err := proto.Unmarshal(pub.value, &out); err != nil || out.EventId != "evt-1" {
-		t.Fatalf("payload unmarshal: %v evt=%+v", err, out)
+		t.Fatalf("payload unmarshal: %v evtId=%q", err, out.GetEventId())
 	}
 }
 
