@@ -129,7 +129,7 @@
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.2.5</version>
+        <version>3.7.0</version>
         <configuration>
           <!-- Java 21 模块系统：Flink 本地运行需开放的 JDK 内部包（docs/09 §7.1 兼容矩阵） -->
           <argLine>
