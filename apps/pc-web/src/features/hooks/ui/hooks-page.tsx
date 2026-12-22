@@ -2,7 +2,6 @@ import {
   describeCondition,
   marketLabel,
   type RadarTriggerLog,
-  type ScreenFilters,
   type StrategyRadar,
   type WebhookEndpointInput,
   type WebhookEndpointView,
@@ -26,7 +25,8 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { describeScreenFilters, parseScreenFilters } from "@/shared/lib/screen-filters";
 import { useNotify } from "@/shared/ui/notify";
 import {
   useCreateDeveloperConfig,
@@ -35,6 +35,7 @@ import {
   useDeleteRadar,
   useDeveloperConfig,
   useHookEndpoints,
+  useMyPlan,
   useRadarLogs,
   useRadars,
   useReplayRadarLog,
@@ -47,6 +48,7 @@ import {
   useUpdateHookEndpoint,
   useUpdateWebhookBindings,
 } from "../api/hooks";
+import { buildWebhookBindingPayload, validateHttpsHookUrl } from "../lib/forms";
 
 const CHANNEL_LABEL: Record<string, string> = {
   webhook: "Webhook",
@@ -57,31 +59,16 @@ const CHANNEL_LABEL: Record<string, string> = {
 };
 
 function renderFilterTags(filtersJson?: string | null) {
-  if (!filtersJson) return null;
-  try {
-    const f = JSON.parse(filtersJson) as ScreenFilters;
-    const tags: string[] = [];
-    if (f.exclude_st) tags.push("排除ST");
-    if (f.boards?.length) tags.push(`板块:${f.boards.join("/")}`);
-    if (f.industries?.length) tags.push(`行业:${f.industries.join("/")}`);
-    if (f.concepts?.length) tags.push(`概念:${f.concepts.join("/")}`);
-    if (f.pe_max) tags.push(`PE≤${f.pe_max}`);
-    if (f.turnover_min) tags.push(`换手≥${f.turnover_min}%`);
-    if (f.main_inflow_min != null) tags.push(`主力≥${(f.main_inflow_min / 1e4).toFixed(0)}万`);
-    if (f.main_inflow_pct_min != null) tags.push(`主力占比≥${f.main_inflow_pct_min}%`);
-    if (f.roe_min != null) tags.push(`ROE≥${f.roe_min}%`);
-    return tags.length > 0 ? (
-      <Space size={4} wrap style={{ marginTop: 4 }}>
-        {tags.map((t) => (
-          <Tag key={t} style={{ marginInlineEnd: 0 }}>
-            {t}
-          </Tag>
-        ))}
-      </Space>
-    ) : null;
-  } catch {
-    return null;
-  }
+  const tags = describeScreenFilters(parseScreenFilters(filtersJson)).map((item) => item.label);
+  return tags.length > 0 ? (
+    <Space size={4} wrap style={{ marginTop: 4 }}>
+      {tags.map((t) => (
+        <Tag key={t} style={{ marginInlineEnd: 0 }}>
+          {t}
+        </Tag>
+      ))}
+    </Space>
+  ) : null;
 }
 
 function RadarLogsDrawer({ radar, onClose }: { radar: StrategyRadar | null; onClose: () => void }) {
@@ -518,6 +505,7 @@ function MultiEndpointsTab() {
 function OpenPlatformTab() {
   const notify = useNotify();
   const devCfg = useDeveloperConfig();
+  const myPlan = useMyPlan();
   const createDev = useCreateDeveloperConfig();
   const rotateDev = useRotateDeveloperConfig();
   const updatePush = useUpdateDeveloperPush();
@@ -526,8 +514,25 @@ function OpenPlatformTab() {
   const [issuedSecret, setIssuedSecret] = useState<{ ak: string; sk: string } | null>(null);
   const [pushForm] = Form.useForm<{ pushMode: "ws" | "webhook"; hookUrl: string }>();
   const [imForm] = Form.useForm<{ feishu?: string; dingtalk?: string; channelDefault?: string }>();
+  const [imDirty, setImDirty] = useState<Set<string>>(() => new Set());
 
   const cfg = devCfg.data;
+  const plan = myPlan.data;
+
+  useEffect(() => {
+    if (!cfg) return;
+    pushForm.setFieldsValue({ pushMode: cfg.push_mode, hookUrl: cfg.hook_url });
+  }, [cfg, pushForm]);
+
+  useEffect(() => {
+    if (!plan) return;
+    imForm.setFieldsValue({
+      feishu: plan.feishuWebhook ?? "",
+      dingtalk: plan.dingtalkWebhook ?? "",
+      channelDefault: plan.channelDefault,
+    });
+    setImDirty(new Set());
+  }, [plan, imForm]);
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
@@ -623,7 +628,19 @@ function OpenPlatformTab() {
                   ]}
                 />
               </Form.Item>
-              <Form.Item name="hookUrl" label="HTTPS 回调地址" style={{ minWidth: 360 }}>
+              <Form.Item
+                name="hookUrl"
+                label="HTTPS 回调地址"
+                style={{ minWidth: 360 }}
+                rules={[
+                  {
+                    validator: async (_, v?: string) => {
+                      const err = validateHttpsHookUrl(v, pushForm.getFieldValue("pushMode"));
+                      if (err) throw new Error(err);
+                    },
+                  },
+                ]}
+              >
                 <Input placeholder="https://your-service.example.com/hooks/hq" />
               </Form.Item>
               <Form.Item>
@@ -636,22 +653,54 @@ function OpenPlatformTab() {
         )}
       </Card>
 
-      <Card title="账号默认飞书 / 钉钉群机器人绑定">
+      <Card
+        title="账号默认飞书 / 钉钉群机器人绑定"
+        extra={
+          <Space size={6} wrap>
+            <Tag color={plan?.feishuWebhook ? "green" : "default"}>
+              飞书：{plan?.feishuWebhook ? "已绑定" : "未绑定"}
+            </Tag>
+            <Tag color={plan?.dingtalkWebhook ? "green" : "default"}>
+              钉钉：{plan?.dingtalkWebhook ? "已绑定" : "未绑定"}
+            </Tag>
+            <Tag>默认通道：{plan?.channelDefault ?? "email"}</Tag>
+          </Space>
+        }
+      >
         <Form
           form={imForm}
           layout="vertical"
           style={{ maxWidth: 640 }}
-          onFinish={(v) =>
-            updateIM.mutate(v, {
-              onSuccess: () => notify.success("群机器人绑定已保存"),
-              onError: (e) => notify.error(e),
+          onValuesChange={(changed: Record<string, unknown>) =>
+            setImDirty((prev) => {
+              const next = new Set(prev);
+              for (const k of Object.keys(changed)) next.add(k);
+              return next;
             })
           }
+          onFinish={(v) => {
+            const payload = buildWebhookBindingPayload(v, imDirty);
+            updateIM.mutate(payload, {
+              onSuccess: () => {
+                setImDirty(new Set());
+                notify.success("群机器人绑定已保存");
+              },
+              onError: (e) => notify.error(e),
+            });
+          }}
         >
-          <Form.Item name="feishu" label="飞书机器人 Webhook（支持 URL|secret）">
+          <Form.Item
+            name="feishu"
+            label="飞书机器人 Webhook（支持 URL|secret）"
+            extra="回显为服务端脱敏值；未修改不会提交覆盖，清空后保存表示显式解绑"
+          >
             <Input placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
           </Form.Item>
-          <Form.Item name="dingtalk" label="钉钉机器人 Webhook（支持 URL|secret|关键词）">
+          <Form.Item
+            name="dingtalk"
+            label="钉钉机器人 Webhook（支持 URL|secret|关键词）"
+            extra="回显为服务端脱敏值；未修改不会提交覆盖，清空后保存表示显式解绑"
+          >
             <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
           </Form.Item>
           <Form.Item name="channelDefault" label="默认告警通道">

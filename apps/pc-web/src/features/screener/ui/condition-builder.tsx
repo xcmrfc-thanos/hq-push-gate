@@ -9,6 +9,7 @@ import {
   isGroupNode,
 } from "@hq/shared";
 import { Button, Card, InputNumber, Popconfirm, Radio, Select, Space, Switch, Typography } from "antd";
+import { coerceEnumSelection, floatFieldBounds, toEnumSelectValue } from "../lib/condition-fields";
 
 /** 条件编排器（B29）：受限积木画布——块类型/字段/边界全部由 /ai/meta 白名单驱动，
  * 编译产物 = schema v2 条件 JSON（查询直查 + 订阅映射共用）。深度/单组上限取 meta.groups。 */
@@ -45,6 +46,7 @@ function LeafEditor({ meta, node, onChange }: Omit<NodeProps, "depth" | "onRemov
       />
       {tm?.fields.map((f) => {
         if (f.type === "float") {
+          const bounds = floatFieldBounds(node.type, f.name, f);
           return (
             <InputNumber
               key={f.name}
@@ -53,8 +55,9 @@ function LeafEditor({ meta, node, onChange }: Omit<NodeProps, "depth" | "onRemov
               placeholder={f.label}
               aria-label={f.label}
               value={(node[f.name] as number | undefined) ?? null}
-              min={f.ge ?? f.gt}
-              max={f.le}
+              min={bounds.min}
+              max={bounds.max}
+              precision={bounds.precision}
               onChange={(v) => setField(f.name, typeof v === "number" ? v : undefined)}
             />
           );
@@ -67,9 +70,9 @@ function LeafEditor({ meta, node, onChange }: Omit<NodeProps, "depth" | "onRemov
               style={{ width: 96 }}
               placeholder={f.label}
               aria-label={f.label}
-              value={(node[f.name] as string | undefined) ?? undefined}
+              value={toEnumSelectValue(node[f.name])}
               allowClear
-              onChange={(v) => setField(f.name, v)}
+              onChange={(v) => setField(f.name, v === undefined ? undefined : coerceEnumSelection(f.values, v))}
               options={(f.values ?? []).map((v) => ({ value: v, label: v }))}
             />
           );

@@ -7,8 +7,8 @@ export {
   UNAUTHORIZED_CODE,
   unwrapEnvelope,
 } from "./envelope";
-export type { ApiClientOptions, AuthHandlers, AuthSession, RequestOptions } from "./http";
+export type { ApiClientOptions, AuthHandlers, AuthSession, PlanView, RequestOptions } from "./http";
 export { ApiClient } from "./http";
 export type { QuoteSocketCallbacks, QuoteSocketOptions } from "./ws";
 export { QuoteSocket } from "./ws";
-export type { ClientMsg, ServerMsg, SocketState, SysData } from "./wsTypes";
+export type { ClientMsg, ErrorData, ServerMsg, SocketState, SysData } from "./wsTypes";

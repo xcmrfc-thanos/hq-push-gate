@@ -11,7 +11,9 @@ class FakeWS {
   onmessage: ((ev: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  constructor() {
+  readonly url: string;
+  constructor(url = "") {
+    this.url = url;
     FakeWS.last = this;
   }
   send(data: string) {
@@ -44,19 +46,22 @@ function setup(pages: AlertRecord[][] = [[]]) {
     const items = pages[page++] ?? [];
     return { items, next_cursor: cursor + items.length };
   });
-  const api = { snapshot, pullAlerts } as unknown as ApiClient;
+  const wsTicket = vi.fn(async () => ({ ticket: "tk_default", expires_in: 60 }));
+  const api = { snapshot, pullAlerts, wsTicket } as unknown as ApiClient;
   const rt = createRealtime({
     api,
     wsUrl: "ws://gw.test/ws",
-    socketOptions: { createSocket: () => new FakeWS() as unknown as WebSocket, random: () => 0 },
+    socketOptions: { createSocket: (u) => new FakeWS(u) as unknown as WebSocket, random: () => 0 },
   });
   const connect = async () => {
     rt.start();
-    FakeWS.last.readyState = 1;
-    FakeWS.last.onopen?.();
+    await vi.advanceTimersByTimeAsync(0);
+    const ws = FakeWS.last;
+    ws.readyState = 1;
+    ws.onopen?.();
     await vi.advanceTimersByTimeAsync(3000);
   };
-  return { rt, api: { snapshot, pullAlerts }, connect };
+  return { rt, api: { snapshot, pullAlerts, wsTicket }, connect };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -106,5 +111,13 @@ describe("createRealtime", () => {
     expect(rt.store.getState().alerts[0]?.read).toBe(true);
     rt.reset();
     expect(rt.store.getState()).toMatchObject({ connection: "closed", quotes: {}, alerts: [] });
+  });
+
+  it("建连优先换取一次性 ws-ticket 放进 token 查询参数", async () => {
+    const { api, connect } = setup();
+    api.wsTicket.mockResolvedValueOnce({ ticket: "tk_live", expires_in: 60 });
+    await connect();
+    expect(api.wsTicket).toHaveBeenCalledTimes(1);
+    expect(FakeWS.last.url).toBe("ws://gw.test/ws?token=tk_live");
   });
 });

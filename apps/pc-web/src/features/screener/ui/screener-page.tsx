@@ -34,6 +34,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useCreateRadar, useHookEndpoints } from "@/features/hooks";
 import { useCreateRule } from "@/features/rules";
+import { describeScreenFilters } from "@/shared/lib/screen-filters";
 import { useNotify } from "@/shared/ui/notify";
 import { PctText } from "@/shared/ui/pct-text";
 import { useAIChat, useAIMeta, useScreen } from "../api/screener";
@@ -55,13 +56,6 @@ const QUICK_PROMPTS = [
   "叠加MACD金叉并按成交额排序",
   "连涨3天且创20日新高",
 ];
-
-const BOARD_LABELS: Record<string, string> = {
-  MAIN: "主板",
-  CHINEXT: "创业板",
-  STAR: "科创板",
-  BSE: "北交所",
-};
 
 interface ExplainNotice {
   mode: string;
@@ -119,6 +113,7 @@ export function ScreenerPage() {
   };
 
   const sendChat = (inputText?: string) => {
+    if (chat.isPending) return;
     const q = (inputText ?? nl).trim();
     if (!q) return notify.warning("输入选股要求或追问，如「去掉ST」「按成交额排」");
     chat.mutate(
@@ -175,9 +170,9 @@ export function ScreenerPage() {
   };
 
   const openSaveRadar = () => {
-    if (!result) return;
+    if (!result || !cond) return;
     radarForm.setFieldsValue({
-      name: describeCondition(result.condition).slice(0, 28) || "AI 选股雷达",
+      name: describeCondition(cond).slice(0, 28) || "AI 选股雷达",
       intervalSec: 60,
       channelPrefer: "webhook",
       endpointIds: [],
@@ -187,14 +182,16 @@ export function ScreenerPage() {
   };
 
   const onSaveRadar = (v: RadarDraftForm) => {
-    if (!result) return;
+    if (!cond || !meta.data) return notify.warning("先添加至少一个条件");
+    const problems = validateCondition(cond, meta.data);
+    if (problems.length > 0) return notify.warning(problems[0] ?? "条件不完整");
     createRadar.mutate(
       {
         name: v.name,
-        market: result.market ?? market,
-        condition: result.condition,
+        market,
+        condition: cond,
         filters: Object.keys(filters).length > 0 ? filters : undefined,
-        sortBy: result.sort_by ?? sortBy,
+        sortBy,
         intervalSec: v.intervalSec,
         channelPrefer: v.channelPrefer,
         endpointIds: v.endpointIds?.length ? v.endpointIds : undefined,
@@ -210,40 +207,7 @@ export function ScreenerPage() {
     );
   };
 
-  const activeFilterEntries: Array<{ key: keyof ScreenFilters; label: string }> = [];
-  if (filters.exclude_st) activeFilterEntries.push({ key: "exclude_st", label: "排除 ST/*ST" });
-  if (filters.boards?.length) {
-    activeFilterEntries.push({
-      key: "boards",
-      label: `板块：${filters.boards.map((b) => BOARD_LABELS[b] ?? b).join("/")}`,
-    });
-  }
-  if (filters.industries?.length) {
-    activeFilterEntries.push({ key: "industries", label: `行业：${filters.industries.join("/")}` });
-  }
-  if (filters.concepts?.length) {
-    activeFilterEntries.push({ key: "concepts", label: `概念：${filters.concepts.join("/")}` });
-  }
-  if (filters.pe_max != null) activeFilterEntries.push({ key: "pe_max", label: `PE ≤ ${filters.pe_max}` });
-  if (filters.pb_max != null) activeFilterEntries.push({ key: "pb_max", label: `PB ≤ ${filters.pb_max}` });
-  if (filters.market_cap_max != null) {
-    activeFilterEntries.push({ key: "market_cap_max", label: `总市值 ≤ ${fmtVol(filters.market_cap_max)}元` });
-  }
-  if (filters.turnover_min != null) {
-    activeFilterEntries.push({ key: "turnover_min", label: `换手率 ≥ ${filters.turnover_min}%` });
-  }
-  if (filters.vol_ratio_min != null) {
-    activeFilterEntries.push({ key: "vol_ratio_min", label: `量比 ≥ ${filters.vol_ratio_min}` });
-  }
-  if (filters.main_inflow_min != null) {
-    activeFilterEntries.push({ key: "main_inflow_min", label: `主力净流入 ≥ ${fmtVol(filters.main_inflow_min)}元` });
-  }
-  if (filters.main_inflow_pct_min != null) {
-    activeFilterEntries.push({ key: "main_inflow_pct_min", label: `主力占比 ≥ ${filters.main_inflow_pct_min}%` });
-  }
-  if (filters.roe_min != null) {
-    activeFilterEntries.push({ key: "roe_min", label: `ROE ≥ ${filters.roe_min}%` });
-  }
+  const activeFilterEntries = describeScreenFilters(filters);
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
@@ -311,7 +275,7 @@ export function ScreenerPage() {
             onPressEnter={() => sendChat()}
             maxLength={500}
           />
-          <Button type="primary" loading={chat.isPending} onClick={() => sendChat()}>
+          <Button type="primary" loading={chat.isPending} disabled={chat.isPending} onClick={() => sendChat()}>
             {cond ? "追问调整" : "AI 选股"}
           </Button>
         </Space.Compact>
@@ -321,7 +285,16 @@ export function ScreenerPage() {
             快捷试问：
           </Typography.Text>
           {QUICK_PROMPTS.map((p) => (
-            <Tag key={p} style={{ cursor: "pointer", marginInlineEnd: 0 }} onClick={() => sendChat(p)}>
+            <Tag
+              key={p}
+              aria-disabled={chat.isPending}
+              style={{
+                cursor: chat.isPending ? "not-allowed" : "pointer",
+                opacity: chat.isPending ? 0.5 : 1,
+                marginInlineEnd: 0,
+              }}
+              onClick={chat.isPending ? undefined : () => sendChat(p)}
+            >
               {p}
             </Tag>
           ))}

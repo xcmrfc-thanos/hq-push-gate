@@ -100,4 +100,32 @@ describe("ApiClient", () => {
 
     await expect(api.aiMeta()).rejects.toMatchObject({ status: 502, code: NON_ENVELOPE_CODE, message: "HTTP 502" });
   });
+
+  it("wsTicket 调用 POST /api/v1/auth/ws-ticket 并携带 Bearer", async () => {
+    const fetchMock = vi.fn(async (_req: Request) =>
+      json({ code: 0, msg: "ok", data: { ticket: "tk_123", expires_in: 60 } }),
+    );
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await expect(api.wsTicket()).resolves.toEqual({ ticket: "tk_123", expires_in: 60 });
+    const req = fetchMock.mock.calls[0][0];
+    expect(req.method).toBe("POST");
+    expect(req.url).toBe(`${BASE}/api/v1/auth/ws-ticket`);
+    expect(req.headers.get("Authorization")).toBe("Bearer a1");
+  });
+
+  it("getPlan 读取 /api/v1/me/plan 并保留既有字段", async () => {
+    const plan = {
+      userId: "u1",
+      planType: "vip",
+      channelDefault: "feishu",
+      feishuWebhook: "https://open.feishu.cn/***",
+      dingtalkWebhook: null,
+    };
+    const fetchMock = vi.fn(async (_req: Request) => json({ code: 0, msg: "ok", data: plan }));
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await expect(api.getPlan()).resolves.toEqual(plan);
+    expect(fetchMock.mock.calls[0][0].url).toBe(`${BASE}/api/v1/me/plan`);
+  });
 });

@@ -1,13 +1,16 @@
 import type { AlertPush, QuotePush } from "@hq/shared";
 import { WS_LIMITS } from "@hq/shared";
 import { DeliveryDeduper } from "./dedupe";
-import type { ClientMsg, ServerMsg, SocketState, SysData } from "./wsTypes";
+import { ApiError } from "./envelope";
+import type { ClientMsg, ErrorData, ServerMsg, SocketState, SysData } from "./wsTypes";
 
 export interface QuoteSocketCallbacks {
   onQuotes?: (quotes: QuotePush[]) => void;
   /** 仅首次出现的告警（已按 deliveryId 去重） */
   onAlerts?: (alerts: AlertPush[]) => void;
   onSys?: (sys: SysData) => void;
+  /** 服务端 error 帧（非法帧/越权订阅等，docs/11 §2.3） */
+  onError?: (error: ErrorData) => void;
   onStateChange?: (state: SocketState) => void;
   /** 页面从隐藏恢复可见并重新订阅后回调（调用方据此 REST 校准快照） */
   onResume?: () => void;
@@ -19,22 +22,48 @@ export interface QuoteSocketOptions {
   createSocket?: (url: string) => WebSocket;
   document?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
   random?: () => number;
+  /** 一次性 WS 票据获取（返回 404 时降级为原 token 模式） */
+  getTicket?: () => Promise<string>;
+  /** 连续快速断线/认证帧后刷新 token 或重新换票；返回 null 表示刷新失败并停止重连 */
+  onAuthFailure?: () => Promise<string | null>;
 }
 
 /** ACK 发送速率：上行帧上限的一半（超限服务端直接断连，docs/04 §7） */
 const ACK_PER_SEC = Math.floor(WS_LIMITS.MAX_CLIENT_FRAMES_PER_SEC / 2);
 const ACK_INTERVAL_MS = Math.ceil(1000 / ACK_PER_SEC);
+/** 待确认 ACK 去重队列上限 */
+const ACK_QUEUE_MAX = 500;
+/** 订阅/退订合帧窗口：多组件同时挂载时合并上行帧，避免触发服务端 20 frames/s 限速 */
+const SUB_FLUSH_MS = 50;
+/** 服务端在 2s 内关闭视为疑似鉴权失败，连续 2 次触发换票/刷新 */
+const AUTH_CLOSE_WINDOW_MS = 2000;
+/** 超过 2.5 个心跳周期未收到任何合法服务端帧，判定半开僵尸连接 */
+const RECV_STALE_MS = WS_LIMITS.HEARTBEAT_SEC * 1000 * 2.5;
 /** WebSocket.OPEN（不依赖全局 WebSocket，便于在非浏览器环境测试） */
 const WS_OPEN = 1;
 
+function isNotFound(err: unknown): boolean {
+  return (
+    (err instanceof ApiError && err.status === 404) ||
+    (typeof err === "object" && err !== null && (err as { status?: number }).status === 404)
+  );
+}
+
+function isAuthErrorFrame(err: ErrorData): boolean {
+  if (err.code === 401 || (err.code >= 40100 && err.code < 40200)) return true;
+  return /unauthori[sz]ed|invalid or expired ticket|invalid token|token (?:expired|invalid)/i.test(err.msg ?? "");
+}
+
 /**
  * 行情/告警 WebSocket 客户端，实现冻结协议（docs/04 §7）：
- * 1. 30s 心跳 ping；
+ * 1. 30s 心跳 ping，超过 2.5 个周期无任何服务端帧则主动关闭检测半开连接；
  * 2. 断线 1s 起指数退避（上限 60s）+ 随机抖动；sys/drain 立即重连到其它实例；
- * 3. 订阅按标的引用计数（多页面共享同一标的互不干扰），重连后自动恢复全量订阅；
- * 4. 告警按 deliveryId 去重回调；每次收到（含重复）都 ACK——重发意味着上次 ACK 可能丢失；
- *    ACK 经队列限速发送，避免告警突发触发服务端帧速率断连；
- * 5. 页面不可见 unsub 全部行情、仅保留告警通道；恢复可见后按当前订阅集重新订阅。
+ * 3. 建连优先换取一次性 ws-ticket（`tk_...`），避免长效 JWT 进入 URL Query；
+ * 4. 连续 2 次快速断线或认证错误帧触发 onAuthFailure 刷新；失败则停在 auth_expired；
+ * 5. 订阅按标的引用计数，sub/unsub 50ms 合帧发送，重连后自动恢复全量订阅；
+ * 6. 告警按 deliveryId 去重回调；每次收到（含重复）都 ACK —— ACK 队列基于 Set 去重且上限 500，
+ *    经限速队列发送；close() 保留未发出的 ACK，仅显式 reset() 清空；
+ * 7. 页面不可见 unsub 全部行情、仅保留告警通道；恢复可见后按当前订阅集重新订阅。
  */
 export class QuoteSocket {
   private ws: WebSocket | null = null;
@@ -46,14 +75,24 @@ export class QuoteSocket {
   private readonly createSocket: (url: string) => WebSocket;
   private readonly doc?: QuoteSocketOptions["document"];
   private readonly random: () => number;
+  private readonly getTicket?: () => Promise<string>;
+  private readonly onAuthFailure?: () => Promise<string | null>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private ackTimer?: ReturnType<typeof setInterval>;
-  private readonly ackQueue: string[] = [];
+  private subFlushTimer?: ReturnType<typeof setTimeout>;
+  private readonly ackQueue = new Set<string>();
+  private readonly syncedSymbols = new Set<string>();
   private attempt = 0;
   private closedByUser = true;
   private hidden = false;
   private state: SocketState = "closed";
+  private lastRecvAt = 0;
+  private connectStartedAt = 0;
+  private rapidCloseCount = 0;
+  private authRecovering = false;
+  private pendingToken: string | null = null;
+  private connectSeq = 0;
 
   constructor(url: string, cb: QuoteSocketCallbacks, options: QuoteSocketOptions = {}) {
     this.url = url.replace(/\/$/, "");
@@ -62,6 +101,8 @@ export class QuoteSocket {
     this.createSocket = options.createSocket ?? ((u) => new WebSocket(u));
     this.doc = options.document ?? (typeof document === "undefined" ? undefined : document);
     this.random = options.random ?? Math.random;
+    this.getTicket = options.getTicket;
+    this.onAuthFailure = options.onAuthFailure;
   }
 
   /** 更新连接 token（换发后调用；下次重连生效，已建立的连接不受影响）。 */
@@ -81,6 +122,8 @@ export class QuoteSocket {
   open() {
     if (!this.closedByUser) return;
     this.closedByUser = false;
+    this.authRecovering = false;
+    this.rapidCloseCount = 0;
     this.hidden = this.doc?.visibilityState === "hidden";
     this.doc?.addEventListener("visibilitychange", this.onVisibility);
     this.connect();
@@ -88,13 +131,25 @@ export class QuoteSocket {
 
   close() {
     this.closedByUser = true;
+    this.connectSeq++;
+    this.pendingToken = null;
     this.doc?.removeEventListener("visibilitychange", this.onVisibility);
     this.clearTimers();
     const ws = this.ws;
     this.ws = null;
+    this.syncedSymbols.clear();
     ws?.close();
-    this.ackQueue.length = 0;
+    // close 保留未发出的待确认 ACK，重连 onopen 后继续 pump；仅 reset() 显式清空
     this.setState("closed");
+  }
+
+  /** 登出/切换账号：关闭连接并清空待确认 ACK 队列与鉴权重连状态。 */
+  reset() {
+    this.close();
+    this.ackQueue.clear();
+    this.attempt = 0;
+    this.rapidCloseCount = 0;
+    this.lastRecvAt = 0;
   }
 
   /** 订阅标的（引用计数 +1；新增标的受单连接上限保护，超限丢弃）。返回实际生效的标的。 */
@@ -108,36 +163,79 @@ export class QuoteSocket {
       accepted.push(s);
       if (n === 0) added = true;
     }
-    if (added) this.sendSubscriptions(); // 发全量，服务端幂等合并
+    if (added) this.scheduleSubscriptionSync();
     return accepted;
   }
 
-  /** 取消订阅（引用计数 -1；归零才真正 unsub）。 */
+  /** 取消订阅（引用计数 -1；归零才真正 unsub，50ms 内合并发送）。 */
   unsubscribe(symbols: readonly string[]) {
-    const removed: string[] = [];
+    let removed = false;
     for (const s of new Set(symbols)) {
       const n = this.refs.get(s);
       if (!n) continue;
       if (n === 1) {
         this.refs.delete(s);
-        removed.push(s);
+        removed = true;
       } else {
         this.refs.set(s, n - 1);
       }
     }
-    if (removed.length > 0 && !this.hidden) this.send({ type: "unsub", symbols: removed });
+    if (removed) this.scheduleSubscriptionSync();
   }
 
   /** 排队 ACK（REST 补拉到的投递也经 WS 回执，复用同一限速队列）。 */
   ack(deliveryId: string) {
-    this.ackQueue.push(deliveryId);
+    if (this.ackQueue.has(deliveryId)) return;
+    if (this.ackQueue.size >= ACK_QUEUE_MAX) {
+      const oldest = this.ackQueue.values().next().value;
+      if (oldest !== undefined) this.ackQueue.delete(oldest);
+    }
+    this.ackQueue.add(deliveryId);
     this.pumpAcks();
   }
 
   private connect() {
     if (this.closedByUser) return;
+    this.connectSeq++;
+    const seq = this.connectSeq;
+    if (this.pendingToken) {
+      const ticket = this.pendingToken;
+      this.pendingToken = null;
+      this.openSocket(ticket);
+      return;
+    }
+    if (!this.getTicket) {
+      this.openSocket(this.token);
+      return;
+    }
+    this.setState("connecting");
+    void this.resolveTicket(seq);
+  }
+
+  private async resolveTicket(seq: number) {
+    try {
+      let ticket: string | null = null;
+      try {
+        ticket = await this.getTicket!();
+      } catch (err) {
+        if (!isNotFound(err)) throw err;
+        ticket = null; // 仅 404（后端尚未提供票据接口）降级原 token 模式
+      }
+      if (this.closedByUser || seq !== this.connectSeq) return;
+      this.openSocket(ticket || this.token);
+    } catch {
+      if (this.closedByUser || seq !== this.connectSeq) return;
+      this.setState("closed");
+      this.scheduleReconnect();
+    }
+  }
+
+  private openSocket(authToken: string | null) {
+    if (this.closedByUser) return;
     const u = new URL(this.url);
-    if (this.token) u.searchParams.set("token", this.token);
+    if (authToken) u.searchParams.set("token", authToken);
+    this.syncedSymbols.clear();
+    this.connectStartedAt = Date.now();
     this.setState("connecting");
     const ws = this.createSocket(u.toString());
     this.ws = ws;
@@ -145,8 +243,9 @@ export class QuoteSocket {
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.attempt = 0;
+      this.lastRecvAt = Date.now();
       this.sendSubscriptions();
-      this.heartbeat = setInterval(() => this.send({ type: "ping" }), WS_LIMITS.HEARTBEAT_SEC * 1000);
+      this.heartbeat = setInterval(() => this.heartbeatTick(), WS_LIMITS.HEARTBEAT_SEC * 1000);
       this.setState("open");
       this.pumpAcks();
     };
@@ -157,15 +256,31 @@ export class QuoteSocket {
     };
 
     ws.onclose = () => {
-      if (this.ws !== ws) return; // 已被替换/主动关闭的旧连接
+      if (this.ws !== ws) return; // 已被替换/主动关闭/鉴权恢复中的旧连接
       this.ws = null;
       this.clearTimers();
+      this.syncedSymbols.clear();
       if (this.closedByUser) return;
+      if (this.authRecovering) return;
+      const rapid = Date.now() - this.connectStartedAt < AUTH_CLOSE_WINDOW_MS;
+      this.rapidCloseCount = rapid ? this.rapidCloseCount + 1 : 0;
+      if (this.rapidCloseCount >= 2) {
+        this.beginAuthRecovery();
+        return;
+      }
       this.setState("closed");
       this.scheduleReconnect();
     };
 
     ws.onerror = () => ws.close();
+  }
+
+  private heartbeatTick() {
+    this.send({ type: "ping" });
+    if (Date.now() - this.lastRecvAt > RECV_STALE_MS) {
+      // 半开连接：服务端未响应任何帧，主动关闭触发退避重连
+      this.ws?.close();
+    }
   }
 
   private handleMessage(data: unknown) {
@@ -175,7 +290,11 @@ export class QuoteSocket {
     } catch {
       return;
     }
+    this.lastRecvAt = Date.now(); // 任意合法服务端帧（pong/quote/kline/alert/sys/error）刷新存活时间
     switch (msg.type) {
+      case "pong":
+      case "kline":
+        break;
       case "quote":
         if (Array.isArray(msg.data)) this.cb.onQuotes?.(msg.data as QuotePush[]);
         break;
@@ -191,15 +310,62 @@ export class QuoteSocket {
         if (sys.code === "drain") {
           // 实例缩容：关闭当前连接，onclose 按 attempt=0 立即退避重连到其它实例
           this.attempt = 0;
+          this.rapidCloseCount = 0;
           this.ws?.close();
         } else {
           this.cb.onSys?.(sys);
         }
         break;
       }
+      case "error": {
+        const err = (msg.data ?? { code: 0, msg: "" }) as ErrorData;
+        this.cb.onError?.(err);
+        if (isAuthErrorFrame(err)) this.beginAuthRecovery();
+        break;
+      }
       default:
         break;
     }
+  }
+
+  private beginAuthRecovery() {
+    if (this.authRecovering || this.closedByUser) return;
+    this.authRecovering = true;
+    const ws = this.ws;
+    this.ws = null; // 摘除旧连接，onclose 不再触发普通重连
+    this.clearTimers();
+    this.syncedSymbols.clear();
+    ws?.close();
+    void this.finishAuthRecovery();
+  }
+
+  private async finishAuthRecovery() {
+    let next: string | null = null;
+    try {
+      next = this.onAuthFailure ? await this.onAuthFailure() : null;
+    } catch {
+      next = null;
+    }
+    if (this.closedByUser) {
+      this.authRecovering = false;
+      return;
+    }
+    this.authRecovering = false;
+    if (next) {
+      this.rapidCloseCount = 0;
+      this.attempt = 0;
+      if (!this.getTicket) this.token = next;
+      this.pendingToken = next;
+      this.connect();
+      return;
+    }
+    // 刷新/换票失败：停止重连死循环并提示重新登录
+    this.closedByUser = true;
+    this.connectSeq++;
+    this.doc?.removeEventListener("visibilitychange", this.onVisibility);
+    this.clearTimers();
+    this.ws = null;
+    this.setState("auth_expired");
   }
 
   private scheduleReconnect() {
@@ -209,9 +375,38 @@ export class QuoteSocket {
     this.retryTimer = setTimeout(() => this.connect(), delay);
   }
 
+  private scheduleSubscriptionSync() {
+    if (this.closedByUser || !this.isOpen()) return;
+    if (this.subFlushTimer) return;
+    this.subFlushTimer = setTimeout(() => {
+      this.subFlushTimer = undefined;
+      this.flushSubscriptionSync();
+    }, SUB_FLUSH_MS);
+  }
+
+  /** 将本地引用计数状态与已同步给服务端的状态做差量合帧：一次最多发送一帧 unsub + 一帧 sub。 */
+  private flushSubscriptionSync() {
+    if (!this.isOpen()) return;
+    const desired = this.hidden ? [] : [...this.refs.keys()];
+    const desiredSet = new Set(desired);
+    const removed = [...this.syncedSymbols].filter((s) => !desiredSet.has(s));
+    const added = desired.filter((s) => !this.syncedSymbols.has(s));
+    if (removed.length > 0) {
+      this.send({ type: "unsub", symbols: removed });
+      for (const s of removed) this.syncedSymbols.delete(s);
+    }
+    if (added.length > 0) {
+      this.send({ type: "sub", symbols: added });
+      for (const s of added) this.syncedSymbols.add(s);
+    }
+  }
+
   private sendSubscriptions() {
+    this.clearSubFlushTimer();
     if (this.hidden || this.refs.size === 0) return;
-    this.send({ type: "sub", symbols: [...this.refs.keys()] });
+    const symbols = [...this.refs.keys()];
+    this.send({ type: "sub", symbols });
+    for (const s of symbols) this.syncedSymbols.add(s);
   }
 
   /**
@@ -219,14 +414,16 @@ export class QuoteSocket {
    * 因此任意两帧 ACK 间隔 ≥ ACK_INTERVAL_MS。断线时队列保留，重连 onopen 后继续。
    */
   private pumpAcks() {
-    if (this.ackTimer || this.ackQueue.length === 0 || !this.isOpen()) return;
+    if (this.ackTimer || this.ackQueue.size === 0 || !this.isOpen()) return;
     const tick = () => {
-      const id = this.isOpen() ? this.ackQueue.shift() : undefined;
-      if (id === undefined) {
+      const first = this.isOpen() ? this.ackQueue.values().next() : undefined;
+      if (first?.done !== false) {
         clearInterval(this.ackTimer);
         this.ackTimer = undefined;
         return;
       }
+      const id = first.value;
+      this.ackQueue.delete(id);
       this.send({ type: "ack", deliveryId: id });
     };
     tick();
@@ -239,7 +436,8 @@ export class QuoteSocket {
       if (this.hidden) return;
       this.hidden = true;
       // docs/04 §7-4：页面不可见仅保留 alert 通道
-      if (this.refs.size > 0) this.send({ type: "unsub", symbols: [...this.refs.keys()] });
+      this.clearSubFlushTimer();
+      this.flushSubscriptionSync();
     } else if (this.hidden) {
       this.hidden = false;
       this.sendSubscriptions();
@@ -261,10 +459,16 @@ export class QuoteSocket {
     this.cb.onStateChange?.(s);
   }
 
+  private clearSubFlushTimer() {
+    clearTimeout(this.subFlushTimer);
+    this.subFlushTimer = undefined;
+  }
+
   private clearTimers() {
     clearInterval(this.heartbeat);
     clearTimeout(this.retryTimer);
     clearInterval(this.ackTimer);
+    this.clearSubFlushTimer();
     this.heartbeat = undefined;
     this.retryTimer = undefined;
     this.ackTimer = undefined;

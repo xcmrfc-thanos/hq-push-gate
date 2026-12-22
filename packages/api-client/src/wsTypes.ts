@@ -7,7 +7,7 @@ export type ClientMsg =
   | { type: "ack"; deliveryId: string };
 
 export interface ServerMsg {
-  type: "pong" | "quote" | "kline" | "alert" | "sys";
+  type: "pong" | "quote" | "kline" | "alert" | "sys" | "error";
   data?: unknown;
 }
 
@@ -15,4 +15,10 @@ export interface SysData {
   code: string; // "drain" 等
 }
 
-export type SocketState = "connecting" | "open" | "closed";
+/** 服务端 error 帧（docs/11 §2.3：{type:"error", data:{code,msg}}） */
+export interface ErrorData {
+  code: number;
+  msg: string;
+}
+
+export type SocketState = "connecting" | "open" | "closed" | "auth_expired";

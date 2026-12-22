@@ -138,6 +138,21 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     }
   };
 
+  const mergedOptions: QuoteSocketOptions = { ...socketOptions };
+  if (!mergedOptions.getTicket && typeof api.wsTicket === "function") {
+    mergedOptions.getTicket = () => api.wsTicket().then((r) => r.ticket);
+  }
+  if (!mergedOptions.onAuthFailure && typeof api.wsTicket === "function") {
+    // 重新换票会通过 ApiClient 单飞换发 access token；失败返回 null 交由 QuoteSocket 停在 auth_expired
+    mergedOptions.onAuthFailure = async () => {
+      try {
+        return (await api.wsTicket()).ticket;
+      } catch {
+        return null;
+      }
+    };
+  }
+
   const socket = new QuoteSocket(
     wsUrl,
     {
@@ -152,7 +167,7 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
       onAlerts: addAlerts,
       onResume: () => void refreshSnapshots(socket.subscribed()),
     },
-    { ...socketOptions, deduper },
+    { ...mergedOptions, deduper },
   );
 
   return {
@@ -160,7 +175,7 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     start: () => socket.open(),
     stop: () => socket.close(),
     reset: () => {
-      socket.close();
+      socket.reset();
       deduper.reset();
       store.setState({ connection: "closed", quotes: {}, alerts: [] });
     },

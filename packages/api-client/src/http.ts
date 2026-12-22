@@ -46,6 +46,19 @@ export interface AuthSession {
   refresh_token: string;
 }
 
+/** GET /api/v1/me/plan 回显（保留 UserVip 全字段；webhook 已由服务端脱敏） */
+export interface PlanView {
+  userId?: string;
+  planType?: string;
+  expireTime?: number | string | null;
+  h5MaxSub?: number;
+  apiMaxSub?: number;
+  allowSms?: boolean;
+  channelDefault?: string;
+  dingtalkWebhook?: string | null;
+  feishuWebhook?: string | null;
+}
+
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 interface CallOptions extends RequestOptions {
@@ -106,6 +119,16 @@ export class ApiClient {
       });
     }
     return this.refreshing;
+  }
+
+  /** 一次性 WS 票据（POST /api/v1/auth/ws-ticket，w2-data-pipe 提供）：避免长效 JWT 进 WS URL Query。 */
+  wsTicket() {
+    return this.call<{ ticket: string; expires_in: number }>("POST", "/api/v1/auth/ws-ticket");
+  }
+
+  /** 用户套餐与默认通道/脱敏绑定回显（GET /api/v1/me/plan）。 */
+  getPlan(opts?: RequestOptions) {
+    return this.call<PlanView>("GET", "/api/v1/me/plan", opts);
   }
 
   /** 直接走 ky（不经 call），refresh 自身 401 不会递归换发。 */

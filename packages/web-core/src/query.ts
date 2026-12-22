@@ -33,6 +33,7 @@ export const queryKeys = {
   radarLogs: (id: string) => ["radars", id, "logs"] as const,
   hookEndpoints: () => ["hooks", "endpoints"] as const,
   developerConfig: () => ["developer", "config"] as const,
+  mePlan: () => ["me", "plan"] as const,
   kline: (market: string, symbol: string, period: number) => ["quote", "kline", market, symbol, period] as const,
 };
 

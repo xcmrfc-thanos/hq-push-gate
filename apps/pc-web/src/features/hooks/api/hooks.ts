@@ -1,6 +1,6 @@
 import type { CreateRadarInput, WebhookEndpointInput } from "@hq/shared";
 import { queryKeys, useInvalidatingMutation } from "@hq/web-core";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/shared/api";
 
 export const useRadars = () =>
@@ -20,7 +20,18 @@ export const useToggleRadar = () =>
 
 export const useDeleteRadar = () => useInvalidatingMutation((id: string) => api.deleteRadar(id), [queryKeys.radars()]);
 
-export const useRunRadar = () => useInvalidatingMutation((id: string) => api.runRadar(id), [queryKeys.radars()]);
+export const useRunRadar = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.runRadar(id),
+    onSuccess: async (_data, id) => {
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.radars() }),
+        qc.invalidateQueries({ queryKey: queryKeys.radarLogs(id) }),
+      ]);
+    },
+  });
+};
 
 export const useRadarLogs = (radarId: string | null) =>
   useQuery({
@@ -59,6 +70,13 @@ export const useDeveloperConfig = () =>
     retry: false,
   });
 
+export const useMyPlan = () =>
+  useQuery({
+    queryKey: queryKeys.mePlan(),
+    queryFn: ({ signal }) => api.getPlan({ signal }),
+    retry: false,
+  });
+
 export const useCreateDeveloperConfig = () =>
   useInvalidatingMutation(
     ({ pushMode, hookUrl }: { pushMode: "ws" | "webhook"; hookUrl: string }) =>
@@ -79,7 +97,7 @@ export const useUpdateDeveloperPush = () =>
 export const useTestDeveloperHook = () => useMutation({ mutationFn: () => api.testDeveloperHook() });
 
 export const useUpdateWebhookBindings = () =>
-  useMutation({
-    mutationFn: (body: { dingtalk?: string; feishu?: string; channelDefault?: string }) =>
-      api.updateWebhookBindings(body),
-  });
+  useInvalidatingMutation(
+    (body: { dingtalk?: string; feishu?: string; channelDefault?: string }) => api.updateWebhookBindings(body),
+    [queryKeys.mePlan()],
+  );
