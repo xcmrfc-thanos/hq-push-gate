@@ -114,7 +114,11 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 	if !ok {
 		return
 	}
-	_ = reader.SetOffset(startOffset) // 首次接入（无 offset）从最新开始，不回放历史
+	// 必须确认起始 offset 设置成功：首次接入（无 offset）从最新开始，失败时退避重试直到成功，
+	// 禁止吞错后按 kafka.Reader 默认 offset 回放 1h 历史消息。
+	if !c.applyStartOffset(ctx, reader, startOffset) {
+		return
+	}
 
 	var lastCommitted int64 = -1
 	var pending int64 = -1
@@ -166,6 +170,37 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 		pending = m.Offset + 1
 		if isAlert || pending-lastCommitted >= commitEvery {
 			flush(ctx, pending) // 告警即时提交；行情/K线节流提交（幂等消费 + 重启续读）
+		}
+	}
+}
+
+// offsetSetter kafka.Reader.SetOffset 的最小接口（便于单测注入失败）。
+type offsetSetter interface {
+	SetOffset(offset int64) error
+}
+
+// applyStartOffset 设置起始 offset，失败按退避重试直到成功或 ctx 取消。
+// 返回 false 表示 ctx 已取消、无法安全开始消费。
+func (c *SlotConsumer) applyStartOffset(ctx context.Context, setter offsetSetter, offset int64) bool {
+	backoff := 100 * time.Millisecond
+	for {
+		err := setter.SetOffset(offset)
+		if err == nil {
+			return true
+		}
+		if c.log != nil {
+			c.log.Error("set slot start offset failed, retrying", "slot", c.slot, "offset", offset, "err", err, "backoff", backoff)
+		}
+		if ctx.Err() != nil {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(backoff):
+		}
+		if backoff < 2*time.Second {
+			backoff *= 2
 		}
 	}
 }

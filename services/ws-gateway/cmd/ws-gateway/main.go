@@ -153,8 +153,14 @@ func main() {
 	r.GET("/ws", func(c *gin.Context) {
 		wsSrv.ServeHTTP(c.Writer, c.Request)
 	})
-	metrics.RegisterGin(r, func(context.Context) bool {
-		return !draining.Load() && rdb.Ping(context.Background()).Err() == nil && len(leaseMgr.Held()) > 0
+	metrics.RegisterGin(r, func(ctx context.Context) bool {
+		if draining.Load() || len(leaseMgr.Held()) == 0 {
+			return false
+		}
+		// readyz 依赖检查有界：Redis Ping 最多等待 2s，避免探针悬挂。
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		return rdb.Ping(pctx).Err() == nil
 	})
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
@@ -177,7 +183,14 @@ func main() {
 		default:
 		}
 	})
-	time.Sleep(cfg.DrainGrace)
+	// 主动向所有活跃连接发送 WS Close 帧，并等待 serveConn 完成 Unsubscribe 清理
+	// （WaitGroup 追踪所有 Hijack 连接）；超时后强制关闭剩余连接再进入后续停机步骤。
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainGrace)
+	remaining := wsSrv.Drain(drainCtx)
+	cancelDrain()
+	if remaining > 0 {
+		log.Warn("ws connections did not drain within grace", "remaining", remaining, "active_conns", hub.Count())
+	}
 
 	// 1) 停 SlotConsumer（此时租约仍有效，退出冲刷 offset 可通过 fencing 校验）
 	consumersMu.Lock()

@@ -135,9 +135,7 @@ func (m *LeaseManager) tick(ctx context.Context) {
 			m.held[slot] = candidate
 			m.mu.Unlock()
 			m.log.Info("slot lease acquired", "slot", slot, "version", candidate.Version, "fencing", candidate.FencingToken)
-			if _, err := m.r.SAdd(ctx, setKey, slot).Result(); err != nil {
-				m.log.Error("register slot failed", "slot", slot, "err", err)
-			}
+			m.ensureSlotRegistered(ctx, setKey, slot)
 			if m.OnAcquire != nil {
 				m.OnAcquire(ctx, slot)
 			}
@@ -149,10 +147,10 @@ func (m *LeaseManager) tick(ctx context.Context) {
 				wasHeld = true
 			}
 			m.mu.Unlock()
+			// 每次续租都确认 gwidslots:{gatewayId} 包含本槽位：Redis 集合被驱逐或
+			// 首次 SAdd 失败后，下一次续租可自动自愈重建索引。
+			m.ensureSlotRegistered(ctx, setKey, slot)
 			if wasHeld {
-				if _, err := m.r.SAdd(ctx, setKey, slot).Result(); err != nil {
-					m.log.Error("register slot failed", "slot", slot, "err", err)
-				}
 				if m.OnAcquire != nil {
 					m.OnAcquire(ctx, slot)
 				}
@@ -177,6 +175,14 @@ func (m *LeaseManager) tick(ctx context.Context) {
 	// gwidslots 集合带 TTL：实例崩溃后索引残留自动过期，不会永久指向无主槽位。
 	if _, err := m.r.Expire(ctx, contract.RedisGwSlotsPfx+m.gatewayID, 3*m.ttl).Result(); err != nil {
 		m.log.Warn("expire gws idslots failed", "err", err)
+	}
+}
+
+// ensureSlotRegistered 幂等确认 gwidslots:{gatewayId} 包含本槽位（失败仅记录，
+// 后续续租周期会持续重试直到成功）。
+func (m *LeaseManager) ensureSlotRegistered(ctx context.Context, setKey string, slot uint32) {
+	if _, err := m.r.SAdd(ctx, setKey, slot).Result(); err != nil {
+		m.log.Error("register slot failed", "slot", slot, "err", err)
 	}
 }
 

@@ -31,10 +31,26 @@ func NewSubIndex(r *redis.Client, gatewayID string, ttl time.Duration) *SubIndex
 	return &SubIndex{r: r, gatewayID: gatewayID, ttl: ttl}
 }
 
-// MarkConn 建连成功注册 Hub 后立即写入 conn:{uid} -> gatewayId（异步调用由接入层负责），
-// 消除心跳周期前 0–5s 的告警路由盲窗。
+// MarkConn 建连成功注册 Hub 后立即写入 conn:{uid} -> gatewayId（消除心跳周期前 0–5s 的告警路由盲窗）。
 func (s *SubIndex) MarkConn(ctx context.Context, userID string) error {
 	return s.r.Set(ctx, contract.RedisConnPrefix+userID, s.gatewayID, connKeyTTL).Err()
+}
+
+// RemoveConn 用户最后一个连接断开时清理 conn:{uid} 映射；仅当映射仍指向本实例时才删除，
+// 避免误删用户在其他 gateway 上的新连接映射。
+func (s *SubIndex) RemoveConn(ctx context.Context, userID string) error {
+	key := contract.RedisConnPrefix + userID
+	cur, err := s.r.Get(ctx, key).Result()
+	if err == redis.Nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cur != s.gatewayID {
+		return nil
+	}
+	return s.r.Del(ctx, key).Err()
 }
 
 // Subscribe 登记本实例对该 symbol 的需要（幂等）。
@@ -80,20 +96,26 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 		}
 	}
 	if len(symKeys) > 0 {
+		gwSubsKey := contract.RedisGwSubsPrefix + s.gatewayID
 		for start := 0; start < len(symKeys); start += touchBatchSize {
 			end := start + touchBatchSize
 			if end > len(symKeys) {
 				end = len(symKeys)
 			}
+			chunk := symKeys[start:end]
 			pipe := s.r.Pipeline()
-			if start == 0 {
-				pipe.Expire(ctx, contract.RedisGwSubsPrefix+s.gatewayID, s.ttl)
-			}
-			for _, k := range symKeys[start:end] {
+			for _, k := range chunk {
 				// 活跃 symbol 自愈：索引键过期丢失后由心跳重新登记并续期
 				pipe.SAdd(ctx, contract.RedisSymGwPrefix+k, s.gatewayID)
 				pipe.Expire(ctx, contract.RedisSymGwPrefix+k, s.ttl)
 			}
+			// gwsubs 摘要自愈：集合键被驱逐/过期后，由心跳按活跃 symbol 批量写回并续期。
+			members := make([]interface{}, len(chunk))
+			for i, k := range chunk {
+				members[i] = k
+			}
+			pipe.SAdd(ctx, gwSubsKey, members...)
+			pipe.Expire(ctx, gwSubsKey, s.ttl)
 			if _, err := pipe.Exec(ctx); err != nil && firstErr == nil {
 				firstErr = err
 			}

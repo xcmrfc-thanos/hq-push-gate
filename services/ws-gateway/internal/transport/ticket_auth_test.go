@@ -3,20 +3,38 @@ package transport
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 )
 
-// fakeTicketStore 票据存取桩。
+// fakeTicketStore 票据存取桩（实现 Peek + Take 两阶段）。
 type fakeTicketStore struct {
+	mu   sync.Mutex
 	data map[string]string
 }
 
 func (f *fakeTicketStore) Take(_ context.Context, ticket string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	uid, ok := f.data[ticket]
 	if ok {
 		delete(f.data, ticket) // 一次性：取后即焚
 	}
 	return uid, ok
+}
+
+func (f *fakeTicketStore) Peek(_ context.Context, ticket string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	uid, ok := f.data[ticket]
+	return uid, ok
+}
+
+func (f *fakeTicketStore) has(ticket string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.data[ticket]
+	return ok
 }
 
 // fakeInner 用户 JWT 鉴权桩。

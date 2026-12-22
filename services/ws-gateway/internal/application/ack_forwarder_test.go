@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -236,5 +237,31 @@ func TestAckForwarderQueueFullCountsFailure(t *testing.T) {
 	}
 	if got := acked.Load(); got != 0 {
 		t.Fatalf("queue overflow must not report acked, got %d", got)
+	}
+}
+
+func TestAckForwarderPostInjectsTraceHeaders(t *testing.T) {
+	traceID := "0123456789abcdef0123456789abcdef"
+	gotHeaders := make(chan http.Header, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders <- r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer ts.Close()
+
+	fwd := NewAckForwarder(ts.URL, "tok", nil)
+	fwd.post(context.Background(), ackItem{deliveryID: "d-trace", userID: "u-trace", traceID: traceID})
+
+	select {
+	case h := <-gotHeaders:
+		if got := h.Get("X-Trace-Id"); got != traceID {
+			t.Fatalf("X-Trace-Id=%q, want %q", got, traceID)
+		}
+		tp := h.Get("traceparent")
+		if !strings.HasPrefix(tp, "00-"+traceID+"-") || !strings.HasSuffix(tp, "-01") {
+			t.Fatalf("traceparent=%q, want W3C traceparent for trace %s", tp, traceID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ack request not received")
 	}
 }

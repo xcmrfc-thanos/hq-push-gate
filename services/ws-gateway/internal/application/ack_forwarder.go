@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/packages/resilience"
 )
 
@@ -25,6 +26,7 @@ const (
 type ackItem struct {
 	deliveryID string
 	userID     string
+	traceID    string
 }
 
 // AckForwarder 将客户端 ACK 异步转发给 notify（/internal/alerts/ack），
@@ -77,8 +79,13 @@ func (f *AckForwarder) WithBreaker(b *resilience.Breaker) *AckForwarder {
 
 // AckAsync 入队（非阻塞，队列满计入失败指标：客户端会重发 ACK/补拉幂等）。
 func (f *AckForwarder) AckAsync(deliveryID, userID string) {
+	f.AckAsyncWithTrace(deliveryID, userID, "")
+}
+
+// AckAsyncWithTrace 带 trace_id 入队，转发时注入 X-Trace-Id / traceparent 保持链路贯穿。
+func (f *AckForwarder) AckAsyncWithTrace(deliveryID, userID, traceID string) {
 	select {
-	case f.ch <- ackItem{deliveryID: deliveryID, userID: userID}:
+	case f.ch <- ackItem{deliveryID: deliveryID, userID: userID, traceID: traceID}:
 	default:
 		if f.failed != nil {
 			f.failed()
@@ -130,6 +137,13 @@ func (f *AckForwarder) drain() {
 
 func (f *AckForwarder) post(ctx context.Context, it ackItem) {
 	body, _ := json.Marshal(map[string]string{"delivery_id": it.deliveryID, "user_id": it.userID})
+	traceID := it.traceID
+	if traceID == "" {
+		traceID = obs.TraceFromCtx(ctx)
+	}
+	if traceID == "" {
+		traceID = obs.NewTraceID()
+	}
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
@@ -146,6 +160,8 @@ func (f *AckForwarder) post(ctx context.Context, it ackItem) {
 			}
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Internal-Token", f.token)
+			req.Header.Set(obs.TraceHeader, traceID)
+			req.Header.Set(obs.TraceparentHeader, obs.TraceparentValue(traceID))
 			resp, derr := f.client.Do(req)
 			if derr != nil {
 				return derr

@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/hqpush/gate/packages/contract/wsproto"
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/ws-gateway/internal/application"
 )
 
@@ -615,5 +616,358 @@ func TestWSServerQuoteNotStarvedByAlertAndKline(t *testing.T) {
 		if json.Unmarshal(data, &m) == nil && m.Type == "quote" {
 			return
 		}
+	}
+}
+
+func wsURLWithToken(srv *httptest.Server, token string) string {
+	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?token=" + token
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+func TestWSServerOriginRejectionDoesNotConsumeTicket(t *testing.T) {
+	hub := newWSHub()
+	const uid = "01900000-0000-7000-8000-000000000101"
+	store := &fakeTicketStore{data: map[string]string{"tk_origin": uid, "tk_429": uid}}
+	auth := NewTicketAuth(&fakeInner{uid: "jwt-user"}, store)
+	s := NewWSServer(auth, testSubs{}, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil).
+		WithMaxConnsPerUser(1).
+		WithAllowedOrigins([]string{"https://allowed.example"})
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	badHeader := http.Header{"Origin": []string{"https://evil.example"}}
+	_, resp, err := websocket.DefaultDialer.Dial(wsURLWithToken(srv, "tk_origin"), badHeader)
+	if err == nil {
+		t.Fatal("bad origin dial must be rejected")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad origin response=%v err=%v, want 403", resp, err)
+	}
+	if !store.has("tk_origin") {
+		t.Fatal("origin 403 must not consume one-time ticket")
+	}
+
+	// 正常 Origin 仍可使用同一张票据升级成功。
+	goodHeader := http.Header{"Origin": []string{"https://allowed.example"}}
+	conn, resp2, err2 := websocket.DefaultDialer.Dial(wsURLWithToken(srv, "tk_origin"), goodHeader)
+	if err2 != nil {
+		t.Fatalf("allowed origin dial failed: resp=%v err=%v", resp2, err2)
+	}
+	defer conn.Close()
+	if store.has("tk_origin") {
+		t.Fatal("successful upgrade must consume ticket")
+	}
+
+	// 单用户连接上限 429 也不得消耗一次性票据；释放名额后同一票据可成功使用。
+	_, resp429, err429 := websocket.DefaultDialer.Dial(wsURLWithToken(srv, "tk_429"), goodHeader)
+	if err429 == nil {
+		t.Fatal("second conn for same user should hit 429")
+	}
+	if resp429 == nil || resp429.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("429 response=%v err=%v", resp429, err429)
+	}
+	if !store.has("tk_429") {
+		t.Fatal("429 must not consume one-time ticket")
+	}
+	_ = conn.Close()
+	waitUntil(t, 2*time.Second, func() bool { return s.ActiveConns() == 0 }, "per-user slot not released after close")
+	conn2, resp3, err3 := websocket.DefaultDialer.Dial(wsURLWithToken(srv, "tk_429"), goodHeader)
+	if err3 != nil {
+		t.Fatalf("ticket after 429 retry failed: resp=%v err=%v", resp3, err3)
+	}
+	defer conn2.Close()
+	if store.has("tk_429") {
+		t.Fatal("ticket should be consumed on successful retry")
+	}
+}
+
+type lifecycleSubs struct {
+	mu          sync.Mutex
+	unsubs      map[string]int
+	markCount   int
+	removeCount int
+	removedUIDs []string
+}
+
+func newLifecycleSubs() *lifecycleSubs {
+	return &lifecycleSubs{unsubs: map[string]int{}}
+}
+
+func (l *lifecycleSubs) Subscribe(context.Context, ...string) error { return nil }
+
+func (l *lifecycleSubs) Unsubscribe(_ context.Context, syms ...string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, s := range syms {
+		l.unsubs[s]++
+	}
+	return nil
+}
+
+func (l *lifecycleSubs) MarkConn(context.Context, string) error {
+	l.mu.Lock()
+	l.markCount++
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *lifecycleSubs) RemoveConn(_ context.Context, uid string) error {
+	l.mu.Lock()
+	l.removeCount++
+	l.removedUIDs = append(l.removedUIDs, uid)
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *lifecycleSubs) unsubCount(sym string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.unsubs[sym]
+}
+
+func (l *lifecycleSubs) removeCnt() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.removeCount
+}
+
+func (l *lifecycleSubs) lastRemovedUID() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.removedUIDs) == 0 {
+		return ""
+	}
+	return l.removedUIDs[len(l.removedUIDs)-1]
+}
+
+func TestWSServerDrainSendsCloseFrameAndWaitsForCleanup(t *testing.T) {
+	hub := newWSHub()
+	const uid = "01900000-0000-7000-8000-000000000102"
+	const sym = "A_SHARE:600000"
+	subs := newLifecycleSubs()
+	s := NewWSServer(testAuth{uid: uid}, subs, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+	sendFrameAndSync(t, conn, `{"type":"sub","symbols":["A_SHARE:600000"]}`)
+	waitUntil(t, 2*time.Second, func() bool { return hub.Count() == 1 }, "conn not registered")
+
+	drainDone := make(chan int, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		drainDone <- s.Drain(ctx)
+	}()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, readErr := conn.ReadMessage(); readErr == nil {
+		t.Fatal("expected server Close frame error, got nil")
+	} else if ce, ok := readErr.(*websocket.CloseError); ok && ce.Code != websocket.CloseGoingAway {
+		t.Fatalf("close code=%d, want %d", ce.Code, websocket.CloseGoingAway)
+	}
+
+	select {
+	case remaining := <-drainDone:
+		if remaining != 0 {
+			t.Fatalf("Drain remaining=%d, want 0", remaining)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Drain did not finish")
+	}
+	if hub.Count() != 0 {
+		t.Fatalf("hub count after drain=%d, want 0", hub.Count())
+	}
+	if got := subs.unsubCount(sym); got != 1 {
+		t.Fatalf("unsubscribe count after drain=%d, want 1", got)
+	}
+	if got := subs.removeCnt(); got != 1 || subs.lastRemovedUID() != uid {
+		t.Fatalf("remove conn count=%d uid=%q, want 1/%s", got, subs.lastRemovedUID(), uid)
+	}
+}
+
+func TestWSServerRemovesConnMappingOnlyOnLastConnection(t *testing.T) {
+	hub := newWSHub()
+	const uid = "01900000-0000-7000-8000-000000000103"
+	subs := newLifecycleSubs()
+	s := NewWSServer(testAuth{uid: uid}, subs, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	connA, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("dial A failed: %v", err)
+	}
+	connB, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		_ = connA.Close()
+		t.Fatalf("dial B failed: %v", err)
+	}
+	defer connB.Close()
+	waitUntil(t, 2*time.Second, func() bool { return len(hub.UserConns(uid)) == 2 }, "both conns not registered")
+
+	_ = connA.Close()
+	waitUntil(t, 2*time.Second, func() bool { return len(hub.UserConns(uid)) == 1 }, "conn A not removed")
+	if got := subs.removeCnt(); got != 0 {
+		t.Fatalf("last conn still alive, RemoveConn must not fire, got %d", got)
+	}
+
+	_ = connB.Close()
+	waitUntil(t, 2*time.Second, func() bool { return len(hub.UserConns(uid)) == 0 }, "conn B not removed")
+	waitUntil(t, 2*time.Second, func() bool { return subs.removeCnt() == 1 }, "RemoveConn not fired on last disconnect")
+	if uidGot := subs.lastRemovedUID(); uidGot != uid {
+		t.Fatalf("removed uid=%q, want %q", uidGot, uid)
+	}
+}
+
+type blockingUnsubSubs struct {
+	mu           sync.Mutex
+	events       []string
+	unsubEntered chan struct{}
+	unsubRelease chan struct{}
+	blockOnce    sync.Once
+}
+
+func (b *blockingUnsubSubs) Subscribe(_ context.Context, syms ...string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range syms {
+		b.events = append(b.events, "sub:"+s)
+	}
+	return nil
+}
+
+func (b *blockingUnsubSubs) Unsubscribe(_ context.Context, syms ...string) error {
+	b.blockOnce.Do(func() {
+		close(b.unsubEntered)
+		<-b.unsubRelease
+	})
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, s := range syms {
+		b.events = append(b.events, "unsub:"+s)
+	}
+	return nil
+}
+
+func (b *blockingUnsubSubs) snapshot() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.events...)
+}
+
+func TestWSServerLastUnsubscribeRacesNewSubscriberSerially(t *testing.T) {
+	hub := newWSHub()
+	const uid = "01900000-0000-7000-8000-000000000104"
+	const sym = "A_SHARE:600000"
+	subs := &blockingUnsubSubs{
+		events:       []string{},
+		unsubEntered: make(chan struct{}),
+		unsubRelease: make(chan struct{}),
+	}
+	s := NewWSServer(testAuth{uid: uid}, subs, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	connA, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("dial A failed: %v", err)
+	}
+	sendFrameAndSync(t, connA, `{"type":"sub","symbols":["A_SHARE:600000"]}`)
+	waitUntil(t, 2*time.Second, func() bool {
+		e := subs.snapshot()
+		return len(e) == 1 && e[0] == "sub:"+sym
+	}, "conn A subscribe not recorded")
+
+	// 断开最后一个订阅者：其 Unsubscribe 被阻塞在 Redis 调用中。
+	_ = connA.Close()
+	select {
+	case <-subs.unsubEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("conn A Unsubscribe did not start")
+	}
+
+	// 新订阅者在 Unsubscribe 未完成时并发订阅同一 symbol。
+	connB, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		close(subs.unsubRelease)
+		t.Fatalf("dial B failed: %v", err)
+	}
+	defer connB.Close()
+	if err := connB.WriteMessage(websocket.TextMessage, []byte(`{"type":"sub","symbols":["A_SHARE:600000"]}`)); err != nil {
+		close(subs.unsubRelease)
+		t.Fatalf("write B sub: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	close(subs.unsubRelease)
+
+	waitUntil(t, 2*time.Second, func() bool {
+		e := subs.snapshot()
+		return len(e) >= 3 && e[len(e)-1] == "sub:"+sym
+	}, "new subscriber Subscribe must win over old Unsubscribe")
+	if got := hub.DispatchQuote(sym, wsproto.QuotePush{Symbol: sym, Last: 1}); got != 1 {
+		t.Fatalf("new subscriber not routed after race: %d", got)
+	}
+	events := subs.snapshot()
+	if len(events) != 3 || events[0] != "sub:"+sym || events[1] != "unsub:"+sym || events[2] != "sub:"+sym {
+		t.Fatalf("unexpected subscribe/unsubscribe order: %v", events)
+	}
+}
+
+type traceRecordingAcker struct {
+	ch chan string
+}
+
+func (a *traceRecordingAcker) AckAsync(string, string) {}
+
+func (a *traceRecordingAcker) AckAsyncWithTrace(_, _, traceID string) {
+	select {
+	case a.ch <- traceID:
+	default:
+	}
+}
+
+func TestWSServerAckCarriesRequestTraceID(t *testing.T) {
+	hub := newWSHub()
+	aker := &traceRecordingAcker{ch: make(chan string, 1)}
+	s := NewWSServer(testAuth{uid: "01900000-0000-7000-8000-000000000105"}, testSubs{}, hub, aker, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil)
+	srv := httptest.NewServer(obs.TraceMiddleware(s))
+	defer srv.Close()
+
+	const traceID = "0123456789abcdef0123456789abcdef"
+	header := http.Header{"X-Trace-Id": []string{traceID}}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), header)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+	sendFrameAndSync(t, conn, `{"type":"ack","deliveryId":"d-trace"}`)
+	select {
+	case got := <-aker.ch:
+		if got != traceID {
+			t.Fatalf("ack traceID=%q, want %q", got, traceID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ack trace not forwarded to acker")
 	}
 }

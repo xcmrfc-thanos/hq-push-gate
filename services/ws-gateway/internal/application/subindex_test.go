@@ -167,7 +167,7 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 		return n
 	}
 	wantSets := []int{500, 500, 201}
-	wantSadds := []int{500, 1}
+	wantSymSadds := []int{500, 1}
 	for i, want := range wantSets {
 		if got := countCmd(pipelines[i], "set"); got != want {
 			t.Fatalf("user batch %d set commands=%d, want %d", i, got, want)
@@ -176,12 +176,13 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 			t.Fatalf("user batch %d total commands=%d, want only %d SETs", i, len(pipelines[i]), want)
 		}
 	}
-	for i, want := range wantSadds {
-		if got := countCmd(pipelines[3+i], "sadd"); got != want {
-			t.Fatalf("symbol batch %d sadd commands=%d, want %d", i, got, want)
+	for i, want := range wantSymSadds {
+		// 每批 symbol 逐键 SADD symgw，外加 1 条批量 SADD 自愈写回 gwsubs。
+		if got := countCmd(pipelines[3+i], "sadd"); got != want+1 {
+			t.Fatalf("symbol batch %d sadd commands=%d, want %d (symgw per-key + gwsubs self-heal)", i, got, want+1)
 		}
-		if got := countCmd(pipelines[3+i], "sadd"); got > touchBatchSize {
-			t.Fatalf("symbol batch %d exceeded batch size: %d", i, got)
+		if got := countCmd(pipelines[3+i], "expire"); got != want+1 {
+			t.Fatalf("symbol batch %d expire commands=%d, want %d", i, got, want+1)
 		}
 	}
 
@@ -215,5 +216,79 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 	srv.mu.Unlock()
 	if !ok || time.Until(exp) <= 60*time.Second {
 		t.Fatalf("gwsubs TTL not refreshed after Touch, ok=%v exp=%v remaining=%v", ok, exp, time.Until(exp))
+	}
+}
+
+func TestSubIndexTouchSelfHealsGwSubsAfterEviction(t *testing.T) {
+	srv := newW3CRedis(t)
+	rdb := srv.client(t)
+	sub := NewSubIndex(rdb, "gw-heal", 60*time.Second)
+	ctx := context.Background()
+	syms := []string{"m:600000", "m:000001", "m:300750"}
+	if err := sub.Subscribe(ctx, syms...); err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	// 模拟 gwsubs 集合被 Redis 驱逐/过期：删除键后仅剩 symgw。
+	srv.mu.Lock()
+	delete(srv.sets, contract.RedisGwSubsPrefix+"gw-heal")
+	delete(srv.keyExp, contract.RedisGwSubsPrefix+"gw-heal")
+	srv.mu.Unlock()
+
+	if err := sub.Touch(ctx, []string{"u1"}, syms); err != nil {
+		t.Fatalf("Touch: %v", err)
+	}
+	got := map[string]bool{}
+	for _, m := range srv.setMembers(contract.RedisGwSubsPrefix + "gw-heal") {
+		got[m] = true
+	}
+	for _, sym := range syms {
+		if !got[sym] {
+			t.Fatalf("Touch did not self-heal gwsubs member %q, got=%v", sym, got)
+		}
+	}
+	srv.mu.Lock()
+	exp, ok := srv.keyExp[contract.RedisGwSubsPrefix+"gw-heal"]
+	srv.mu.Unlock()
+	if !ok || time.Until(exp) < 50*time.Second {
+		t.Fatalf("gwsubs TTL not refreshed after self-heal: ok=%v remaining=%v", ok, time.Until(exp))
+	}
+}
+
+func TestSubIndexRemoveConnOnlyDeletesOwnMapping(t *testing.T) {
+	srv := newW3CRedis(t)
+	rdb := srv.client(t)
+	sub := NewSubIndex(rdb, "gw-own", 90*time.Second)
+	ctx := context.Background()
+
+	uid := "01900000-0000-7000-8000-000000000077"
+	if err := sub.MarkConn(ctx, uid); err != nil {
+		t.Fatalf("MarkConn: %v", err)
+	}
+	if err := sub.RemoveConn(ctx, uid); err != nil {
+		t.Fatalf("RemoveConn: %v", err)
+	}
+	if srv.hasKey(contract.RedisConnPrefix + uid) {
+		t.Fatalf("own conn mapping %s must be removed", contract.RedisConnPrefix+uid)
+	}
+
+	// 映射已指向另一个 gateway 时不得误删。
+	other := "01900000-0000-7000-8000-000000000078"
+	if err := rdb.Set(ctx, contract.RedisConnPrefix+other, "gw-other", time.Minute).Err(); err != nil {
+		t.Fatalf("seed other mapping: %v", err)
+	}
+	if err := sub.RemoveConn(ctx, other); err != nil {
+		t.Fatalf("RemoveConn other: %v", err)
+	}
+	if v, _, ok := srv.kvValue(contract.RedisConnPrefix + other); !ok || v != "gw-other" {
+		t.Fatalf("other gateway mapping wrongly deleted/changed: v=%q ok=%v", v, ok)
+	}
+}
+
+func TestSubIndexRemoveConnMissingIsNoop(t *testing.T) {
+	srv := newW3CRedis(t)
+	rdb := srv.client(t)
+	sub := NewSubIndex(rdb, "gw-own", 90*time.Second)
+	if err := sub.RemoveConn(context.Background(), "no-such-user"); err != nil {
+		t.Fatalf("RemoveConn missing key must be no-op: %v", err)
 	}
 }

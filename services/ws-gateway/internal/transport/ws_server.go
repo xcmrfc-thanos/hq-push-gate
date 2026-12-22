@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/hqpush/gate/packages/contract/wsproto"
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/ws-gateway/internal/application"
 	"github.com/hqpush/gate/services/ws-gateway/internal/domain"
 	"github.com/hqpush/gate/services/ws-gateway/internal/repository"
@@ -31,6 +33,15 @@ type Authenticator interface {
 type TicketStore interface {
 	Take(ctx context.Context, ticket string) (uid string, ok bool)
 }
+
+// TicketPeeker 可选两阶段票据读取能力：先非破坏性 Peek 获取 uid，
+// 通过 Origin/名额预占后再 Take（GETDEL）原子消耗。
+type TicketPeeker interface {
+	Peek(ctx context.Context, ticket string) (uid string, ok bool)
+}
+
+// errTicketPeekUnsupported 兼容仅实现 Take 的旧 TicketStore（回落单阶段校验）。
+var errTicketPeekUnsupported = errors.New("ticket store does not support peek")
 
 // TicketAuth 开发者 WS 票据分支（docs/11 §5.2，B18-3）：token 形如 tk_<hex> 时走票据，
 // 否则回落 inner（用户 JWT）。票据由 biz-service /open/v1/ws-ticket 签发。
@@ -62,20 +73,51 @@ func (a *TicketAuth) VerifyToken(token string) (string, error) {
 // VerifyTokenRequest 带 HTTP 请求上下文的票据校验：
 // 在消耗一次性 GETDEL 票据前先确认确为 WebSocket Upgrade 请求，并透传 r.Context()。
 func (a *TicketAuth) VerifyTokenRequest(r *http.Request, token string) (string, error) {
-	if len(token) > 3 && token[:3] == "tk_" {
+	if isTicketToken(token) {
 		if !websocket.IsWebSocketUpgrade(r) {
 			return "", errors.New("ticket auth requires websocket upgrade")
 		}
-		if a.store == nil {
-			return "", errors.New("ticket auth unavailable")
-		}
-		uid, ok := a.store.Take(r.Context(), token)
-		if !ok {
-			return "", errors.New("invalid or expired ticket")
-		}
-		return uid, nil
+		return a.TakeTicket(r.Context(), token)
 	}
 	return a.inner.VerifyToken(token)
+}
+
+func isTicketToken(token string) bool {
+	return len(token) > 3 && token[:3] == "tk_"
+}
+
+// PeekTicket 非破坏性解析票据对应的 uid（不消耗一次性票据）；非票据 token 回落 inner JWT。
+func (a *TicketAuth) PeekTicket(ctx context.Context, token string) (string, error) {
+	if !isTicketToken(token) {
+		return a.inner.VerifyToken(token)
+	}
+	if a.store == nil {
+		return "", errors.New("ticket auth unavailable")
+	}
+	peeker, ok := a.store.(TicketPeeker)
+	if !ok {
+		return "", errTicketPeekUnsupported
+	}
+	uid, ok := peeker.Peek(ctx, token)
+	if !ok {
+		return "", errors.New("invalid or expired ticket")
+	}
+	return uid, nil
+}
+
+// TakeTicket 原子消耗一次性票据（GETDEL）；非票据 token 回落 inner JWT。
+func (a *TicketAuth) TakeTicket(ctx context.Context, token string) (string, error) {
+	if !isTicketToken(token) {
+		return a.inner.VerifyToken(token)
+	}
+	if a.store == nil {
+		return "", errors.New("ticket auth unavailable")
+	}
+	uid, ok := a.store.Take(ctx, token)
+	if !ok {
+		return "", errors.New("invalid or expired ticket")
+	}
+	return uid, nil
 }
 
 // JWTAuth HS256 实现，claims: uid/exp/typ（docs/11 §7.1 契约：typ 必须 = access，
@@ -143,6 +185,27 @@ type WSServer struct {
 	onReject       func()         // 超限/摘流拒绝连接回调（指标）
 	onPing         func()         // 服务端 ping 发送成功回调（指标）
 	allowedOrigins map[string]struct{}
+	originCheck    func(*http.Request) bool
+
+	subMu      sync.Mutex // 串行化 Hub 索引变更与 Redis Subscribe/Unsubscribe，避免最后订阅者断开与新订阅并发乱序
+	presenceMu sync.Mutex // 串行化用户连接注册与最后连接断开时的 conn:{uid} 清理
+
+	connMu      sync.Mutex // 保护 activeConns 与 WaitGroup Add（落盘 WS 连接追踪 + 优雅 drain）
+	connWG      sync.WaitGroup
+	activeConns map[*websocket.Conn]struct{}
+}
+
+// defaultOriginCheck 与 gorilla/websocket 默认 CheckOrigin 一致：无 Origin 放行，否则同源。
+func defaultOriginCheck(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub, acker Acker, log *slog.Logger, maxSubs, frameRate int, userVip repository.UserVipStore) *WSServer {
@@ -153,6 +216,8 @@ func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub,
 		maxSubs: maxSubs, frameRate: frameRate, userVip: userVip,
 		maxConnsPerUser: 10,
 		readTimeout:     90 * time.Second,
+		originCheck:     defaultOriginCheck,
+		activeConns:     make(map[*websocket.Conn]struct{}),
 	}
 }
 
@@ -180,7 +245,7 @@ func (s *WSServer) WithAllowedOrigins(origins []string) *WSServer {
 	}
 	s.allowedOrigins = clean
 	if len(clean) > 0 {
-		s.upgrader.CheckOrigin = func(r *http.Request) bool {
+		check := func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			if origin == "" {
 				return true
@@ -191,8 +256,20 @@ func (s *WSServer) WithAllowedOrigins(origins []string) *WSServer {
 			_, ok := clean[origin]
 			return ok
 		}
+		s.originCheck = check
+		s.upgrader.CheckOrigin = check
+	} else {
+		s.originCheck = defaultOriginCheck
+		s.upgrader.CheckOrigin = nil
 	}
 	return s
+}
+
+func (s *WSServer) checkOrigin(r *http.Request) bool {
+	if s.originCheck != nil {
+		return s.originCheck(r)
+	}
+	return defaultOriginCheck(r)
 }
 
 // WithKeepalive 设置服务端主动 ping 周期与读超时（pong 续期），onPing 统计发送成功 ping。
@@ -213,6 +290,57 @@ func (s *WSServer) Draining() bool { return s.draining.Load() }
 
 // ActiveConns 当前占用连接名额数（测试/观测用）。
 func (s *WSServer) ActiveConns() int64 { return s.active.Load() }
+
+// Drain 主动向所有活跃 WS 连接发送 Close 帧，并等待连接完成清理（Hub 摘除 + Redis Unsubscribe）
+// 直到 ctx 期限。超时后强制关闭剩余连接并再等待一段有界清理窗口。返回仍未清理的连接数。
+func (s *WSServer) Drain(ctx context.Context) int {
+	s.SetDraining()
+	s.connMu.Lock()
+	conns := make([]*websocket.Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
+	}
+	s.connMu.Unlock()
+
+	deadline := time.Now().Add(time.Second)
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < time.Second {
+		deadline = dl
+	}
+	for _, conn := range conns {
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"), deadline)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.connWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return 0
+	case <-ctx.Done():
+	}
+
+	// 宽限期内未完成：强制关闭剩余连接，触发 serveConn defer 清理。
+	s.connMu.Lock()
+	remaining := make([]*websocket.Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		remaining = append(remaining, c)
+	}
+	s.connMu.Unlock()
+	for _, conn := range remaining {
+		_ = conn.Close()
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	select {
+	case <-done:
+		return 0
+	case <-cleanupCtx.Done():
+		return len(remaining)
+	}
+}
 
 // reserve 原子占用一个连接名额；返回 false 表示达到单实例上限。
 func (s *WSServer) reserve() bool {
@@ -288,33 +416,91 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.active.Add(-1)
 
-	// 1) 业务授权：Upgrade 阶段复核短期 access token（查询参数或子协议携带）
+	// 1) 取 token（查询参数或子协议携带）
 	token := r.URL.Query().Get("token")
 	chosenProto := ""
 	if token == "" && len(websocket.Subprotocols(r)) > 0 {
 		chosenProto = websocket.Subprotocols(r)[0]
 		token = chosenProto
 	}
+
+	// 2) Origin 校验必须在消耗一次性票据（GETDEL）之前完成，避免 403 误烧正常票据。
+	if !s.checkOrigin(r) {
+		http.Error(w, "request origin not allowed", http.StatusForbidden)
+		return
+	}
+
+	// 3) 业务授权：Upgrade 阶段复核短期 access token；票据走两阶段
+	//    （Peek -> reserveUser -> GETDEL），确保 403/429 不消耗一次性 tk_ 票据。
 	var userID string
 	var err error
-	if ra, ok := s.auth.(interface {
-		VerifyTokenRequest(r *http.Request, token string) (string, error)
-	}); ok {
-		userID, err = ra.VerifyTokenRequest(r, token)
+	if isTicketToken(token) {
+		if !websocket.IsWebSocketUpgrade(r) {
+			http.Error(w, "ticket auth requires websocket upgrade", http.StatusUnauthorized)
+			return
+		}
+		if ta, ok := s.auth.(interface {
+			PeekTicket(ctx context.Context, token string) (string, error)
+			TakeTicket(ctx context.Context, token string) (string, error)
+		}); ok {
+			peeked, perr := ta.PeekTicket(r.Context(), token)
+			if perr == nil {
+				if !s.reserveUser(peeked) {
+					s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
+					return
+				}
+				taken, terr := ta.TakeTicket(r.Context(), token)
+				if terr != nil || taken != peeked {
+					s.releaseUser(peeked)
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				userID = taken
+				defer s.releaseUser(userID)
+			} else if !errors.Is(perr, errTicketPeekUnsupported) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			} else {
+				// 兼容仅支持 Take 的旧 TicketStore：单阶段校验后预占名额。
+				uid, verr := ta.TakeTicket(r.Context(), token)
+				if verr != nil {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				if !s.reserveUser(uid) {
+					s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
+					return
+				}
+				userID = uid
+				defer s.releaseUser(userID)
+			}
+		} else {
+			userID, err = s.verifyToken(r, token)
+			if err != nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if !s.reserveUser(userID) {
+				s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
+				return
+			}
+			defer s.releaseUser(userID)
+		}
 	} else {
-		userID, err = s.auth.VerifyToken(token)
+		userID, err = s.verifyToken(r, token)
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// 单用户最大连接数限制（WS_GATEWAY_MAX_CONNS_PER_USER，默认 10），超限返回 429。
+		// 原子预占名额（先占位再 Upgrade/读 PlanType），失败或断开时通过 defer 释放。
+		if !s.reserveUser(userID) {
+			s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
+			return
+		}
+		defer s.releaseUser(userID)
 	}
-	if err != nil {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	// 单用户最大连接数限制（WS_GATEWAY_MAX_CONNS_PER_USER，默认 10），超限返回 429。
-	// 原子预占名额（先占位再 Upgrade/读 PlanType），失败或断开时通过 defer 释放。
-	if !s.reserveUser(userID) {
-		s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
-		return
-	}
-	defer s.releaseUser(userID)
+
 	var respHeader http.Header
 	if chosenProto != "" {
 		respHeader = http.Header{"Sec-WebSocket-Protocol": []string{chosenProto}}
@@ -323,7 +509,36 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+
+	// 追踪所有 Hijack 后的连接：后续 Drain 等待其 Unsubscribe 清理完成。
+	s.connMu.Lock()
+	if s.draining.Load() {
+		s.connMu.Unlock()
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"), time.Now().Add(time.Second))
+		_ = conn.Close()
+		return
+	}
+	s.connWG.Add(1)
+	s.activeConns[conn] = struct{}{}
+	s.connMu.Unlock()
+	defer func() {
+		s.connMu.Lock()
+		delete(s.activeConns, conn)
+		s.connMu.Unlock()
+		s.connWG.Done()
+	}()
+
 	s.serveConn(r.Context(), conn, userID)
+}
+
+func (s *WSServer) verifyToken(r *http.Request, token string) (string, error) {
+	if ra, ok := s.auth.(interface {
+		VerifyTokenRequest(r *http.Request, token string) (string, error)
+	}); ok {
+		return ra.VerifyTokenRequest(r, token)
+	}
+	return s.auth.VerifyToken(token)
 }
 
 // serveConn 单连接生命周期：读循环（本 goroutine）+ 写循环（独立 goroutine）。
@@ -348,32 +563,53 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		Done:      make(chan struct{}),
 	}
 	c.Ent.Store(domain.NewEntitlement(planType))
+	// 建连注册 Hub 与 conn:{uid} 写入同一串行区，避免与最后连接断开清理竞态。
+	s.presenceMu.Lock()
 	s.hub.Register(c)
-	// 建连注册 Hub 后立即异步写 conn:{uid} -> gatewayId，消除 0–5s 告警路由盲窗。
+	s.presenceMu.Unlock()
+	// 建连注册 Hub 后立即写 conn:{uid} -> gatewayId，消除 0–5s 告警路由盲窗
+	// （同步写完保证连接断开清理 RemoveConn 不会早于 MarkConn）。
 	if marker, ok := s.subs.(interface {
 		MarkConn(ctx context.Context, userID string) error
 	}); ok {
-		go func() {
-			mctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = marker.MarkConn(mctx, userID)
-		}()
+		mctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if err := marker.MarkConn(mctx, userID); err != nil {
+			s.log.Warn("mark conn failed", "user_id", userID, "err", err)
+		}
+		cancel()
 	}
 
 	writeDone := make(chan struct{})
 	go s.writeLoop(conn, c, writeDone)
 
-	// 清理顺序：先关闭连接（唤醒写循环/读循环）→ 等写循环退出 → 摘除 Hub 并按归零 symbol 退订。
+	// 清理顺序：先关闭连接（唤醒写循环/读循环）→ 等写循环退出 → 摘除 Hub 并按归零 symbol 退订；
+	// 与订阅路径共用 subMu，避免最后订阅者 Unsubscribe 与新订阅者 Subscribe 乱序。
 	defer func() {
 		c.CloseOnceClose()
 		_ = conn.Close()
 		<-writeDone
+		s.subMu.Lock()
 		removed := s.hub.Unregister(c)
 		if len(removed) > 0 {
 			uctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = s.subs.Unsubscribe(uctx, removed...)
 			cancel()
 		}
+		s.subMu.Unlock()
+		// 用户最后一个连接断开时清理 conn:{uid} 映射（与 Register 同锁避免并发新连接误删）。
+		s.presenceMu.Lock()
+		if len(s.hub.UserConns(userID)) == 0 {
+			if remover, ok := s.subs.(interface {
+				RemoveConn(ctx context.Context, userID string) error
+			}); ok {
+				rctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				if err := remover.RemoveConn(rctx, userID); err != nil {
+					s.log.Warn("remove conn mapping failed", "user_id", userID, "err", err)
+				}
+				cancel()
+			}
+		}
+		s.presenceMu.Unlock()
 	}()
 	conn.SetReadLimit(4096)
 	readTimeout := s.readTimeout
@@ -433,10 +669,14 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 				added = append(added, sym)
 			}
 			if len(added) > 0 {
+				s.subMu.Lock()
 				newly := s.hub.LinkSym(c, added...)
 				if len(newly) > 0 {
-					_ = s.subs.Subscribe(ctx, newly...)
+					if err := s.subs.Subscribe(ctx, newly...); err != nil {
+						s.log.Warn("subscribe index failed", "user_id", userID, "err", err)
+					}
 				}
+				s.subMu.Unlock()
 				s.log.Info("sub registered", "user_id", userID, "syms", added)
 			}
 			// channels 订阅（docs/04 §7 B21 启用预埋字段）：kline@<period_min>，quote@3s 为默认行为无需注册
@@ -464,18 +704,28 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 				}
 			}
 			if len(valid) > 0 {
+				s.subMu.Lock()
 				c.Subs.Remove(valid...)
 				removed := s.hub.UnlinkSym(c, valid...)
 				if len(removed) > 0 {
-					_ = s.subs.Unsubscribe(ctx, removed...)
+					if err := s.subs.Unsubscribe(ctx, removed...); err != nil {
+						s.log.Warn("unsubscribe index failed", "user_id", userID, "err", err)
+					}
 				}
+				s.subMu.Unlock()
 			}
 			for _, ch := range msg.Channel {
 				c.KlineSubs.Remove(klinePeriodOf(ch))
 			}
 		case wsproto.TypeAck:
 			if msg.DeliveryID != "" {
-				s.acker.AckAsync(msg.DeliveryID, c.UserID)
+				if ta, ok := s.acker.(interface {
+					AckAsyncWithTrace(deliveryID, userID, traceID string)
+				}); ok {
+					ta.AckAsyncWithTrace(msg.DeliveryID, c.UserID, obs.TraceFromCtx(ctx))
+				} else {
+					s.acker.AckAsync(msg.DeliveryID, c.UserID)
+				}
 			}
 		default:
 			sendWSError(c, 40001, "unsupported message type: "+msg.Type)

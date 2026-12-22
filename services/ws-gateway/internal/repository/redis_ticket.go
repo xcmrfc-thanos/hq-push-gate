@@ -51,3 +51,31 @@ func (s *RedisTicketStore) Take(ctx context.Context, ticket string) (string, boo
 	}
 	return v, true
 }
+
+// Peek 非破坏性读取票据对应的 uid（不删除），供接入层在 Origin 校验与
+// 单用户连接名额预占通过后再执行 Take（GETDEL），避免 403/429 误烧一次性票据。
+func (s *RedisTicketStore) Peek(ctx context.Context, ticket string) (string, bool) {
+	var v string
+	err := resilience.Call(ctx, 2*time.Second, func(cctx context.Context) error {
+		if s.breaker != nil {
+			return s.breaker.Do(cctx, func(cc context.Context) error {
+				var e error
+				v, e = s.rdb.Get(cc, "open:ws:"+ticket).Result()
+				if e == redis.Nil {
+					return nil
+				}
+				return e
+			})
+		}
+		var e error
+		v, e = s.rdb.Get(cctx, "open:ws:"+ticket).Result()
+		if e == redis.Nil {
+			return nil
+		}
+		return e
+	})
+	if err != nil || v == "" {
+		return "", false
+	}
+	return v, true
+}

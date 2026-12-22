@@ -3,7 +3,9 @@ package application
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
@@ -114,5 +116,60 @@ func TestSlotConsumerCommitOffsetRequiresLease(t *testing.T) {
 	}
 	if store.fenced != 2 || store.lastOffset != 100 || store.lastGW != "gw-a" || store.lastToken != 42 {
 		t.Fatalf("unexpected fenced offset call: %+v", store)
+	}
+}
+
+type fakeOffsetSetter struct {
+	mu      sync.Mutex
+	errs    []error
+	calls   int
+	offsets []int64
+}
+
+func (f *fakeOffsetSetter) SetOffset(off int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.offsets = append(f.offsets, off)
+	if len(f.errs) > 0 {
+		err := f.errs[0]
+		f.errs = f.errs[1:]
+		return err
+	}
+	return nil
+}
+
+func TestSlotConsumerApplyStartOffsetRetriesUntilSuccess(t *testing.T) {
+	setter := &fakeOffsetSetter{errs: []error{errors.New("temporary 1"), errors.New("temporary 2")}}
+	c := &SlotConsumer{slot: 1, log: obs.NewLogger("test")}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if !c.applyStartOffset(ctx, setter, 12345) {
+		t.Fatal("applyStartOffset should succeed after retries")
+	}
+	if setter.calls != 3 {
+		t.Fatalf("SetOffset calls=%d, want 3", setter.calls)
+	}
+	for i, off := range setter.offsets {
+		if off != 12345 {
+			t.Fatalf("call %d offset=%d, want 12345", i, off)
+		}
+	}
+}
+
+func TestSlotConsumerApplyStartOffsetStopsOnContextCancel(t *testing.T) {
+	setter := &fakeOffsetSetter{errs: []error{errors.New("e1"), errors.New("e2"), errors.New("e3"), errors.New("e4")}}
+	c := &SlotConsumer{slot: 1, log: obs.NewLogger("test")}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	if c.applyStartOffset(ctx, setter, 77) {
+		t.Fatal("applyStartOffset must fail when context canceled before SetOffset succeeds")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("applyStartOffset took too long to honor cancellation: %v", time.Since(start))
 	}
 }
