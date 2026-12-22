@@ -151,7 +151,7 @@ jobs:
 
       - name: 生成镜像 SBOM（Syft / CycloneDX）
         if: github.ref_type == 'tag' || inputs.push_images == true
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0.24.4
         with:
           image: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
           format: cyclonedx-json
