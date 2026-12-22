@@ -101,10 +101,10 @@
 
 | 方向 | 已落地状态（2026-12） |
 |---|---|
-| **AIQuery 条件与排序** | 条件白名单由 14 类扩展至 **20 类**（新增 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`AMPLITUDE_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH`/`LIMIT_UP`），全部走固定 SQL 片段 + 参数占位；排序选项扩展至 **14 种**（基础行情排序 + 振幅/量比/RSI 与 PE/PB/市值/换手/主力净流入/ROE 等基本面排序）；结果透出全量基本面与指标列并保留 `hit_reason` |
+| **AIQuery 条件与排序** | 条件白名单由 14 类扩展至 **20 类**（新增 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`AMPLITUDE_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH`/`LIMIT_UP`），全部走固定 SQL 片段 + 参数占位；排序选项扩展至 **16 种**（6 基础行情排序 + 10 扩展：振幅/量比/RSI 与 PE/市值/换手/主力净流入/ROE 等基本面排序）；结果透出全量基本面与指标列并保留 `hit_reason` |
 | **频次预览与多轮对话** | 新增 `POST /api/v1/ai/preview-frequency`（`{condition, filters?, market?, days?}` → `{days, avg_daily, max_daily, min_daily, recent:[{date,hits}], note?}`，实时条件附日频近似提示）；`/api/v1/ai/chat` 支持基于上一轮条件/过滤/排序的结果感知增量追问与客观盘面总结（不输出买卖点/投资建议） |
 | **PC/H5 工作台** | PC 端落地 `ScreenFilters` 可视化面板、动态指标列、CSV 导出（BOM/转义/防公式注入）、8 套精选模板、气泡对话撤回与单次直查；H5 同步多轮对话/过滤器/微盘摘要；两线共享 `@hq/web-core` `watchlistStore`；WS 客户端接入 `sub_ack` 与 RTT `ping`/`pong` 帧 |
-| **Hooks 推送引擎** | `notify` 支持用户级/端点级静默时段 DND（`quiet_hours_json` 冻结形态，跨午夜/时区）、`batch_window_sec` 短窗口聚合合并（默认 10s，50 条上限与停机 Drain 零丢弃）、端点健康度（连续失败 ≥10 → `degraded` + `last_error_at`，成功自动恢复 `healthy`）；`biz-service` 提供规则 dry-run/批量启停、端点模板实时预览与 V6 字段读写（`COALESCE` 兼容）；`ws-gateway` 权益缓存失效走 `/internal/v1/entitlement/{uid}` 回源兜底 |
+| **Hooks 推送引擎** | `notify` 支持用户级/端点级静默时段 DND（`quiet_hours_json` 冻结形态，跨午夜/时区）、`batch_window_sec` 短窗口聚合合并（默认 0=关闭，10s 仅为前端可选档位；50 条上限与停机 Drain 零丢弃）、端点健康度（连续失败 ≥10 → `degraded` + `last_error_at`，成功自动恢复 `healthy`）；`biz-service` 提供规则 dry-run/批量启停、端点模板实时预览与 V6 字段读写（`COALESCE` 兼容）；`ws-gateway` 权益缓存失效走 `/internal/v1/entitlement/{uid}` 回源兜底 |
 | **遗留清零** | 管理端用户治理（搜索/过滤/分页/禁用启用闭环与令牌失效）、`PrivacyService` 注销 Outbox 持久重试（`USER_DATA_DELETE` → outbox-publisher → notify，重试/死信）、策略雷达 `exit` 失败保底重试、K 线叠加均线与预警横线 |
 | **运维与观测** | 受控 Kafka 回放脚本 `scripts/ops/replay_kafka_ticks.py`（默认 dry-run、消费组强制 `replay-` 隔离、时间窗/限速/审计）、`kline_reconcile.py` 多周期对账（1m/5m/15m/60m/1d）、`compute_daily_indicators.py --rollup-kline` 与指标汇总、端到端冒烟脚本 `scripts/ops/smoke_e2e.py`；`quote-push`/`ws-gateway`/`notify` 背压队列深度、慢消费者丢弃、tick/WS 端到端延迟 Histogram 与端点降级指标已接入观测手册 |
 

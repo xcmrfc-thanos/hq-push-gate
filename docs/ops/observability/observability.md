@@ -35,12 +35,11 @@
 | `hq-resilience` | `CircuitBreakerOpen`、`CircuitBreakerHalfOpenStuck`、`ResilienceTimeoutsHigh` | `hq_resilience_state`、`hq_resilience_calls_total`（packages/resilience） | 依赖熔断/超时（PG/Redis/Kafka） |
 | `hq-flink` | `FlinkCheckpointFailing`、`FlinkJobRestarting`、`FlinkBackpressureHigh`、`FlinkBusyHigh`、`FlinkJobDown` | Flink Prometheus reporter | 检查点/重启/背压 |
 | `hq-kafka` | `KafkaExporterDown`、`KafkaConsumerLagHigh/Critical/Growing`、`KafkaUnderReplicatedPartitions`、`KafkaOfflinePartitions` | kafka-exporter | 消费 lag 与副本健康 |
-| `hq-backpressure` | `QuotePushQueueDepthHigh`、`WsSlowConsumerDropsSurge`、`QuotePushTickLatencyHigh`、`WsPushLatencyHigh` | `quote_push_queue_depth`、`ws_slow_consumer_drops_total`、`quote_push_tick_e2e_latency_ms`、`ws_push_e2e_latency_ms` | 行情/WS 背压与端到端延迟（2026-12 新增，阈值以 `deploy/observability/prometheus/rules.yml` 为准） |
-| `hq-endpoint-health` | `NotifyEndpointDegraded`、`NotifyDispatchQueueFull` | `notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`、`notify_skipped_quiet_hours_total` | 外部端点连续失败降级、异步通道队列满与静默跳过观测 |
+| `hq-backpressure` | `QuotePushQueueBacklog`、`TickE2ELatencyHigh`、`WsSlowConsumerDropSpike`、`NotifyEndpointDegraded` | `quote_push_queue_depth`、`ws_slow_consumer_drops_total`、`quote_push_tick_e2e_latency_ms`、`ws_push_e2e_latency_ms`、`notify_endpoint_degraded_total` | 行情/WS 背压与端到端延迟、外部端点连续失败降级（2026-12 新增，阈值以 `deploy/observability/prometheus/rules.yml` 为准）；`notify` 静默跳过/异步队列满指标当前仅观测、无独立告警组 |
 | `hq-probes` | `ProbeFailing`、`ProbeFailingCritical`、`ProbeLatencyHigh`、`ProbeTLSExpiringSoon` | blackbox-exporter | 公网多点拨测（docs/ops/probes.md） |
 | `hq-rum` | （见 `docs/ops/rum.md`）RUM 错误率/JS 报错 | rum-collector | 前端真实用户体验 |
 
-> 2026-12 新增观测面：`quote-push`/`ws-gateway` 队列深度、慢消费者丢弃与端到端延迟 Histogram 归入 `hq-backpressure`；`notify` 静默跳过/端点连续失败降级（≥10 次置 `degraded` 并记录 `last_error_at`，成功恢复 `healthy`）/异步队列满归入 `hq-endpoint-health`。端点健康状态落库字段见 PG V6 `user_webhook_endpoint.health_status`/`consecutive_failures`/`last_error_at`；DND/聚合推送指标同时用于 Hooks 端点健康看板。
+> 2026-12 新增观测面：`quote-push`/`ws-gateway` 队列深度、慢消费者丢弃与端到端延迟 Histogram 归入 `hq-backpressure`；`notify` 端点连续失败降级（≥10 次置 `degraded` 并记录 `last_error_at`，成功恢复 `healthy`）告警 `NotifyEndpointDegraded` 归入 `hq-backpressure`；静默跳过/异步队列满指标当前仅观测。端点健康状态落库字段见 PG V6 `user_webhook_endpoint.health_status`/`consecutive_failures`/`last_error_at`；DND/聚合推送指标同时用于 Hooks 端点健康看板。
 
 ## 3. 指标名核对（2026-12 全量审计）
 
