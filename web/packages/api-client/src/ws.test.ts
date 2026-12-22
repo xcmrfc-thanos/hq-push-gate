@@ -440,4 +440,47 @@ describe("QuoteSocket", () => {
     expect(acks[0]).toBe("d5");
     expect(acks.at(-1)).toBe("d504");
   });
+
+  it("ping 携带 client_ts，pong 回显计算并暴露 lastRttMs", () => {
+    const onRtt = vi.fn();
+    const socket = new QuoteSocket(
+      "ws://gw.test/ws",
+      { onRtt },
+      { createSocket: (u) => new FakeWS(u) as unknown as WebSocket, random: () => 0 },
+    );
+    expect(socket.lastRttMs).toBeNull();
+    expect(socket.getLastRttMs()).toBeNull();
+    socket.open();
+    const ws = FakeWS.instances[0];
+    ws.serverOpen();
+    vi.advanceTimersByTime(30_000);
+    const ping = ws.sent.find((m) => m.type === "ping");
+    expect(ping).toMatchObject({ type: "ping", data: { client_ts: expect.any(Number) } });
+    const sentTs = (ping?.data as { client_ts: number }).client_ts;
+    vi.advanceTimersByTime(120);
+    ws.serverPush({ type: "pong", data: { client_ts: sentTs } });
+    expect(socket.lastRttMs).toBe(120);
+    expect(socket.getLastRttMs()).toBe(120);
+    expect(onRtt).toHaveBeenCalledWith(120);
+
+    socket.reset();
+    expect(socket.lastRttMs).toBeNull();
+    expect(onRtt).toHaveBeenLastCalledWith(null);
+  });
+
+  it("识别 sub_ack 确认帧并回调 onSubAck；非法 data 忽略", () => {
+    const onSubAck = vi.fn();
+    const socket = new QuoteSocket(
+      "ws://gw.test/ws",
+      { onSubAck },
+      { createSocket: (u) => new FakeWS(u) as unknown as WebSocket, random: () => 0 },
+    );
+    socket.open();
+    const ws = FakeWS.instances[0];
+    ws.serverOpen();
+    ws.serverPush({ type: "sub_ack", data: { action: "subscribe", count: 3 } });
+    expect(onSubAck).toHaveBeenCalledWith({ action: "subscribe", count: 3 });
+    ws.serverPush({ type: "sub_ack", data: { action: "subscribe" } });
+    expect(onSubAck).toHaveBeenCalledTimes(1);
+  });
 });

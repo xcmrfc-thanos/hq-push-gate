@@ -28,6 +28,8 @@ export interface AlertItem extends AlertPush {
 
 export interface RealtimeState {
   connection: SocketState;
+  /** 最近一次 WS ping/pong 测得的 RTT（毫秒），供连接状态徽章展示 */
+  lastRttMs: number | null;
   /** key: "A_SHARE:600000"，仅包含当前订阅中的标的 */
   quotes: Record<string, QuotePush>;
   /** 按触发时间倒序，有上限 */
@@ -69,7 +71,12 @@ const PULL_MAX_PAGES = 10;
  * 并按游标补拉未 ACK 的告警；补拉到的投递与 WS 推送共用去重集合与限速 ACK 队列。
  */
 export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: RealtimeOptions): Realtime {
-  const store: RealtimeStore = create<RealtimeState>(() => ({ connection: "closed", quotes: {}, alerts: [] }));
+  const store: RealtimeStore = create<RealtimeState>(() => ({
+    connection: "closed",
+    lastRttMs: null,
+    quotes: {},
+    alerts: [],
+  }));
   const deduper = new DeliveryDeduper();
   let pulling = false;
 
@@ -169,6 +176,7 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
       },
       onQuotes: upsertQuotes,
       onAlerts: addAlerts,
+      onRtt: (lastRttMs) => store.setState({ lastRttMs }),
       onResume: () => void refreshSnapshots(socket.subscribed()),
     },
     { ...mergedOptions, deduper },
@@ -181,7 +189,7 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     reset: () => {
       socket.reset();
       deduper.reset();
-      store.setState({ connection: "closed", quotes: {}, alerts: [] });
+      store.setState({ connection: "closed", lastRttMs: null, quotes: {}, alerts: [] });
     },
     setToken: (token) => socket.setToken(token),
     refreshSnapshots: (keys) => refreshSnapshots(keys ?? socket.subscribed()),

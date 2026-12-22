@@ -27,3 +27,12 @@ export type { RumAppName, RumEvent, RumEventType, RumOptions } from "./rum";
 export { initRum } from "./rum";
 export type { SessionState, SessionStore } from "./session";
 export { createSessionStore } from "./session";
+export type { WatchlistGroup, WatchlistState, WatchlistStore } from "./watchlist";
+export {
+  createWatchlistStore,
+  DEFAULT_WATCHLIST_GROUP_ID,
+  DEFAULT_WATCHLIST_GROUP_NAME,
+  useWatchlistStore,
+  WATCHLIST_STORAGE_KEY,
+  watchlistStore,
+} from "./watchlist";

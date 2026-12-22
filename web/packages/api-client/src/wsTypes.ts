@@ -3,11 +3,20 @@
 export type ClientMsg =
   | { type: "sub"; symbols?: string[]; channels?: string[] }
   | { type: "unsub"; symbols: string[] }
-  | { type: "ping" }
+  | { type: "ping"; data: { client_ts: number } }
   | { type: "ack"; deliveryId: string };
 
+export interface SubAckData {
+  action: "subscribe" | "unsubscribe" | string;
+  count: number;
+}
+
+export interface PongData {
+  client_ts?: number;
+}
+
 export interface ServerMsg {
-  type: "pong" | "quote" | "kline" | "alert" | "sys" | "error";
+  type: "pong" | "quote" | "kline" | "alert" | "sys" | "error" | "sub_ack";
   data?: unknown;
 }
 

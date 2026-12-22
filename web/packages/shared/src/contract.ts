@@ -232,12 +232,19 @@ export interface AIScreenSymbol {
   pct: number;
   volume: number;
   amount?: number;
+  /** 全量基本面与日频指标字段（选股表格动态列与模板排序消费） */
   pe_ttm?: number | null;
+  pb?: number | null;
   market_cap?: number | null;
   turnover_rate?: number | null;
+  volume_ratio?: number | null;
   main_net_inflow?: number | null;
   main_inflow_pct?: number | null;
   roe?: number | null;
+  rsi14?: number | null;
+  vol_ratio_5d?: number | null;
+  consec_up_days?: number | null;
+  amplitude?: number | null;
   hit_reason?: string;
 }
 
@@ -260,10 +267,33 @@ export interface AIQueryResp {
   changes?: string;
   symbols: AIScreenSymbol[];
   summary?: ScreenSummary;
+  prev_summary?: string | null;
   sort_by?: string;
   market?: string;
   cached?: boolean;
   condition_version: number;
+}
+
+/** 近 N 天命中频次预览（POST /api/v1/ai/preview-frequency，冻结契约） */
+export interface AIFrequencyPreviewInput {
+  condition: Record<string, unknown>;
+  filters?: ScreenFilters;
+  market?: string;
+  days?: number;
+}
+
+export interface AIFrequencyPoint {
+  date: string;
+  hits: number;
+}
+
+export interface AIFrequencyPreviewResp {
+  days: number;
+  avg_daily: number;
+  max_daily: number;
+  min_daily: number;
+  recent: AIFrequencyPoint[];
+  note?: string;
 }
 
 // ---- 策略雷达（动态选股池 Hook，docs/14 P2-3）与开发者 Webhook 配置 ----
@@ -318,21 +348,34 @@ export interface RadarTriggerLog {
   triggeredAt: string;
 }
 
+export type WebhookEndpointType = "webhook" | "feishu" | "dd" | "wecom";
+export type WebhookEndpointHealth = "healthy" | "degraded";
+
 export interface WebhookEndpointView {
   id: string;
   name: string;
-  endpointType: "webhook" | "feishu" | "dd" | "wecom";
+  endpointType: WebhookEndpointType;
   url: string;
   secretMasked: string;
   templateBody: string;
   tradingHoursOnly: boolean;
   enabled: boolean;
+  /** V6 推送治理字段：静默时段 JSON（null/空串=关闭）、批量合并窗口秒数（0=关闭） */
+  quietHoursJson?: string | null;
+  batchWindowSec?: number;
+  /** 端点健康度：连续失败达到阈值降级 degraded，成功后恢复 healthy */
+  healthStatus?: WebhookEndpointHealth;
+  consecutiveFailures?: number;
+  lastErrorAt?: string | null;
   createdAt?: string;
 }
 
+/** 兼容旧命名：WebhookEndpoint 与 WebhookEndpointView 同构。 */
+export type WebhookEndpoint = WebhookEndpointView;
+
 export interface WebhookEndpointInput {
   name: string;
-  endpointType: "webhook" | "feishu" | "dd" | "wecom";
+  endpointType: WebhookEndpointType;
   url: string;
   secret?: string;
   /** 显式清除已保存密钥（编辑端点时不再提交新 secret） */
@@ -340,6 +383,41 @@ export interface WebhookEndpointInput {
   templateBody?: string;
   tradingHoursOnly?: boolean;
   enabled?: boolean;
+  quietHoursJson?: string | null;
+  batchWindowSec?: number;
+}
+
+/** 规则 Dry-Run 试跑（POST /api/v1/rules/dry-run） */
+export interface DryRunRuleInput {
+  market: string;
+  symbol: string;
+  ruleType: string;
+  condition: string | Record<string, unknown>;
+}
+
+export interface DryRunRuleResp {
+  matched: boolean;
+  currentPrice: number;
+  currentPct: number;
+  currentVolume: number;
+  currentAmount: number;
+  reason: string;
+}
+
+/** 规则批量启停（POST /api/v1/rules/batch-status） */
+export interface BatchToggleRulesResp {
+  updated: number;
+}
+
+/** 端点模板实时预览（POST /api/v1/hooks/endpoints/preview-template） */
+export interface WebhookTemplatePreviewInput {
+  endpointType: WebhookEndpointType;
+  templateBody: string;
+}
+
+export interface WebhookTemplatePreviewResp {
+  rendered: string;
+  sample: Record<string, unknown>;
 }
 
 export interface RadarRunOutcome {

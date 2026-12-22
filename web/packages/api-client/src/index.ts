@@ -1,3 +1,18 @@
+export type {
+  AIFrequencyPoint,
+  AIFrequencyPreviewInput,
+  AIFrequencyPreviewResp,
+  BatchToggleRulesResp,
+  DryRunRuleInput,
+  DryRunRuleResp,
+  WebhookEndpoint,
+  WebhookEndpointHealth,
+  WebhookEndpointInput,
+  WebhookEndpointType,
+  WebhookEndpointView,
+  WebhookTemplatePreviewInput,
+  WebhookTemplatePreviewResp,
+} from "@hq/shared";
 export { DeliveryDeduper } from "./dedupe";
 export {
   ApiError,
@@ -20,4 +35,12 @@ export type {
 export { ApiClient } from "./http";
 export type { QuoteSocketCallbacks, QuoteSocketOptions } from "./ws";
 export { QuoteSocket } from "./ws";
-export type { ClientMsg, ErrorData, ServerMsg, SocketState, SysData } from "./wsTypes";
+export type {
+  ClientMsg,
+  ErrorData,
+  PongData,
+  ServerMsg,
+  SocketState,
+  SubAckData,
+  SysData,
+} from "./wsTypes";

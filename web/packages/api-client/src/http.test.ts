@@ -255,4 +255,74 @@ describe("ApiClient", () => {
     }
     expect(bodies).toEqual([input, input]);
   });
+
+  it("v3 新端点：preview-frequency / aiChat 透传 / dry-run / batch-status / preview-template", async () => {
+    const urls: string[] = [];
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      urls.push(req.url);
+      const text = await req.text();
+      bodies.push(text ? JSON.parse(text) : undefined);
+      if (req.url.endsWith("/api/v1/ai/preview-frequency")) {
+        return json({
+          code: 0,
+          msg: "ok",
+          data: { days: 30, avg_daily: 12.5, max_daily: 40, min_daily: 1, recent: [{ date: "2026-01-01", hits: 3 }] },
+        });
+      }
+      if (req.url.endsWith("/api/v1/rules/dry-run")) {
+        return json({
+          code: 0,
+          msg: "ok",
+          data: {
+            matched: true,
+            currentPrice: 10,
+            currentPct: 3,
+            currentVolume: 100,
+            currentAmount: 1000,
+            reason: "命中",
+          },
+        });
+      }
+      if (req.url.endsWith("/api/v1/hooks/endpoints/preview-template")) {
+        return json({ code: 0, msg: "ok", data: { rendered: "hello 600519", sample: { symbol: "600519" } } });
+      }
+      return json({ code: 0, msg: "ok", data: { updated: 2 } });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    const freqInput = { condition: { type: "PCT_CHANGE", threshold: 5 }, market: "A_SHARE", days: 30 };
+    await expect(api.aiPreviewFrequency(freqInput)).resolves.toMatchObject({ avg_daily: 12.5, days: 30 });
+    await api.aiChat({ q: "继续", prev_summary: "上轮总结", limit: 20 });
+    const dryInput = {
+      market: "A_SHARE",
+      symbol: "600000",
+      ruleType: "PRICE_ABOVE",
+      condition: '{"threshold":10}',
+    };
+    await expect(api.dryRunRule(dryInput)).resolves.toMatchObject({ matched: true });
+    await expect(api.batchToggleRules(["r1", "r2"], 1)).resolves.toEqual({ updated: 2 });
+    const previewInput = { endpointType: "feishu" as const, templateBody: "hello {{symbol}}" };
+    await expect(api.previewWebhookTemplate(previewInput)).resolves.toEqual({
+      rendered: "hello 600519",
+      sample: { symbol: "600519" },
+    });
+    await api.previewWebhookTemplate("body {{pct}}", "dd");
+
+    expect(urls).toEqual([
+      `${BASE}/api/v1/ai/preview-frequency`,
+      `${BASE}/api/v1/ai/chat`,
+      `${BASE}/api/v1/rules/dry-run`,
+      `${BASE}/api/v1/rules/batch-status`,
+      `${BASE}/api/v1/hooks/endpoints/preview-template`,
+      `${BASE}/api/v1/hooks/endpoints/preview-template`,
+    ]);
+    expect(bodies[0]).toEqual(freqInput);
+    expect(bodies[1]).toEqual({ q: "继续", prev_summary: "上轮总结", limit: 20 });
+    expect(bodies[2]).toEqual(dryInput);
+    expect(bodies[3]).toEqual({ ids: ["r1", "r2"], status: 1 });
+    expect(bodies[4]).toEqual(previewInput);
+    expect(bodies[5]).toEqual({ endpointType: "dd", templateBody: "body {{pct}}" });
+    expect(fetchMock.mock.calls.every((c) => c[0].method === "POST")).toBe(true);
+  });
 });

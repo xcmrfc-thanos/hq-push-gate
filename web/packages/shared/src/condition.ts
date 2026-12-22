@@ -13,7 +13,18 @@ export function isGroupNode(n: unknown): boolean {
   return typeof n === "object" && n !== null && ("all" in n || "any" in n);
 }
 
-const DAILY_INDICATOR_TYPES = new Set(["MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP"]);
+const DAILY_INDICATOR_TYPES = new Set([
+  "MA_BULL",
+  "MACD_GOLDEN",
+  "RSI_BELOW",
+  "RSI_ABOVE",
+  "NEW_HIGH",
+  "CONSEC_UP",
+  "ABOVE_MA",
+  "VOL_RATIO_ABOVE",
+  "CONSEC_DOWN",
+  "MACD_DEATH",
+]);
 
 export function isUnknownCondition(n: unknown): boolean {
   return typeof n === "object" && n !== null && (n as CondNode).type === "UNKNOWN";
@@ -94,6 +105,50 @@ export function validateCondition(node: CondNode, meta: AIMeta, depth = 1): stri
   if (node.type === "PCT_CHANGE" && node.limit === true && node.direction !== "up" && node.direction !== "down") {
     errs.push("涨跌停预警需明确方向 up/down");
   }
+  if (errs.length === 0) errs.push(...validateExtendedCondition(node));
+  return errs;
+}
+
+/** 6 类新增条件的语义校验（字段元数据未覆盖时兜底，与 ai-query / biz 口径一致）。 */
+function validateExtendedCondition(node: CondNode): string[] {
+  const errs: string[] = [];
+  switch (node.type) {
+    case "ABOVE_MA": {
+      if (node.period !== undefined) {
+        const p = typeof node.period === "string" ? Number(node.period) : node.period;
+        if (typeof p !== "number" || !Number.isInteger(p) || ![5, 10, 20, 60].includes(p)) {
+          errs.push("站上均线/周期: 仅支持 5/10/20/60");
+        }
+      }
+      break;
+    }
+    case "VOL_RATIO_ABOVE":
+    case "AMPLITUDE_ABOVE": {
+      const v = node.threshold;
+      if (typeof v !== "number" || Number.isNaN(v) || v <= 0 || v > 100) {
+        errs.push(`${node.type === "VOL_RATIO_ABOVE" ? "量比" : "振幅"}/阈值: 需在 (0, 100] 内`);
+      }
+      break;
+    }
+    case "CONSEC_DOWN": {
+      const d = typeof node.days === "string" ? Number(node.days) : node.days;
+      if (typeof d !== "number" || !Number.isInteger(d) || d < 2 || d > 20) {
+        errs.push("连续下跌天数/天数: 需为 2~20 的整数");
+      }
+      break;
+    }
+    case "LIMIT_UP": {
+      if (node.threshold !== undefined) {
+        const v = node.threshold;
+        if (typeof v !== "number" || Number.isNaN(v) || v <= 0 || v > 100) {
+          errs.push("涨停/阈值: 需在 (0, 100] 内");
+        }
+      }
+      break;
+    }
+    default:
+      break;
+  }
   return errs;
 }
 
@@ -158,6 +213,22 @@ export function conditionToRuleInput(
     }
     ruleType = "INDICATOR";
     ruleCond.indicator = "PCT_RANGE";
+  } else if (type === "AMPLITUDE_ABOVE") {
+    const t = ruleCond.threshold;
+    if (typeof t !== "number" || !(t > 0) || t > 100) return { ok: false, reason: "振幅阈值非法" };
+    delete ruleCond.threshold;
+    ruleType = "INDICATOR";
+    ruleCond.indicator = "AMPLITUDE";
+    ruleCond.op = ">";
+    ruleCond.value = t;
+  } else if (type === "LIMIT_UP") {
+    const t = ruleCond.threshold ?? 9.8;
+    if (typeof t !== "number" || !(t > 0) || t > 100) return { ok: false, reason: "涨停阈值非法" };
+    delete ruleCond.threshold;
+    ruleType = "INDICATOR";
+    ruleCond.indicator = "LIMIT_UP";
+    ruleCond.op = ">";
+    ruleCond.value = t;
   }
   return {
     ok: true,
@@ -228,6 +299,20 @@ function describeNode(node: CondNode): string {
       return `创 ${num("period") || 20} 日新高`;
     case "CONSEC_UP":
       return `连涨 ≥ ${num("days")} 天`;
+    case "ABOVE_MA":
+      return `站上 ${num("period") || 20} 日均线`;
+    case "VOL_RATIO_ABOVE":
+      return `量比 ≥ ${num("threshold")} 倍`;
+    case "AMPLITUDE_ABOVE":
+      return `振幅 ≥ ${num("threshold")}%`;
+    case "CONSEC_DOWN":
+      return `连跌 ≥ ${num("days")} 天`;
+    case "MACD_DEATH":
+      return "MACD 死叉";
+    case "LIMIT_UP": {
+      const t = num("threshold");
+      return t > 0 ? `涨停（阈值 ${t}%）` : "涨停";
+    }
     case "INDICATOR":
       if (node.indicator === "VOLUME") {
         return `累计成交量 ${String(node.op ?? ">")} ${fmtVol(num("value"))}`;

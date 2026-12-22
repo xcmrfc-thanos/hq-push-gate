@@ -1,11 +1,16 @@
 import type {
+  AIFrequencyPreviewInput,
+  AIFrequencyPreviewResp,
   AIMeta,
   AIParseResp,
   AIQueryResp,
   AlertRecord,
   AlertRule,
+  BatchToggleRulesResp,
   CreateRadarInput,
   DeveloperConfigView,
+  DryRunRuleInput,
+  DryRunRuleResp,
   HookTestResp,
   KlineBar,
   QuoteSearchItem,
@@ -13,9 +18,13 @@ import type {
   RadarRunOutcome,
   RadarTriggerLog,
   ScreenFilters,
+  ScreenSummary,
   StrategyRadar,
   WebhookEndpointInput,
+  WebhookEndpointType,
   WebhookEndpointView,
+  WebhookTemplatePreviewInput,
+  WebhookTemplatePreviewResp,
 } from "@hq/shared";
 import ky, { type KyInstance, type Options } from "ky";
 import { ApiError, isUnauthorized, readEnvelope } from "./envelope";
@@ -243,16 +252,25 @@ export class ApiClient {
     });
   }
 
-  /** 多轮对话式选股（docs/14 P2-2）：携带上一轮条件/过滤/排序增量编译并输出客观盘面总结 */
+  /** 多轮对话式选股（docs/14 P2-2）：携带上一轮条件/过滤/排序/摘要增量编译并输出客观盘面总结 */
   aiChat(req: {
     q: string;
     prev_condition?: Record<string, unknown> | null;
     prev_filters?: ScreenFilters | null;
     prev_sort_by?: string;
+    prev_summary?: string | ScreenSummary | null;
     market?: string;
     limit?: number;
   }) {
     return this.call<AIQueryResp>("POST", "/api/v1/ai/chat", { body: req, timeoutMs: 30_000 });
+  }
+
+  /** 近 N 天日均命中频次预览（POST /api/v1/ai/preview-frequency，冻结契约） */
+  aiPreviewFrequency(input: AIFrequencyPreviewInput) {
+    return this.call<AIFrequencyPreviewResp>("POST", "/api/v1/ai/preview-frequency", {
+      body: input,
+      timeoutMs: 30_000,
+    });
   }
 
   aiMeta(opts?: RequestOptions) {
@@ -295,6 +313,18 @@ export class ApiClient {
 
   deleteRule(id: string) {
     return this.call<void>("DELETE", `/api/v1/rules/${id}`);
+  }
+
+  /** 规则即时试跑（基于当前 Redis 快照评估，不落库/不触发推送） */
+  dryRunRule(input: DryRunRuleInput) {
+    return this.call<DryRunRuleResp>("POST", "/api/v1/rules/dry-run", { body: input, timeoutMs: 15_000 });
+  }
+
+  /** 批量启停规则（单次上限 50 条，服务端校验） */
+  batchToggleRules(ids: readonly string[], status: number) {
+    return this.call<BatchToggleRulesResp>("POST", "/api/v1/rules/batch-status", {
+      body: { ids, status },
+    });
   }
 
   // ---- alerts 补拉（docs/04 §6：GET /alerts?cursor=&limit=，返回未 ACK 且未过期的投递） ----
@@ -368,6 +398,21 @@ export class ApiClient {
 
   testHookEndpoint(id: string) {
     return this.call<HookTestResp>("POST", `/api/v1/hooks/endpoints/${id}/test`, { timeoutMs: 15_000 });
+  }
+
+  /** Mustache 模板实时预览（纯内存基于内置模拟行情渲染，不发起真实外网请求） */
+  previewWebhookTemplate(template: WebhookTemplatePreviewInput): Promise<WebhookTemplatePreviewResp>;
+  previewWebhookTemplate(template: string, endpointType?: WebhookEndpointType): Promise<WebhookTemplatePreviewResp>;
+  previewWebhookTemplate(
+    template: WebhookTemplatePreviewInput | string,
+    endpointType: WebhookEndpointType = "webhook",
+  ) {
+    const body: WebhookTemplatePreviewInput =
+      typeof template === "string" ? { endpointType, templateBody: template } : template;
+    return this.call<WebhookTemplatePreviewResp>("POST", "/api/v1/hooks/endpoints/preview-template", {
+      body,
+      timeoutMs: 15_000,
+    });
   }
 
   // ---- 开发者 Webhook 与 IM 渠道绑定（docs/14 P1-4 / P2-4） ----

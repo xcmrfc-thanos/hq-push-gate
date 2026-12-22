@@ -2,7 +2,7 @@ import type { AlertPush, QuotePush } from "@hq/shared";
 import { WS_LIMITS } from "@hq/shared";
 import { DeliveryDeduper } from "./dedupe";
 import { ApiError } from "./envelope";
-import type { ClientMsg, ErrorData, ServerMsg, SocketState, SysData } from "./wsTypes";
+import type { ClientMsg, ErrorData, PongData, ServerMsg, SocketState, SubAckData, SysData } from "./wsTypes";
 
 export interface QuoteSocketCallbacks {
   onQuotes?: (quotes: QuotePush[]) => void;
@@ -11,6 +11,10 @@ export interface QuoteSocketCallbacks {
   onSys?: (sys: SysData) => void;
   /** 服务端 error 帧（非法帧/越权订阅等，docs/11 §2.3） */
   onError?: (error: ErrorData) => void;
+  /** 服务端订阅确认帧（sub_ack）：action/count 供 UI 校验订阅生效 */
+  onSubAck?: (ack: SubAckData) => void;
+  /** pong 计算得到的实时 RTT（毫秒）；连接重置时回调 null */
+  onRtt?: (rttMs: number | null) => void;
   onStateChange?: (state: SocketState) => void;
   /** 页面从隐藏恢复可见并重新订阅后回调（调用方据此 REST 校准快照） */
   onResume?: () => void;
@@ -113,6 +117,7 @@ export class QuoteSocket {
   private authRecovering = false;
   private pendingToken: string | null = null;
   private connectSeq = 0;
+  private lastRtt: number | null = null;
 
   constructor(url: string, cb: QuoteSocketCallbacks, options: QuoteSocketOptions = {}) {
     this.url = url.replace(/\/$/, "");
@@ -133,6 +138,15 @@ export class QuoteSocket {
 
   getState(): SocketState {
     return this.state;
+  }
+
+  /** 最近一次 ping/pong 测得的实时 RTT（毫秒），尚未收到 pong 时为 null。 */
+  get lastRttMs(): number | null {
+    return this.lastRtt;
+  }
+
+  getLastRttMs(): number | null {
+    return this.lastRtt;
   }
 
   /** 当前订阅集（引用计数 > 0 的标的）。 */
@@ -173,6 +187,8 @@ export class QuoteSocket {
     this.rapidCloseCount = 0;
     this.authRetries = 0;
     this.lastRecvAt = 0;
+    this.lastRtt = null;
+    this.cb.onRtt?.(null);
   }
 
   /** 订阅标的（引用计数 +1；新增标的受单连接上限保护，超限丢弃）。返回实际生效的标的。 */
@@ -306,7 +322,7 @@ export class QuoteSocket {
   }
 
   private heartbeatTick() {
-    this.send({ type: "ping" });
+    this.send({ type: "ping", data: { client_ts: Date.now() } });
     if (Date.now() - this.lastRecvAt > RECV_STALE_MS) {
       // 半开连接：服务端未响应任何帧，主动关闭触发退避重连
       this.ws?.close();
@@ -320,12 +336,27 @@ export class QuoteSocket {
     } catch {
       return;
     }
-    this.lastRecvAt = Date.now(); // 任意合法服务端帧（pong/quote/kline/alert/sys/error）刷新存活时间
+    this.lastRecvAt = Date.now(); // 任意合法服务端帧（pong/quote/kline/alert/sys/error/sub_ack）刷新存活时间
     switch (msg.type) {
-      case "pong":
+      case "pong": {
+        this.authRetries = 0;
+        const data = (msg.data ?? {}) as PongData;
+        if (typeof data.client_ts === "number" && Number.isFinite(data.client_ts)) {
+          const rtt = Math.max(0, Date.now() - data.client_ts);
+          this.lastRtt = rtt;
+          this.cb.onRtt?.(rtt);
+        }
+        break;
+      }
       case "kline":
         this.authRetries = 0;
         break;
+      case "sub_ack": {
+        this.authRetries = 0;
+        const ack = (msg.data ?? {}) as SubAckData;
+        if (typeof ack.action === "string" && typeof ack.count === "number") this.cb.onSubAck?.(ack);
+        break;
+      }
       case "quote":
         this.authRetries = 0;
         if (Array.isArray(msg.data)) this.cb.onQuotes?.(msg.data as QuotePush[]);
