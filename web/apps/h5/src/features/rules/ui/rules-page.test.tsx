@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { Dialog } from "antd-mobile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient } from "@/shared/api";
+import { toast } from "@/shared/ui/toast";
 import { RulesPage } from "./rules-page";
 
 const RULE: AlertRule = {
@@ -34,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  vi.restoreAllMocks();
 });
 
 describe("h5 RulesPage", () => {
@@ -83,5 +85,46 @@ describe("h5 RulesPage", () => {
     expect(await screen.findByText("规则加载失败")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("600000 · 价格高于")).toBeTruthy();
+  });
+
+  it("规则试跑调用 dryRunRule 并以弹窗展示实时快照对比结果", async () => {
+    const dryRunSpy = vi.spyOn(api, "dryRunRule").mockResolvedValue({
+      matched: true,
+      currentPrice: 10.5,
+      currentPct: 2.34,
+      currentVolume: 123456,
+      currentAmount: 1.2e8,
+      reason: "现价 10.5 高于阈值 10",
+    });
+    renderRules();
+    await screen.findByText("600000 · 价格高于");
+
+    fireEvent.click(screen.getByRole("button", { name: "试跑" }));
+    await waitFor(() =>
+      expect(dryRunSpy).toHaveBeenCalledWith({
+        market: "A_SHARE",
+        symbol: "600000",
+        ruleType: "PRICE_ABOVE",
+        condition: '{"threshold":10}',
+      }),
+    );
+
+    const result = await screen.findByTestId("dry-run-result");
+    expect(result.textContent).toContain("命中");
+    expect(result.textContent).toContain("当前价");
+    expect(result.textContent).toContain("+2.34%");
+    expect(result.textContent).toContain("现价 10.5 高于阈值 10");
+  });
+
+  it("规则试跑失败时提示错误且不展示结果弹窗", async () => {
+    const errorSpy = vi.spyOn(toast, "error").mockImplementation(() => {});
+    const dryRunSpy = vi.spyOn(api, "dryRunRule").mockRejectedValue(new ApiError(400, 40000, "bad"));
+    renderRules();
+    await screen.findByText("600000 · 价格高于");
+
+    fireEvent.click(screen.getByRole("button", { name: "试跑" }));
+    await waitFor(() => expect(dryRunSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId("dry-run-result")).toBeNull();
   });
 });
