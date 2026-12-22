@@ -2,7 +2,6 @@ package com.hqpush.flink.serde;
 
 import com.google.protobuf.Message;
 import com.google.protobuf.Parser;
-import org.apache.flink.api.common.ExecutionConfig;
 import org.apache.flink.api.common.serialization.SerializerConfig;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.common.typeutils.TypeSerializer;
@@ -220,10 +219,12 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
 
         @Override
         public TypeSerializerSchemaCompatibility<T> resolveSchemaCompatibility(
-                TypeSerializer<T> newSerializer) {
-            if (newSerializer instanceof ProtoTypeSerializer
-                    && ((ProtoTypeSerializer<?>) newSerializer).type.equals(type)) {
-                return TypeSerializerSchemaCompatibility.compatibleAsIs();
+                TypeSerializerSnapshot<T> oldSerializerSnapshot) {
+            if (oldSerializerSnapshot instanceof ProtoTypeSerializerSnapshot) {
+                ProtoTypeSerializerSnapshot<?> old = (ProtoTypeSerializerSnapshot<?>) oldSerializerSnapshot;
+                if (Objects.equals(typeName, old.typeName) && Objects.equals(type, old.type)) {
+                    return TypeSerializerSchemaCompatibility.compatibleAsIs();
+                }
             }
             return TypeSerializerSchemaCompatibility.incompatible();
         }
@@ -285,12 +286,6 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         @Override
         public boolean isKeyType() {
             return false;
-        }
-
-        @Override
-        @SuppressWarnings("deprecation")
-        public TypeSerializer<T> createSerializer(ExecutionConfig config) {
-            return new ProtoTypeSerializer<>(type);
         }
 
         @Override

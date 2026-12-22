@@ -15,6 +15,7 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.streaming.api.environment.CheckpointConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -38,8 +39,8 @@ public class TickRuleJob {
         checkpointConfig.setCheckpointTimeout(120_000L);
         checkpointConfig.setMinPauseBetweenCheckpoints(15_000L);
         checkpointConfig.setTolerableCheckpointFailureNumber(3);
-        checkpointConfig.setExternalizedCheckpointCleanup(
-                CheckpointConfig.ExternalizedCheckpointCleanup.RETAIN_ON_CANCELLATION);
+        checkpointConfig.setExternalizedCheckpointRetention(
+                ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
         env.getConfig().setAutoWatermarkInterval(1000L);
 
         TypeInformation<Tick> tickType = ProtoTypeSerializer.typeInformation(Tick.class);

@@ -3,11 +3,11 @@ package com.hqpush.flink.function;
 import com.hqpush.contract.hqv1.Kline;
 import com.hqpush.contract.hqv1.Market;
 import com.hqpush.contract.hqv1.Tick;
+import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
-import org.apache.flink.configuration.Configuration;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
@@ -57,7 +57,7 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
     }
 
     @Override
-    public void open(Configuration parameters) {
+    public void open(OpenContext openContext) {
         windowsState = getRuntimeContext().getMapState(
                 new MapStateDescriptor<>("kline-windows", Long.class, KlineAggregate.Acc.class));
         lastTradingDate = getRuntimeContext().getState(

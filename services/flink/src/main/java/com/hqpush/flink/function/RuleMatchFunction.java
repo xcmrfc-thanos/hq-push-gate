@@ -9,16 +9,16 @@ import com.hqpush.contract.hqv1.Tick;
 import com.hqpush.flink.serde.ProtoTypeSerializer;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
+import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.state.StateTtlConfig;
-import org.apache.flink.api.common.time.Time;
 import org.apache.flink.api.common.typeinfo.Types;
-import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;
 import org.apache.flink.util.Collector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -43,14 +43,14 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final StateTtlConfig RUNTIME_TTL = StateTtlConfig
-            .newBuilder(Time.days(30))
+            .newBuilder(Duration.ofDays(30))
             .setUpdateType(StateTtlConfig.UpdateType.OnCreateAndWrite)
             .setStateVisibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
             .cleanupInRocksdbCompactFilter(1000)
             .build();
 
     private static final StateTtlConfig DELETED_VER_TTL = StateTtlConfig
-            .newBuilder(Time.days(7))
+            .newBuilder(Duration.ofDays(7))
             .setUpdateType(StateTtlConfig.UpdateType.OnCreateAndWrite)
             .setStateVisibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
             .cleanupInRocksdbCompactFilter(1000)
@@ -92,7 +92,7 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
     private transient Map<String, JsonNode> conditionCache;
 
     @Override
-    public void open(Configuration parameters) {
+    public void open(OpenContext openContext) {
         rules = getRuntimeContext().getMapState(RULES_DESC);
         deletedVer = getRuntimeContext().getMapState(DELETED_VER_DESC);
         lastTrigger = getRuntimeContext().getMapState(LAST_TRIGGER_DESC);

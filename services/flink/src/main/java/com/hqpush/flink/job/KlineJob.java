@@ -13,6 +13,7 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.streaming.api.environment.CheckpointConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 
@@ -32,8 +33,8 @@ public class KlineJob {
         CheckpointConfig cpConfig = env.getCheckpointConfig();
         cpConfig.setCheckpointTimeout(120_000);
         cpConfig.setMinPauseBetweenCheckpoints(15_000);
-        cpConfig.setExternalizedCheckpointCleanup(
-                CheckpointConfig.ExternalizedCheckpointCleanup.RETAIN_ON_CANCELLATION);
+        cpConfig.setExternalizedCheckpointRetention(
+                ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
         env.getConfig().setAutoWatermarkInterval(1000); // 周期 watermark 发射（B21 修复：fromSource 策略未被应用，须流级挂载）
 
         KafkaSource<Tick> tickSource = KafkaSource.<Tick>builder()

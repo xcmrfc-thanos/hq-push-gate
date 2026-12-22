@@ -10,12 +10,12 @@
   <packaging>jar</packaging>
 
   <properties>
-    <!-- flink 模块 target 对齐 JDK17（Flink 1.20 完整支持线；biz-service 仍 Java21，本模块无 21 专属 API） -->
-    <maven.compiler.release>17</maven.compiler.release>
+    <!-- 全栈统一 Java 21 LTS（Flink 2.3.x 完整支持线，与 flink:*-java21 镜像对齐） -->
+    <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <flink.version>1.20.5</flink.version>
-    <kafka.connector.version>3.3.0-1.20</kafka.connector.version>
-    <protobuf.version>4.29.3</protobuf.version>
+    <flink.version>2.3.1</flink.version>
+    <kafka.connector.version>5.1.0-2.3</kafka.connector.version>
+    <protobuf.version>4.37.1</protobuf.version>
   </properties>
 
   <dependencies>
@@ -49,14 +49,32 @@
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
-      <version>2.18.2</version>
+      <version>2.23.1</version>
     </dependency>
-    <!-- 显式钉 core 与 databind 同版：flink-connector-kafka 传递的 core 2.15.2 会抢占解析，
+    <!-- 显式钉 core 与 databind 同版：防止连接器/传递依赖的旧 core 抢占解析，
          运行时 NoSuchMethodError getNumberTypeFP（2026-09-12 B26 联调实测修复） -->
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-core</artifactId>
-      <version>2.18.2</version>
+      <version>2.23.1</version>
+    </dependency>
+    <!-- 对齐连接器传递的 Jackson datatype 模块至同一 2.23.1 补丁线 -->
+    <dependency>
+      <groupId>com.fasterxml.jackson.datatype</groupId>
+      <artifactId>jackson-datatype-jsr310</artifactId>
+      <version>2.23.1</version>
+    </dependency>
+    <dependency>
+      <groupId>com.fasterxml.jackson.datatype</groupId>
+      <artifactId>jackson-datatype-jdk8</artifactId>
+      <version>2.23.1</version>
+    </dependency>
+    <!-- 覆盖 kafka-clients 传递的 lz4-java 1.10.3（1 High/4 Medium/1 Low，OSV 扫描），钉至已修复 1.11.4 -->
+    <dependency>
+      <groupId>at.yawk.lz4</groupId>
+      <artifactId>lz4-java</artifactId>
+      <version>1.11.4</version>
+      <scope>runtime</scope>
     </dependency>
     <!-- Flink Prometheus metrics reporter（JM/TM 指标抓取；随作业 jar 打包，镜像无需额外 opt jar） -->
     <dependency>
@@ -68,17 +86,23 @@
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-slf4j2-impl</artifactId>
-      <version>2.24.3</version>
+      <version>2.26.1</version>
     </dependency>
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-core</artifactId>
-      <version>2.24.3</version>
+      <version>2.26.1</version>
     </dependency>
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-layout-template-json</artifactId>
-      <version>2.24.3</version>
+      <version>2.26.1</version>
+    </dependency>
+    <!-- 显式对齐 log4j-api 至同一安全补丁版本，防止传递旧版抢占解析 -->
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-api</artifactId>
+      <version>2.26.1</version>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
@@ -107,7 +131,7 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.2.5</version>
         <configuration>
-          <!-- Java 17+ 模块系统：Flink 本地运行需开放的 JDK 内部包（docs/09 §7.1 兼容矩阵） -->
+          <!-- Java 21 模块系统：Flink 本地运行需开放的 JDK 内部包（docs/09 §7.1 兼容矩阵） -->
           <argLine>
             --add-opens java.base/java.util=ALL-UNNAMED
             --add-opens java.base/java.io=ALL-UNNAMED
@@ -121,7 +145,7 @@
         <artifactId>protobuf-maven-plugin</artifactId>
         <version>0.6.1</version>
         <configuration>
-          <!-- 契约源文件在 ../proto，构建前由 scripts/sync-proto.sh 同步到 src/main/proto -->
+          <!-- 契约源文件在 ../../proto（仓库根 proto/），构建前由 scripts/sync-proto.sh 同步到 src/main/proto -->
           <protocArtifact>com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}</protocArtifact>
         </configuration>
         <executions>
