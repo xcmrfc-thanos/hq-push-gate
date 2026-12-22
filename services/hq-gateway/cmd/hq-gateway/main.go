@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,11 +26,16 @@ import (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx, cancel := context.WithCancel(rootCtx)
+	defer cancel()
 
 	cfg := config.Load()
-	configx.GuardProd([3]string{"HQG_INTERNAL_TOKEN", cfg.InternalToken, "dev-internal-token"})
+	configx.GuardProd(
+		[3]string{"HQ_GATEWAY_INTERNAL_TOKEN", cfg.InternalToken, "dev-internal-token"},
+		[3]string{"HQ_GATEWAY_INGEST_TOKEN", cfg.IngestToken, "dev-internal-token"},
+	)
 	shutdownTracing := obs.InitTracing(ctx, "hq-gateway")
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -40,22 +46,26 @@ func main() {
 	metrics := obs.NewMetrics()
 
 	writer := kafkax.NewWriter(cfg.KafkaBrokers, log)
-	defer writer.Close()
 
 	resMetrics := resilience.NewMetrics(metrics.Registry)
 	kafkaBreaker := resilience.NewBreaker("hq_gateway_kafka", resilience.DefaultConfig(), resMetrics)
 	ingest := application.NewIngestService(repository.NewKafkaTickPublisher(writer).WithBreaker(kafkaBreaker), log, metrics)
-	router := transport.NewRouter(ingest, cfg.MaxBatchTicks, metrics, func() bool { return true })
+	router := transport.NewRouter(ingest, cfg.MaxBatchTicks, metrics,
+		func() bool { return kafkaBreaker.State() != resilience.StateOpen },
+		cfg.IngestToken, cfg.IngestRPS)
 
 	// 内置主动拉取源（docs/09 §5.1：源与模拟源可配置切换）；HTTP 被动接入始终可用
 	var simCtrl transport.SimController
+	var wg sync.WaitGroup
 	if src := buildSource(cfg, log, ingest); src != nil {
 		if t, ok := src.(*sim.Ticker); ok {
 			simCtrl = t
 		}
+		wg.Add(1)
 		// 源韧性（B21 联调修复）：Kafka 瞬断导致 Run 返回错误时按指数退避重启源，
 		// 网关不退出（行情接入是主链路入口，瞬断退出=数据中断）；ctx 取消才真正停止。
 		go func() {
+			defer wg.Done()
 			backoff := time.Second
 			for {
 				if err := src.Run(ctx); err != nil {
@@ -96,9 +106,14 @@ func main() {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// 优雅退出顺序：取消源 ctx → HTTP drain → 等源 goroutine 退出 → 关闭 Kafka writer。
+	cancel()
+	stop()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	_ = srv.Shutdown(shutdownCtx)
+	shutdownCancel()
+	wg.Wait()
+	_ = writer.Close()
 	log.Info("hq-gateway stopped")
 }
 

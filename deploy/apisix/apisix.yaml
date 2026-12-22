@@ -81,10 +81,25 @@ routes:
           healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
           unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
-      jwt-auth: {}
+      jwt-auth:
+        header: Authorization
+        query: jwt
+        cookie: jwt
+        hide_credentials: false
+      limit-count:
+        count: 20
+        time_window: 60
+        rejected_code: 429
+        key: remote_addr
+        policy: redis
+        redis_host: redis
+        redis_port: 6379
+        redis_database: 0
+        redis_timeout: 1000
+        allow_degradation: true
 
   # ---- 运维管理面：严禁经公网暴露，显式 403（P0-1 收口，仅内网直连或内网网关访问）----
-  - uri: /api/v1/admin/*
+  - uris: ["/api/v1/admin", "/api/v1/admin/*"]
     name: admin-deny
     upstream:
       nodes:
@@ -149,7 +164,11 @@ routes:
           healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
           unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
-      jwt-auth: {}
+      jwt-auth:
+        header: Authorization
+        query: jwt
+        cookie: jwt
+        hide_credentials: false
       # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约 docs/ops/apisix-gateway.md §5）
       serverless-post-function:
         functions:
@@ -160,16 +179,25 @@ routes:
               for _, h in ipairs(spoof) do
                 ngx.req.clear_header(h)
               end
-              -- jwt-auth 已校验签名/exp（失败请求不会到达上游）；这里从 token payload 取 uid
+              -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
               local token
               local auth = ngx.var.http_authorization
-              if auth then
+              if auth and auth ~= "" then
                 token = auth:match("^[Bb]earer%s+(.+)$")
+                if not token then
+                  token = auth
+                end
               end
               if not token then
                 local args = ngx.req.get_uri_args()
-                if args and type(args.token) == "string" then
-                  token = args.token
+                if args and type(args.jwt) == "string" then
+                  token = args.jwt
+                end
+              end
+              if not token then
+                local cookie = ngx.var.cookie_jwt
+                if cookie and cookie ~= "" then
+                  token = cookie
                 end
               end
               if not token then return end
@@ -186,7 +214,11 @@ routes:
               local cjson = require("cjson.safe")
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
-              if obj.typ and obj.typ ~= "access" then return end
+              if obj.typ and obj.typ ~= "access" then
+                ngx.status = 401
+                ngx.say('{"code":40101,"msg":"access token required"}')
+                return ngx.exit(401)
+              end
               local uid = obj.uid or obj.sub
               if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
               if not uid:match("^[0-9a-fA-F%-]+$") then return end
@@ -259,7 +291,11 @@ routes:
           healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
           unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
-      jwt-auth: {}
+      jwt-auth:
+        header: Authorization
+        query: jwt
+        cookie: jwt
+        hide_credentials: false
       limit-count:
         count: 120
         time_window: 60
@@ -295,7 +331,10 @@ routes:
     enable_websocket: true
     plugins:
       jwt-auth:
+        header: Authorization
         query: token
+        cookie: jwt
+        hide_credentials: false
       limit-conn:
         conn: 10
         burst: 5
@@ -341,7 +380,7 @@ routes:
         allow_degradation: true
 
   # ---- 内部 API：显式拒绝，不出公网 ----
-  - uri: /internal/*
+  - uris: ["/internal", "/internal/*"]
     name: internal-deny
     upstream:
       nodes:
@@ -372,7 +411,11 @@ routes:
           healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
           unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     plugins:
-      jwt-auth: {}
+      jwt-auth:
+        header: Authorization
+        query: jwt
+        cookie: jwt
+        hide_credentials: false
       proxy-rewrite:
         regex_uri: ["^/ai/(.*)$", "/api/v1/ai/$1"] # 公网短路径 → 服务内部路径
       # 与 /api/v1/ai/* 同口径：剥离客户端 X-User-Id 并从已验证 JWT 注入 uid
@@ -385,16 +428,25 @@ routes:
               for _, h in ipairs(spoof) do
                 ngx.req.clear_header(h)
               end
-              -- jwt-auth 已校验签名/exp（失败请求不会到达上游）；这里从 token payload 取 uid
+              -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
               local token
               local auth = ngx.var.http_authorization
-              if auth then
+              if auth and auth ~= "" then
                 token = auth:match("^[Bb]earer%s+(.+)$")
+                if not token then
+                  token = auth
+                end
               end
               if not token then
                 local args = ngx.req.get_uri_args()
-                if args and type(args.token) == "string" then
-                  token = args.token
+                if args and type(args.jwt) == "string" then
+                  token = args.jwt
+                end
+              end
+              if not token then
+                local cookie = ngx.var.cookie_jwt
+                if cookie and cookie ~= "" then
+                  token = cookie
                 end
               end
               if not token then return end
@@ -411,7 +463,11 @@ routes:
               local cjson = require("cjson.safe")
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
-              if obj.typ and obj.typ ~= "access" then return end
+              if obj.typ and obj.typ ~= "access" then
+                ngx.status = 401
+                ngx.say('{"code":40101,"msg":"access token required"}')
+                return ngx.exit(401)
+              end
               local uid = obj.uid or obj.sub
               if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
               if not uid:match("^[0-9a-fA-F%-]+$") then return end

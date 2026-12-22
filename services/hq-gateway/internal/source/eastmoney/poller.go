@@ -27,6 +27,9 @@ type Poller struct {
 // NewPoller 构造；backoffBase/BackoffMax 控制退避曲线。
 func NewPoller(client *Client, ingest source.Ingest, log *slog.Logger, symbols []string,
 	interval, minGap, backoffBase, backoffMax time.Duration, maxBatch int, sessionGate bool) *Poller {
+	if client != nil && log != nil {
+		client.SetLogger(log)
+	}
 	return &Poller{
 		client:      client,
 		ingest:      ingest,
@@ -40,7 +43,7 @@ func NewPoller(client *Client, ingest source.Ingest, log *slog.Logger, symbols [
 	}
 }
 
-// backoffFn 第 n 次连续失败的等待时长：base*2^(n-1) + [0, d/2) 抖动，封顶 max。
+// backoffFn 第 n 次连续失败的等待时长：base*2^(n-1) + [0, d/2) 抖动，叠加后封顶 max。
 func backoffFn(base, max time.Duration) func(int) time.Duration {
 	return func(n int) time.Duration {
 		d := base
@@ -50,7 +53,11 @@ func backoffFn(base, max time.Duration) func(int) time.Duration {
 		if d > max {
 			d = max
 		}
-		return d + time.Duration(rand.Int63n(int64(d)/2+1))
+		wait := d + time.Duration(rand.Int63n(int64(d)/2+1))
+		if wait > max {
+			wait = max
+		}
+		return wait
 	}
 }
 

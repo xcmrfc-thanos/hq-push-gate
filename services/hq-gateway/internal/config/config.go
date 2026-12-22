@@ -27,10 +27,13 @@ type Config struct {
 	EastSymbols    []string      // eastmoney：标的列表（全市场发现与 symbol_meta 入库在 kline-history 分支）
 	EastSession    bool          // eastmoney：仅在 A 股交易时段轮询（默认关，便于收盘后联调）
 	InternalToken  string        // /internal/bench/* 内部令牌
+	IngestToken    string        // /ingest/ticks 鉴权令牌（未配置时复用 InternalToken）
+	IngestRPS      int           // /ingest/ticks 每秒最大批次（轻量令牌桶）
 }
 
 func Load() Config {
 	e := configx.New("HQ_GATEWAY")
+	internalToken := e.Str("INTERNAL_TOKEN", "dev-internal-token")
 	return Config{
 		HTTPAddr:      e.Str("HTTP_ADDR", ":23021"),
 		KafkaBrokers:  e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
@@ -49,6 +52,8 @@ func Load() Config {
 		EastMaxBatch:   e.Int("EAST_MAX_BATCH", 80),
 		EastSymbols:    e.List("EAST_SYMBOLS", []string{"600000", "000001", "300750", "600519", "601318", "000858"}),
 		EastSession:    e.Bool("EAST_SESSION", false),
-		InternalToken:  e.Str("INTERNAL_TOKEN", "dev-internal-token"),
+		InternalToken:  internalToken,
+		IngestToken:    e.Str("INGEST_TOKEN", internalToken),
+		IngestRPS:      e.Int("INGEST_RPS", 200),
 	}
 }

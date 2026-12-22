@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // rtFunc 假 RoundTripper：不真正联网，返回预备好的响应（或错误），并可检查请求。
@@ -16,7 +18,7 @@ type rtFunc func(*http.Request) (*http.Response, error)
 func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func newClientWith(rt rtFunc) *Client {
-	return &Client{http: &http.Client{Transport: rt}}
+	return &Client{http: newHTTPClient(rt)}
 }
 
 func respJSON(body string) (*http.Response, error) {
@@ -147,4 +149,80 @@ func TestFlexFloat(t *testing.T) {
 		t.Error("非法值应报错")
 	}
 	_ = fmt.Sprint(f) // 保持 fmt 导入被使用
+}
+
+func TestSnapshotRejectsRedirectOutsideWhitelist(t *testing.T) {
+	var hostsSeen []string
+	c := newClientWith(rtFunc(func(r *http.Request) (*http.Response, error) {
+		hostsSeen = append(hostsSeen, r.URL.Host)
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"https://evil.example.com/steal"}},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}, nil
+	}))
+	if _, _, err := c.Snapshot(context.Background(), []string{"600000"}); err == nil {
+		t.Fatal("redirect to non-whitelist host should be rejected")
+	}
+	for _, h := range hostsSeen {
+		if !allowedHost(h) {
+			t.Fatalf("redirect to non-whitelist host was followed: %q", h)
+		}
+	}
+	if len(hostsSeen) == 0 {
+		t.Fatal("expected initial whitelist requests")
+	}
+}
+
+func TestSnapshotRecoversPrimaryAfterFallbackTimeout(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	primaryOK := false
+	c := newClientWith(rtFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen = append(seen, r.URL.Host)
+		ok := primaryOK
+		mu.Unlock()
+		if r.URL.Host == hosts[0] {
+			if !ok {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return respJSON(snapshotOK)
+		}
+		return respJSON(snapshotOK)
+	}))
+
+	ctx := context.Background()
+	// 第一次：主域失败 → 备源成功，进入备源粘滞态。
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("fallback snapshot: %v", err)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（备源）", got)
+	}
+	if c.fallbackSince.Load() == 0 {
+		t.Fatal("fallbackSince should be recorded")
+	}
+
+	// 模拟备源粘滞超过 5 分钟；主域恢复后应优先探活主域并回切。
+	mu.Lock()
+	primaryOK = true
+	seen = nil
+	mu.Unlock()
+	c.fallbackSince.Store(time.Now().Add(-fallbackProbeInterval - time.Minute).UnixNano())
+
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("recovery snapshot: %v", err)
+	}
+	if got := c.active.Load(); got != 0 {
+		t.Fatalf("active=%d want 0（回切主域）", got)
+	}
+	if c.fallbackSince.Load() != 0 {
+		t.Fatalf("fallbackSince should be cleared, got %d", c.fallbackSince.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || seen[0] != hosts[0] {
+		t.Fatalf("expected primary probe first, got %v", seen)
+	}
 }

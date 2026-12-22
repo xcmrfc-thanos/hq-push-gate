@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
@@ -22,20 +24,53 @@ import (
 var hosts = []string{"push2.eastmoney.com", "push2delay.eastmoney.com"}
 
 const (
-	pathQuote  = "/api/qt/ulist.np/get"
-	timeout    = 4 * time.Second
-	maxBodyLen = 1 << 20 // 1MB，快照响应远小于此
+	pathQuote             = "/api/qt/ulist.np/get"
+	timeout               = 4 * time.Second
+	maxBodyLen            = 1 << 20 // 1MB，快照响应远小于此
+	fallbackProbeInterval = 5 * time.Minute
 )
 
 // Client 东财 HTTP 客户端：固定 https + 域名白名单 + 镜像轮换（粘住最近成功域），
 // 不做请求重试（退避由 Poller 负责）。
 type Client struct {
-	http   *http.Client
-	active int32 // hosts 下标：最近成功使用的镜像
+	http          *http.Client
+	active        atomic.Int32 // hosts 下标：最近成功使用的镜像
+	fallbackSince atomic.Int64 // 进入备源的时间（UnixNano；主域时为 0）
+	now           func() time.Time
+	log           *slog.Logger
 }
 
 func NewClient() *Client {
-	return &Client{http: &http.Client{Timeout: timeout}}
+	return &Client{http: newHTTPClient(nil)}
+}
+
+func newHTTPClient(tr http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     tr,
+		CheckRedirect: checkRedirect,
+	}
+}
+
+// checkRedirect 禁止跳转到白名单外域名（防开放重定向绕过 SSRF 白名单）。
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("too many redirects")
+	}
+	if req.URL.Scheme != "https" || !allowedHost(req.URL.Hostname()) {
+		return fmt.Errorf("redirect host %q not allowed", req.URL.Host)
+	}
+	return nil
+}
+
+// SetLogger 设置轮换/回切日志输出。
+func (c *Client) SetLogger(log *slog.Logger) { c.log = log }
+
+func (c *Client) nowTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 func allowedHost(h string) bool {
@@ -179,15 +214,51 @@ func joinSecids(secids []string) string {
 }
 
 // doMirror 从最近成功的镜像开始依次尝试白名单域名，全部失败才返回错误。
+// 备源粘滞超过 fallbackProbeInterval 后优先探活主域，成功则回切主域。
 func (c *Client) doMirror(ctx context.Context, path, rawQuery string) ([]byte, error) {
 	n := int32(len(hosts))
-	start := c.active % n
+	active := c.active.Load()
+	if active != 0 {
+		since := c.fallbackSince.Load()
+		if since == 0 {
+			since = c.nowTime().UnixNano()
+			c.fallbackSince.Store(since)
+		}
+		if c.nowTime().Sub(time.Unix(0, since)) > fallbackProbeInterval {
+			body, err := c.do(ctx, hosts[0], path, rawQuery)
+			if err == nil {
+				c.active.Store(0)
+				c.fallbackSince.Store(0)
+				if c.log != nil {
+					c.log.Info("eastmoney primary recovered", "host", hosts[0])
+				}
+				return body, nil
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+		}
+	}
+
+	start := c.active.Load() % n
+	if start < 0 {
+		start = 0
+	}
 	var lastErr error
 	for i := int32(0); i < n; i++ {
-		host := hosts[(start+i)%n]
+		idx := (start + i) % n
+		host := hosts[idx]
 		body, err := c.do(ctx, host, path, rawQuery)
 		if err == nil {
-			c.active = (start + i) % n
+			if idx == 0 {
+				c.active.Store(0)
+				c.fallbackSince.Store(0)
+			} else {
+				c.active.Store(idx)
+				if c.fallbackSince.Load() == 0 {
+					c.fallbackSince.Store(c.nowTime().UnixNano())
+				}
+			}
 			return body, nil
 		}
 		lastErr = err

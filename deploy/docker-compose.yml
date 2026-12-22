@@ -96,7 +96,7 @@ services:
       kafka:
         condition: service_healthy
     command: ["--kafka.server=kafka:29092", "--web.listen-address=:9308"]
-    ports: ["23033:9308"]
+    ports: ["127.0.0.1:23033:9308"]
 
   # 公网入口网关（U1，docs/07 §2）：TLS 终止 + 边缘 JWT + 限流 + 路由；standalone 无 etcd
   # Web 静态托管（pc 在 /、h5 在 /h5/），只经 APISIX 对外（不映射宿主机端口）
@@ -148,7 +148,7 @@ services:
   flink-jobmanager:
     image: flink:1.20-java21
     profiles: ["flink"]
-    ports: ["23006:8081", "23030:9250"] # 23030 -> Flink Prometheus reporter (JM)
+    ports: ["127.0.0.1:23006:8081", "23030:9250"] # 23030 -> Flink Prometheus reporter (JM)
     extra_hosts: ["host.docker.internal:host-gateway"] # 作业连接 Kafka 广播地址 host.docker.internal:23003
     environment:
       OTEL_SERVICE_NAME: flink-jobmanager
@@ -182,7 +182,7 @@ services:
     image: grafana/loki:3.4.2
     profiles: ["obs"]
     command: ["-config.file=/etc/loki/loki.yml"]
-    ports: ["23037:3100"]
+    ports: ["127.0.0.1:23037:3100"]
     volumes:
       - ../observability/loki/loki.yml:/etc/loki/loki.yml:ro
       - loki_data:/loki
@@ -200,7 +200,7 @@ services:
       - --server.http.listen-addr=0.0.0.0:12345
       - --storage.path=/var/lib/alloy/data
       - /etc/alloy/config.alloy
-    ports: ["23038:12345"]
+    ports: ["127.0.0.1:23038:12345"]
     volumes:
       - ../observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -212,7 +212,7 @@ services:
     image: grafana/tempo:2.6.1
     profiles: ["obs"]
     command: ["-config.file=/etc/tempo/tempo.yml"]
-    ports: ["23036:3200"]
+    ports: ["127.0.0.1:23036:3200"]
     volumes:
       - ../observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
       - tempo_data:/var/tempo
@@ -221,7 +221,7 @@ services:
     image: otel/opentelemetry-collector-contrib:0.120.0
     profiles: ["obs"]
     command: ["--config=/etc/otelcol/config.yaml"]
-    ports: ["23034:4317", "23035:4318"]
+    ports: ["127.0.0.1:23034:4317", "127.0.0.1:23035:4318"]
     volumes:
       - ../observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
@@ -250,7 +250,7 @@ services:
     image: prom/blackbox-exporter:v0.27.0
     profiles: ["obs"]
     command: ["--config.file=/etc/blackbox_exporter/blackbox.yml", "--web.listen-address=:9115"]
-    ports: ["23039:9115"]
+    ports: ["127.0.0.1:23039:9115"]
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -259,7 +259,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.4.0
     profiles: ["obs"]
-    ports: ["23007:9090"]
+    ports: ["127.0.0.1:23007:9090"]
     volumes:
       - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ../observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
@@ -271,7 +271,7 @@ services:
   alertmanager:
     image: prom/alertmanager:v0.28.1
     profiles: ["obs"]
-    ports: ["23009:9093"]
+    ports: ["127.0.0.1:23009:9093"]
     volumes:
       - ../observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
 
@@ -285,14 +285,14 @@ services:
       - --path.procfs=/host/proc
       - --path.sysfs=/host/sys
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($|/)
-    ports: ["23042:9100"]
+    ports: ["127.0.0.1:23042:9100"]
     volumes:
       - /:/host:ro,rslave
 
   grafana:
     image: grafana/grafana:11.6.0
     profiles: ["obs"]
-    ports: ["23008:3000"]
+    ports: ["127.0.0.1:23008:3000"]
     # 禁止硬编码/默认弱口令：Compose 配置校验不强制该变量，仅 obs profile 启动 grafana 时校验非空并 fail-fast
     entrypoint:
       - /bin/sh

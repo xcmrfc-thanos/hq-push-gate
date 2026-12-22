@@ -43,7 +43,22 @@ spec:
       authentication:
         enable: true
         type: jwtAuth
-        jwtAuth: { key: hqweb-key }
+        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
+      plugins:
+        - name: limit-count
+          enable: true
+          config:
+            count: 20
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
 ---
 # 运维管理面：公网网关显式 403 阻断（P0-1 收口，仅内网访问）
 apiVersion: apisix.apache.org/v2
@@ -54,7 +69,7 @@ metadata:
 spec:
   http:
     - name: admin-deny
-      match: { paths: ["/api/v1/admin/*"] }
+      match: { paths: ["/api/v1/admin", "/api/v1/admin/*"] }
       backends:
         - serviceName: biz-service
           servicePort: 23026
@@ -124,6 +139,27 @@ spec:
             redis_timeout: 1000
             allow_degradation: true
 ---
+# 内部 API：显式 403 阻断公网访问（与 standalone 一致；/internal/hooks/* 由上方更长前缀路由优先命中）
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: internal-deny
+  namespace: ns-push
+spec:
+  http:
+    - name: internal-deny
+      match: { paths: ["/internal", "/internal/*"] }
+      backends:
+        - serviceName: notify
+          servicePort: 23023
+      plugins:
+        - name: fault-injection
+          enable: true
+          config:
+            abort:
+              http_status: 403
+              body: "forbidden"
+---
 # AI 选股：浏览器请求 /api/v1/ai/*（比 /api/* 更深的前缀优先命中），转 ai-query
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
@@ -140,7 +176,7 @@ spec:
       authentication:
         enable: true
         type: jwtAuth
-        jwtAuth: { key: hqweb-key }
+        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
       plugins:
         # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约）
         - name: serverless-post-function
@@ -154,16 +190,25 @@ spec:
                   for _, h in ipairs(spoof) do
                     ngx.req.clear_header(h)
                   end
-                  -- jwt-auth 已校验签名/exp（失败请求不会到达上游）；这里从 token payload 取 uid
+                  -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
                   local token
                   local auth = ngx.var.http_authorization
-                  if auth then
+                  if auth and auth ~= "" then
                     token = auth:match("^[Bb]earer%s+(.+)$")
+                    if not token then
+                      token = auth
+                    end
                   end
                   if not token then
                     local args = ngx.req.get_uri_args()
-                    if args and type(args.token) == "string" then
-                      token = args.token
+                    if args and type(args.jwt) == "string" then
+                      token = args.jwt
+                    end
+                  end
+                  if not token then
+                    local cookie = ngx.var.cookie_jwt
+                    if cookie and cookie ~= "" then
+                      token = cookie
                     end
                   end
                   if not token then return end
@@ -180,12 +225,101 @@ spec:
                   local cjson = require("cjson.safe")
                   local obj = cjson.decode(payload)
                   if type(obj) ~= "table" then return end
-                  if obj.typ and obj.typ ~= "access" then return end
+                  if obj.typ and obj.typ ~= "access" then
+                    ngx.status = 401
+                    ngx.say('{"code":40101,"msg":"access token required"}')
+                    return ngx.exit(401)
+                  end
                   local uid = obj.uid or obj.sub
                   if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
                   if not uid:match("^[0-9a-fA-F%-]+$") then return end
                   ngx.req.set_header("X-User-Id", uid)
                 end
+        - name: limit-count
+          enable: true
+          config:
+            count: 30
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            # 多副本共享计数：使用 ns-infra Redis（与 standalone 的 local policy 不同）
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
+    - name: ai-query-short
+      match: { paths: ["/ai/*"] }
+      backends:
+        - serviceName: ai-query
+          servicePort: 23041
+      authentication:
+        enable: true
+        type: jwtAuth
+        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
+      plugins:
+        # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约）
+        - name: serverless-post-function
+          enable: true
+          config:
+            functions:
+              - |
+                return function(conf, ctx)
+                  -- 剥离客户端伪造头（大小写不敏感），只允许网关注入可信 uid
+                  local spoof = { "X-User-Id", "X-User-ID", "X-Authenticated-User", "X-Auth-User", "X-Forwarded-User", "X-Uid" }
+                  for _, h in ipairs(spoof) do
+                    ngx.req.clear_header(h)
+                  end
+                  -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
+                  local token
+                  local auth = ngx.var.http_authorization
+                  if auth and auth ~= "" then
+                    token = auth:match("^[Bb]earer%s+(.+)$")
+                    if not token then
+                      token = auth
+                    end
+                  end
+                  if not token then
+                    local args = ngx.req.get_uri_args()
+                    if args and type(args.jwt) == "string" then
+                      token = args.jwt
+                    end
+                  end
+                  if not token then
+                    local cookie = ngx.var.cookie_jwt
+                    if cookie and cookie ~= "" then
+                      token = cookie
+                    end
+                  end
+                  if not token then return end
+                  local _, dot = token:find("%.", 1, true)
+                  if not dot then return end
+                  local rest = token:sub(dot + 1)
+                  local dot2 = rest:find("%.", 1, true)
+                  local payload_b64 = dot2 and rest:sub(1, dot2 - 1) or rest
+                  local b64 = payload_b64:gsub("%-", "+"):gsub("_", "/")
+                  local rem = #b64 % 4
+                  if rem > 0 then b64 = b64 .. string.rep("=", 4 - rem) end
+                  local payload = ngx.decode_base64(b64)
+                  if not payload then return end
+                  local cjson = require("cjson.safe")
+                  local obj = cjson.decode(payload)
+                  if type(obj) ~= "table" then return end
+                  if obj.typ and obj.typ ~= "access" then
+                    ngx.status = 401
+                    ngx.say('{"code":40101,"msg":"access token required"}')
+                    return ngx.exit(401)
+                  end
+                  local uid = obj.uid or obj.sub
+                  if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
+                  if not uid:match("^[0-9a-fA-F%-]+$") then return end
+                  ngx.req.set_header("X-User-Id", uid)
+                end
+        - name: proxy-rewrite
+          enable: true
+          config:
+            regex_uri: ["^/ai/(.*)$", "/api/v1/ai/$1"]
         - name: limit-count
           enable: true
           config:
@@ -276,7 +410,7 @@ spec:
       authentication:
         enable: true
         type: jwtAuth
-        jwtAuth: { key: hqweb-key }
+        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
       plugins:
         - name: limit-count
           enable: true
@@ -309,7 +443,7 @@ spec:
       authentication:
         enable: true
         type: jwtAuth
-        jwtAuth: { key: hqweb-key, query: token }
+        jwtAuth: { key: hqweb-key, header: Authorization, query: token, cookie: jwt, hideCredentials: false }
       plugins:
         - name: limit-conn
           enable: true
