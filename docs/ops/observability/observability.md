@@ -35,8 +35,12 @@
 | `hq-resilience` | `CircuitBreakerOpen`、`CircuitBreakerHalfOpenStuck`、`ResilienceTimeoutsHigh` | `hq_resilience_state`、`hq_resilience_calls_total`（packages/resilience） | 依赖熔断/超时（PG/Redis/Kafka） |
 | `hq-flink` | `FlinkCheckpointFailing`、`FlinkJobRestarting`、`FlinkBackpressureHigh`、`FlinkBusyHigh`、`FlinkJobDown` | Flink Prometheus reporter | 检查点/重启/背压 |
 | `hq-kafka` | `KafkaExporterDown`、`KafkaConsumerLagHigh/Critical/Growing`、`KafkaUnderReplicatedPartitions`、`KafkaOfflinePartitions` | kafka-exporter | 消费 lag 与副本健康 |
+| `hq-backpressure` | `QuotePushQueueDepthHigh`、`WsSlowConsumerDropsSurge`、`QuotePushTickLatencyHigh`、`WsPushLatencyHigh` | `quote_push_queue_depth`、`ws_slow_consumer_drops_total`、`quote_push_tick_e2e_latency_ms`、`ws_push_e2e_latency_ms` | 行情/WS 背压与端到端延迟（2026-12 新增，阈值以 `deploy/observability/prometheus/rules.yml` 为准） |
+| `hq-endpoint-health` | `NotifyEndpointDegraded`、`NotifyDispatchQueueFull` | `notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`、`notify_skipped_quiet_hours_total` | 外部端点连续失败降级、异步通道队列满与静默跳过观测 |
 | `hq-probes` | `ProbeFailing`、`ProbeFailingCritical`、`ProbeLatencyHigh`、`ProbeTLSExpiringSoon` | blackbox-exporter | 公网多点拨测（docs/ops/probes.md） |
 | `hq-rum` | （见 `docs/ops/rum.md`）RUM 错误率/JS 报错 | rum-collector | 前端真实用户体验 |
+
+> 2026-12 新增观测面：`quote-push`/`ws-gateway` 队列深度、慢消费者丢弃与端到端延迟 Histogram 归入 `hq-backpressure`；`notify` 静默跳过/端点连续失败降级（≥10 次置 `degraded` 并记录 `last_error_at`，成功恢复 `healthy`）/异步队列满归入 `hq-endpoint-health`。端点健康状态落库字段见 PG V6 `user_webhook_endpoint.health_status`/`consecutive_failures`/`last_error_at`；DND/聚合推送指标同时用于 Hooks 端点健康看板。
 
 ## 3. 指标名核对（2026-12 全量审计）
 
@@ -52,6 +56,12 @@
 | `ws_connections`、`ws_quote_frames_total`、`ws_alert_pushes_total`、`ws_kline_frames_total`、`ws_stale_messages_total`、`ws_acks_forwarded_total`、`ws_acks_failed_total` | `services/ws-gateway/cmd/ws-gateway/main.go` | ✅ |
 | `quote_push_ticks_consumed_total`、`quote_push_ws_push_messages_total`、`quote_push_snapshot_errors_total`、`quote_push_route_errors_total`、`quote_push_klines_consumed_total`、`quote_push_kline_ws_push_total` | `services/quote-push/cmd/quote-push/main.go` | ✅ |
 | `ws_connections_rejected_total`、`ws_connection_limit`、`ws_pings_sent_total` | runtime 分支 `services/ws-gateway/cmd/ws-gateway/main.go` | ✅（集成 runtime 后可用；`WsConnectionsRejectedSurge`） |
+| `quote_push_queue_depth`、`quote_push_push_queue_depth`、`quote_push_merged_ticks_total` | `services/quote-push/cmd/quote-push/main.go`（队列深度保留旧指标名兼容看板） | ✅ 背压/合并省流观测；队列深度 Gauge 为当前合并窗口待 flush 标的数 |
+| `quote_push_tick_e2e_latency_ms` | `services/quote-push/cmd/quote-push/main.go`（Histogram，桶 5ms~2000ms；负时钟 clamp 为 0） | ✅ tick 端到端延迟（now_ms - tick.TimestampMs） |
+| `ws_slow_consumer_drops_total{tier,msg_type}`、`ws_push_e2e_latency_ms` | `services/ws-gateway/cmd/ws-gateway/main.go` / `internal/application`（慢消费者队列满按套餐档位与消息类型细分；Histogram 桶 5ms~10s） | ✅ 背压丢弃与 WS 下行延迟观测 |
+| `notify_skipped_quiet_hours_total{scope}`、`notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total` | `services/notify/internal/application/dispatcher.go`（静默跳过按 `scope=user|endpoint`；连续失败 ≥10 触发端点降级） | ✅ 端点健康度/静默 DND/异步队列观测；端点库表状态 `health_status`/`consecutive_failures`/`last_error_at`（PG V6，`COALESCE` 兼容未迁移库） |
+| `notify_channel_sent_total`、`notify_channel_failed_total`、`notify_channel_retries_total`、`notify_channel_degraded_total` | `services/notify/internal/application/dispatcher.go` | ✅ 渠道级成功/失败/重试/降级 |
+| `outbox_stale_write_total` | `services/outbox-publisher/cmd/outbox-publisher/main.go`（租约失效乐观锁守卫丢弃回写计数） | ✅ 多副本 outbox 回写保护观测 |
 | `hq_resilience_state`、`hq_resilience_calls_total`、`hq_resilience_duration_seconds` | runtime 分支 `packages/resilience/resilience.go`（`hq_resilience_state`：0=closed/1=half_open/2=open） | ✅（集成 runtime 后可用；`hq-resilience` 告警组） |
 | `notify_alert_record_cleanup_total`、`notify_send_log_cleanup_total` | runtime 分支 `services/notify/cmd/notify/main.go` | ✅（保留期清理计数） |
 | `hq_gateway_ticks_accepted_total`、`hq_gateway_ticks_rejected_total` | `services/hq-gateway/internal/application/ingest.go` | ✅（看板使用；当前无阈值告警） |
@@ -68,7 +78,7 @@
 
 ### 3.2 已知缺口（需服务代码或外部组件补齐，不在本次观测配置范围）
 
-1. **Go 服务级 HTTP 错误率/延迟直方图缺失**：`packages/obs` 只提供 `/healthz`、`/readyz`、`/metrics` 与业务 Counter，没有通用 HTTP 请求中间件指标。当前 `hq-edge-sli` 用 APISIX 边缘指标覆盖公网 API；内部服务间调用与 WS 的延迟尚无直方图。后续需在 `packages/obs` 增加 `http_server_request_duration_seconds`/`http_server_requests_total` 并在各服务 Gin 链挂载后，再把 `hq-edge-sli` 扩到服务级。
+1. **Go 服务级 HTTP 错误率/延迟直方图缺失**：`packages/obs` 只提供 `/healthz`、`/readyz`、`/metrics` 与业务 Counter，没有通用 HTTP 请求中间件指标。当前 `hq-edge-sli` 用 APISIX 边缘指标覆盖公网 API；`quote-push` 已有 `quote_push_tick_e2e_latency_ms`、`ws-gateway` 已有 `ws_push_e2e_latency_ms` 专项延迟直方图，但内部服务间 HTTP 仍无通用直方图。后续需在 `packages/obs` 增加 `http_server_request_duration_seconds`/`http_server_requests_total` 并在各服务 Gin 链挂载后，再把 `hq-edge-sli` 扩到服务级。
 2. ~~biz-service `/actuator/prometheus` 依赖缺失~~ → **✅ 已修复（2026-12-19）**：`services/biz-service/pom.xml` 已加 `io.micrometer:micrometer-registry-prometheus`（Boot 管理版本），`PrometheusEndpointTest` 覆盖 scrape 输出与 `management.endpoints.web.exposure.include` 含 `prometheus`。
 3. **ai-query 指标**：仅有 `llm_upstream_requests_total`/`llm_upstream_seconds` 与 `/metrics`，无 HTTP 层错误率/延迟；同上。
 4. ~~Java/Python 文本日志~~ → **✅ 已修复（2026-12-19）**：Go/Python（ai-query）/Java（biz-service）/Flink 均已 JSON 结构化日志并经 Loki+Alloy 采集（见 docs/ops/logging-json.md）。

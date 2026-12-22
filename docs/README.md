@@ -26,7 +26,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [14-AI选股与Hooks订阅核心演进方案](product/14-AI选股与Hooks订阅核心演进方案.md) | AIQuery v3（多轮追问/宽表/指标选股）与策略雷达/多端点 Hooks 演进方案 |
+| [14-AI选股与Hooks订阅核心演进方案](product/14-AI选股与Hooks订阅核心演进方案.md) | AIQuery v3（20 类条件/14 种排序/频次预览/多轮追问/宽表与指标选股）与策略雷达/多端点 Hooks 演进方案（含 DND、聚合推送、端点健康度与受控回放/背压指标落地状态） |
 | [10-商业化与通知渠道设计](product/10-商业化与通知渠道设计.md) | 套餐配额、权益差频矩阵、多渠道投递与开放平台设计 |
 
 ---
@@ -36,7 +36,7 @@
 详见 [ops/README.md](ops/README.md)，按四个运维域归类：
 - `ops/deploy/`：CD 流水线、数据库迁移、Terraform、HPA 指标、特性开关、WS 容量预算
 - `ops/security/`：APISIX 网关、防滥用、TLS 证书、密钥轮换、安全上下文、供应链、隐私合规、LLM 按用户配额
-- `ops/observability/`：Prometheus/Grafana/Tempo、Loki 日志、JSON 日志、拨测、RUM、状态页
+- `ops/observability/`：Prometheus/Grafana/Tempo、Loki 日志、JSON 日志、拨测、RUM、状态页；新增背压/延迟/端点健康指标与告警见 [observability.md](ops/observability/observability.md)
 - `ops/runbooks/`：备份恢复、混沌演练、压测手册、值班止损与复盘模板
 
 ---

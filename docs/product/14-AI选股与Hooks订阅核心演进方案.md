@@ -1,6 +1,6 @@
 # 14 - AI 选股与 Hooks 订阅核心演进方案（产品聚焦 + 历史规划收口）
 
-> **日期**：2026-12-15（基于 `master` `7f5b49d` 代码与 `docs/12`、`docs/13` 全量盘点）
+> **日期**：2026-12-15（基于 `master` `7f5b49d` 代码与 `docs/12`、`docs/13` 全量盘点；2026-12 产品跃迁波已同步 Phase 4 落地状态与 §6.3 待办更新）
 > **产品定位**：以 **AIQuery（分析与选股）** + **Hooks 订阅（实时监听与自动化推送）** 为双核心，**不做交易**。
 > **文档分工**：本文承载项目聚焦后的产品体验演进路线、数据宽表架构、Hooks 平台设计以及历史未完成规划的统一收口；底层冻结契约与验收口径仍以 `docs/04`、`docs/07`、`docs/11` 为准，生产安全与稳定性缺口追踪仍在 `docs/13`。
 
@@ -95,6 +95,19 @@
 
 ---
 
+### Phase 4：双核产品跃迁与全栈协同收口（✅ 已落地，2026-12）
+
+> 目标：AIQuery 从可用到 95 分体验，Hooks 订阅补齐 DND/聚合/端点健康与运维闭环，并清零上一轮遗留。
+
+| 方向 | 已落地状态（2026-12） |
+|---|---|
+| **AIQuery 条件与排序** | 条件白名单由 14 类扩展至 **20 类**（新增 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`AMPLITUDE_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH`/`LIMIT_UP`），全部走固定 SQL 片段 + 参数占位；排序选项扩展至 **14 种**（基础行情排序 + 振幅/量比/RSI 与 PE/PB/市值/换手/主力净流入/ROE 等基本面排序）；结果透出全量基本面与指标列并保留 `hit_reason` |
+| **频次预览与多轮对话** | 新增 `POST /api/v1/ai/preview-frequency`（`{condition, filters?, market?, days?}` → `{days, avg_daily, max_daily, min_daily, recent:[{date,hits}], note?}`，实时条件附日频近似提示）；`/api/v1/ai/chat` 支持基于上一轮条件/过滤/排序的结果感知增量追问与客观盘面总结（不输出买卖点/投资建议） |
+| **PC/H5 工作台** | PC 端落地 `ScreenFilters` 可视化面板、动态指标列、CSV 导出（BOM/转义/防公式注入）、8 套精选模板、气泡对话撤回与单次直查；H5 同步多轮对话/过滤器/微盘摘要；两线共享 `@hq/web-core` `watchlistStore`；WS 客户端接入 `sub_ack` 与 RTT `ping`/`pong` 帧 |
+| **Hooks 推送引擎** | `notify` 支持用户级/端点级静默时段 DND（`quiet_hours_json` 冻结形态，跨午夜/时区）、`batch_window_sec` 短窗口聚合合并（默认 10s，50 条上限与停机 Drain 零丢弃）、端点健康度（连续失败 ≥10 → `degraded` + `last_error_at`，成功自动恢复 `healthy`）；`biz-service` 提供规则 dry-run/批量启停、端点模板实时预览与 V6 字段读写（`COALESCE` 兼容）；`ws-gateway` 权益缓存失效走 `/internal/v1/entitlement/{uid}` 回源兜底 |
+| **遗留清零** | 管理端用户治理（搜索/过滤/分页/禁用启用闭环与令牌失效）、`PrivacyService` 注销 Outbox 持久重试（`USER_DATA_DELETE` → outbox-publisher → notify，重试/死信）、策略雷达 `exit` 失败保底重试、K 线叠加均线与预警横线 |
+| **运维与观测** | 受控 Kafka 回放脚本 `scripts/ops/replay_kafka_ticks.py`（默认 dry-run、消费组强制 `replay-` 隔离、时间窗/限速/审计）、`kline_reconcile.py` 多周期对账（1m/5m/15m/60m/1d）、`compute_daily_indicators.py --rollup-kline` 与指标汇总、端到端冒烟脚本 `scripts/ops/smoke_e2e.py`；`quote-push`/`ws-gateway`/`notify` 背压队列深度、慢消费者丢弃、tick/WS 端到端延迟 Histogram 与端点降级指标已接入观测手册 |
+
 ## 5. 历史未完成规划统一盘点与整合排期（收口 `docs/12` + `docs/13`）
 
 将此前分散在 `docs/12` 和 `docs/13` 中的全部未完成项统一归口，避免双轨失同步：
@@ -155,14 +168,14 @@
 - **StarRocks / Doris**：出现复杂多表实时数仓/CDC 分析需求（6+ 独立维表、高频 Primary Key 实时 Upsert + AI 复杂多表 Join），或 CK+可选 Doris 双集群维护成本/查询 P99 不达标 → POC 后**只选一个**并通过新 ADR 切换；当前两者均未切换。
 - **Aeron / UDP Multicast**：仅在**受控内网/同机房**部署，且集群 benchmark（benchmark-small/large）证明 `Kafka→quote-push→ws_push` 内部分发路径的延迟/吞吐/背压成为瓶颈（无法通过现有水平扩容满足验收线）→ 对比压测 + 组播网络运维/故障域评估 + 新 ADR；永不用于公网/客户端推送。
 
-### 6.3 后续待办（backlog，非已完成）
+### 6.3 后续待办（backlog 与已落地状态）
 
-以下条目均**未完成**，触发条件满足后按优先级立项，具体触发线/状态以 docs/13 架构演进待办（E1~E9）为准：
+以下条目中 1/2/4 已在 2026-12 产品跃迁波落地，其余仍按触发条件立项；具体触发线/状态以 docs/13 架构演进待办（E1~E9）为准：
 
-1. **受控 replay → Flink / quote-push 脚本**（触发：tick 级补数/纠偏/对账差异或故障演练形成常态化需求）：支持指定 topic/offset/savepoint/隔离消费组、限速、dry-run 与审计；当前 Flink `tick_raw` 默认从 latest 启动，尚无该脚本（现有 `scripts/ops/replay_dlq.py` 仅覆盖 outbox/radar，回填脚本直写 CK）。
-2. **CK vs 实时 K 线对账**（触发：日常对账节奏固化或出现实时 K 线差异事件）：扩展对账覆盖 `snapshot_kline`/实时链路产出 vs CK 归档及 1m/5m/15m/60m/日全周期；当前 `scripts/reconcile/kline_reconcile.py` 只对账东财日K vs CK 1m 滚动日K。
+1. **受控 replay → Flink / quote-push 脚本**（✅ **已落地 2026-12**：`scripts/ops/replay_kafka_ticks.py`，默认 dry-run 安全审计、消费组强制 `replay-` 隔离、支持 `--topic/--from-ts/--to-ts/--limit/--rate` 与审计摘要；需真实补数时显式 `--apply`）。
+2. **CK vs 实时 K 线对账**（✅ **已落地 2026-12**：`scripts/reconcile/kline_reconcile.py --periods 1m,5m,15m,60m,1d` 多周期聚合对账并输出周期摘要/补拉清单；实时链路直接对账仍按需扩展）。
 3. **事件路径纪律：Kafka 为主线，避开 DB/CDC 热路径**（触发：新增数据源/下游或架构评审）：新消费方使用独立消费组异步物化；Debezium 只做规则对账；不引入 Flume；不以 CDC 作为第二实时热路径。
-4. **背压/慢消费者指标补全**（触发：benchmark 压测或发生消费 lag/慢消费者/队列满事件）：补 `quote-push`/`ws-gateway` 队列深度、慢消费者丢弃细分指标与 tick 端到端延迟 Histogram，并接入告警（现有 Kafka lag、Flink backpressure、notify 队列满计数、ws 连接拒绝只能间接发现）。
+4. **背压/慢消费者指标补全**（✅ **已落地 2026-12**：`quote-push` 队列深度 `quote_push_queue_depth`/`quote_push_push_queue_depth`、合并 tick 数、`quote_push_tick_e2e_latency_ms`；`ws-gateway` 慢消费者丢弃 `ws_slow_consumer_drops_total{tier,msg_type}`、`ws_push_e2e_latency_ms`、连接拒绝/上限；`notify` 静默跳过/端点降级/队列满；已登记观测手册与告警）。
 5. **事件排序/去重审计**（触发：U3 验收前或出现重复告警/迟到 tick）：审计规则版本覆盖、`delivery_id` 唯一键/客户端去重、CK `ingest_version` 后写覆盖、迟到 tick 丢弃与回填重叠覆盖，补测试/指标/告警。
 6. **存储分层纪律与 CK 冷归档**（触发：数据量增长/保留期复核）：保持 PG18/CK/Redis/Kafka/S3 单一职责；实现并验证 CK TTL→S3 冷归档（当前 `tick_local` TTL 12m 已落地，`kline_local` 无 TTL，冷归档 S3 仍为设计目标；S3 现用于 Flink checkpoint/savepoint 与备份）。
 
