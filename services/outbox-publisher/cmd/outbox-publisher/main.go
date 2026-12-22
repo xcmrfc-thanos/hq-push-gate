@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os/signal"
 	"sync"
@@ -24,6 +25,47 @@ import (
 )
 
 const maxRetry = 8
+
+// writeBackContext 构造状态回写 context：脱离父 ctx 取消（防止 SIGTERM 后刚发布完 Kafka
+// 却因 ctx 已取消而无法回写，行卡在 PROCESSING 60s），同时保留 trace 等 context 值，并加 3s 上限。
+func writeBackContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+}
+
+type publishFailureKind int
+
+const (
+	publishFailureRetry publishFailureKind = iota
+	publishFailureDead
+	publishFailureBreakerOpen
+)
+
+// classifyPublishFailure 对发布失败分类：
+//   - 熔断器开路（ErrOpen）属于依赖短暂不可用，释放回 PENDING 延迟重试且不消耗 retry_count；
+//   - 其余真实发布失败才会计入重试，达到上限转死信。
+func classifyPublishFailure(err error, retryCount int) publishFailureKind {
+	if errors.Is(err, resilience.ErrOpen) {
+		return publishFailureBreakerOpen
+	}
+	if retryCount+1 >= maxRetry {
+		return publishFailureDead
+	}
+	return publishFailureRetry
+}
+
+// breakerOpenDelay 熔断器开路时延迟到冷却期结束再调度，避免在开路期间每个 poll tick 空转。
+func breakerOpenDelay(b *resilience.Breaker, pollInterval time.Duration) time.Duration {
+	delay := pollInterval
+	if b != nil {
+		if openTimeout := b.Config().OpenTimeout; openTimeout > delay {
+			delay = openTimeout
+		}
+	}
+	if delay <= 0 {
+		delay = 5 * time.Second
+	}
+	return delay
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -108,7 +150,9 @@ func main() {
 						dead.WithLabelValues().Inc()
 						traceLog.Error("poison outbox payload; mark dead",
 							"trace_id", traceID, "id", row.ID, "err", perr)
-						ok, merr := store.MarkDead(rowCtx, row.ID, row.UpdatedAt, "decode payload: "+perr.Error())
+						wbCtx, wbCancel := writeBackContext(rowCtx)
+						ok, merr := store.MarkDead(wbCtx, row.ID, row.UpdatedAt, "decode payload: "+perr.Error())
+						wbCancel()
 						logMarkResult("dead", row.ID, ok, merr)
 						continue
 					}
@@ -116,21 +160,42 @@ func main() {
 						return writer.PublishProto(cctx, contract.TopicRuleBcast, "", msg)
 					}); err != nil {
 						failures.WithLabelValues().Inc()
-						traceLog.Error("publish rule_bcast failed",
-							"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
-						if row.RetryCount+1 >= maxRetry {
+						switch classifyPublishFailure(err, row.RetryCount) {
+						case publishFailureBreakerOpen:
+							// 熔断器开路：释放回 PENDING 并延迟调度，不递增 retry_count，
+							// 避免 Kafka 维护窗口把正常规则变更直接烧成 FAILED 死信。
+							delay := breakerOpenDelay(kafkaBreaker, cfg.PollInterval)
+							next := time.Now().Add(delay)
+							traceLog.Warn("publish rule_bcast deferred: kafka breaker open",
+								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount,
+								"delay", delay, "next_retry_at", next.Format(time.RFC3339), "err", err)
+							wbCtx, wbCancel := writeBackContext(rowCtx)
+							ok, merr := store.MarkDeferred(wbCtx, row.ID, row.UpdatedAt, err.Error(), next)
+							wbCancel()
+							logMarkResult("deferred", row.ID, ok, merr)
+						case publishFailureDead:
+							traceLog.Error("publish rule_bcast failed",
+								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
 							dead.WithLabelValues().Inc()
-							ok, merr := store.MarkDead(rowCtx, row.ID, row.UpdatedAt, err.Error())
+							wbCtx, wbCancel := writeBackContext(rowCtx)
+							ok, merr := store.MarkDead(wbCtx, row.ID, row.UpdatedAt, err.Error())
+							wbCancel()
 							logMarkResult("dead", row.ID, ok, merr)
-							continue
+						default:
+							traceLog.Error("publish rule_bcast failed",
+								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
+							backoff := time.Duration(1<<min(row.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
+							wbCtx, wbCancel := writeBackContext(rowCtx)
+							ok, merr := store.MarkFailed(wbCtx, row.ID, row.UpdatedAt, err.Error(), time.Now().Add(backoff))
+							wbCancel()
+							logMarkResult("failed", row.ID, ok, merr)
 						}
-						backoff := time.Duration(1<<min(row.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
-						ok, merr := store.MarkFailed(rowCtx, row.ID, row.UpdatedAt, err.Error(), time.Now().Add(backoff))
-						logMarkResult("failed", row.ID, ok, merr)
 						continue
 					}
 					published.WithLabelValues().Inc()
-					ok, merr := store.MarkPublished(rowCtx, row.ID, row.UpdatedAt)
+					wbCtx, wbCancel := writeBackContext(rowCtx)
+					ok, merr := store.MarkPublished(wbCtx, row.ID, row.UpdatedAt)
+					wbCancel()
 					logMarkResult("published", row.ID, ok, merr)
 				}
 			}
@@ -212,11 +277,22 @@ func buildRuleMsg(r *repository.OutboxRow) (*hqv1.RuleMsg, error) {
 		return nil, errors.New("unknown op: " + op)
 	}
 	if op == "DELETE" && (p.Market == "" || p.RuleType == "") {
-		// K2 兼容兜底：历史已入库 DELETE 未写全字段，透传 ruleId/version/op 防止队列卡死
+		// K2 兼容兜底：历史已入库 DELETE 未写全字段时仅透传 ruleId/version/op。
+		// 但若 market 或 symbol 为空，绝不能用空 symbol 构造 "A_SHARE:" 僵尸键发往 Flink，
+		// 必须显式报错（由调用方记日志并转死信），避免下游残留无法撤销的幽灵规则。
+		if p.Market == "" || p.Symbol == "" {
+			return nil, fmt.Errorf("k2 degraded DELETE missing market or symbol: market=%q symbol=%q", p.Market, p.Symbol)
+		}
+		market, ok := hqv1.Market_value[p.Market]
+		if !ok {
+			return nil, errors.New("unknown market: " + p.Market)
+		}
 		return &hqv1.RuleMsg{
 			RuleId:  p.RuleID,
 			Version: p.Version,
 			Op:      "DELETE",
+			Market:  hqv1.Market(market),
+			Symbol:  p.Symbol,
 		}, nil
 	}
 	market, ok := hqv1.Market_value[p.Market]

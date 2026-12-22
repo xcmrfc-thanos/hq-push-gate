@@ -19,6 +19,12 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	shutdownTracing := obs.InitTracing(ctx, "rum-collector")
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = shutdownTracing(sctx)
+	}()
 	log := obs.NewLogger("rum-collector")
 	metrics := obs.NewMetrics()
 

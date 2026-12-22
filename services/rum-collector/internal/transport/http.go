@@ -112,7 +112,8 @@ func NewRouter(cfg config.Config, m *obs.Metrics) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/api/v1/rum", s.cors(http.HandlerFunc(s.handleRum)))
 	m.Register(mux, func(context.Context) bool { return true })
-	return mux
+	// 入站统一接入 trace_id 传播 + OTel Server Span（X-Trace-Id 与 W3C traceparent）。
+	return obs.TraceMiddleware(mux)
 }
 
 // handleRum 接收单条 RUM 事件；成功返回 204（便于 navigator.sendBeacon）。

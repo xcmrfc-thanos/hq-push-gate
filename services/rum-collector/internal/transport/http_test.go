@@ -238,3 +238,39 @@ func TestUnknownAppCollapsedToOther(t *testing.T) {
 		t.Fatalf("unknown app should collapse to other, got %v", v)
 	}
 }
+
+func TestTraceMiddlewarePropagatesIncomingTrace(t *testing.T) {
+	h, _ := newTestRouter("*")
+	incomingTP := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+	rr := postEvent(t, h, map[string]any{
+		"app": "pc-web", "type": "page_load", "duration_ms": 10,
+	}, map[string]string{obs.TraceparentHeader: incomingTP})
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if got := rr.Header().Get(obs.TraceHeader); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("X-Trace-Id=%q, want incoming trace id", got)
+	}
+	if got := rr.Header().Get(obs.TraceparentHeader); !strings.HasPrefix(got, "00-0123456789abcdef0123456789abcdef-") {
+		t.Fatalf("traceparent=%q, want incoming trace id prefix", got)
+	}
+}
+
+func TestTraceMiddlewareGeneratesTraceHeadersForAllRoutes(t *testing.T) {
+	h, _ := newTestRouter("*")
+	for _, path := range []string{"/healthz", "/metrics", "/api/v1/rum"} {
+		method := http.MethodGet
+		if path == "/api/v1/rum" {
+			method = http.MethodOptions
+		}
+		req := httptest.NewRequest(method, path, nil)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Header().Get(obs.TraceHeader) == "" {
+			t.Fatalf("GET %s missing X-Trace-Id", path)
+		}
+		if !strings.HasPrefix(rr.Header().Get(obs.TraceparentHeader), "00-") {
+			t.Fatalf("GET %s missing W3C traceparent: %q", path, rr.Header().Get(obs.TraceparentHeader))
+		}
+	}
+}

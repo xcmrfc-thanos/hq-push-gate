@@ -217,9 +217,12 @@ func (c *w3cConn) ExecContext(_ context.Context, query string, args []driver.Nam
 		expected := args[1].Value.(time.Time)
 		next := args[2].Value.(time.Time)
 		reason := args[3].Value.(string)
+		incrementRetry := strings.Contains(query, "retry_count=retry_count+1")
 		return c.fake.update(id, expected, guardStatus, guardVersion, func(r *w3cOutboxRow) {
 			r.Status = "PENDING"
-			r.RetryCount++
+			if incrementRetry {
+				r.RetryCount++
+			}
 			r.NextRetryAt = next
 			r.LastError = reason
 		}), nil
@@ -399,5 +402,73 @@ func TestMarkFailedDoesNotOverwritePublishedOrStaleVersion(t *testing.T) {
 	defer fake.mu.Unlock()
 	if matched.Status != "PENDING" || matched.RetryCount != 1 || matched.LastError != "boom" || !matched.NextRetryAt.Equal(next) {
 		t.Fatalf("matching MarkFailed result unexpected: %+v", matched)
+	}
+}
+
+func TestMarkDeferredReleasesWithoutIncrementingRetryCountAndGuardsLease(t *testing.T) {
+	store, fake := newW3COutboxStore(t)
+	now := time.Now()
+	matchUpdated := now.Add(-5 * time.Second)
+	fake.rows = []*w3cOutboxRow{
+		{
+			ID: "proc-1", AggregateID: "agg-1", Status: "PROCESSING", RetryCount: 2,
+			UpdatedAt: matchUpdated, CreatedAt: now.Add(-time.Minute),
+		},
+		{
+			ID: "pub-1", AggregateID: "agg-p", Status: "PUBLISHED", RetryCount: 1,
+			UpdatedAt: matchUpdated, CreatedAt: now.Add(-time.Minute),
+		},
+		{
+			ID: "proc-stale", AggregateID: "agg-2", Status: "PROCESSING", RetryCount: 1,
+			UpdatedAt: now.Add(-30 * time.Second), CreatedAt: now.Add(-time.Minute),
+		},
+	}
+	next := now.Add(10 * time.Second)
+
+	// 状态与租约 token 均匹配：释放回 PENDING，延迟调度，retry_count 保持不变。
+	updated, err := store.MarkDeferred(context.Background(), "proc-1", matchUpdated, "resilience: circuit open", next)
+	if err != nil {
+		t.Fatalf("MarkDeferred matching: %v", err)
+	}
+	if !updated {
+		t.Fatal("MarkDeferred with matching lease token should succeed")
+	}
+	fake.mu.Lock()
+	proc := fake.find("proc-1")
+	if proc.Status != "PENDING" || proc.RetryCount != 2 || proc.LastError != "resilience: circuit open" || !proc.NextRetryAt.Equal(next) {
+		fake.mu.Unlock()
+		t.Fatalf("deferred row unexpected: %+v", proc)
+	}
+	fake.mu.Unlock()
+
+	// 非 PROCESSING 行不得被覆盖。
+	updated, err = store.MarkDeferred(context.Background(), "pub-1", matchUpdated, "late open", next)
+	if err != nil {
+		t.Fatalf("MarkDeferred published: %v", err)
+	}
+	if updated {
+		t.Fatal("MarkDeferred must not update PUBLISHED row")
+	}
+	fake.mu.Lock()
+	pub := fake.find("pub-1")
+	if pub.Status != "PUBLISHED" || pub.RetryCount != 1 || pub.LastError != "" {
+		fake.mu.Unlock()
+		t.Fatalf("PUBLISHED row mutated by MarkDeferred: %+v", pub)
+	}
+	fake.mu.Unlock()
+
+	// updated_at token 不匹配：旧租约回写必须丢弃。
+	updated, err = store.MarkDeferred(context.Background(), "proc-stale", matchUpdated, "stale token", next)
+	if err != nil {
+		t.Fatalf("MarkDeferred stale: %v", err)
+	}
+	if updated {
+		t.Fatal("MarkDeferred must reject stale updated_at token")
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	stale := fake.find("proc-stale")
+	if stale.Status != "PROCESSING" || stale.RetryCount != 1 || stale.LastError != "" {
+		t.Fatalf("stale MarkDeferred mutated PROCESSING row: %+v", stale)
 	}
 }

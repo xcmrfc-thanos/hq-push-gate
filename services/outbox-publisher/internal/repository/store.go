@@ -172,6 +172,29 @@ func (s *Store) MarkFailed(ctx context.Context, id string, expected time.Time, r
 	return updated, err
 }
 
+// MarkDeferred 熔断器开路时释放回 PENDING 并延迟调度；仅当仍持有效租约时生效。
+// 与 MarkFailed 不同：不递增 retry_count，避免依赖维护窗口把正常事件烧成 FAILED 死信。
+func (s *Store) MarkDeferred(ctx context.Context, id string, expected time.Time, reason string, next time.Time) (bool, error) {
+	var updated bool
+	err := s.do(ctx, func(cctx context.Context) error {
+		res, err := s.db.ExecContext(cctx,
+			`UPDATE outbox_event SET status='PENDING',
+			 next_retry_at=$3, last_error=$4
+			 WHERE id=$1 AND status='PROCESSING' AND updated_at=$2`,
+			id, expected, next, truncateReason(reason))
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		updated = n > 0
+		return nil
+	})
+	return updated, err
+}
+
 // MarkDead 超过重试上限/不可恢复毒丸；仅当仍持有效租约时生效。
 func (s *Store) MarkDead(ctx context.Context, id string, expected time.Time, reason string) (bool, error) {
 	var updated bool
