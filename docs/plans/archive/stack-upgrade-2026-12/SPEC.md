@@ -83,7 +83,7 @@ flowchart LR
   - 上述 Gate 1 全部通过 **AND** `bash scripts/security/verify-pins.sh` 通过 **AND** `make audit`（`govulncheck` / `npm audit` / `pip-audit` / `osv-scanner`）无未登记 HIGH/CRITICAL 漏洞。
 
 ### 给 Coordinator 的直接派发提示词
-> 请严格按 `docs/plans/active/stack-upgrade-2026-12/SPEC.md` 编排执行：
+> 请严格按 `docs/plans/archive/stack-upgrade-2026-12/SPEC.md`（已归档）编排执行：
 > 1. 先以 `workspace: "share"` 并行启动 Wave 1 四个 Worker（`u1-biz-spring4`、`u1-flink-upgrade`、`u1-py-web-go`、`u1-infra-obs`），每个 Worker 只读 `SPEC.md` §1-§2 和 `workers.md` 中自己的单章，严禁修改白名单外文件，严禁编造版本号或 SHA-256 digest，最终汇报限 10 行以内；
 > 2. Wave 1 全部完成后合入 `master` 并跑通 Gate 1（注意如 `u1-biz-spring4` 或 `u1-flink-upgrade` 遇到大版本迁移连续 2 轮编译失败，优先检查是否触发 Plan B 回退或热切强推理模型）；
 > 3. Gate 1 全绿后启动 Wave 2 `u2-security-gate-ci` 完成全量安全扫描、Flink 镜像对齐、`verify-pins.sh --update`、Dependabot 与 CI 安全门禁收口，跑通 Gate 2 后结束。

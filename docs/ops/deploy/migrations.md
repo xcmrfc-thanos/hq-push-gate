@@ -49,7 +49,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 - K8s Job：`deploy/k8s/30-jobs/migrate-job.yaml`（ns-infra，`backoffLimit: 0`，Secret `migrate-secrets.pg-password` 注入）。
   发版顺序：`kubectl -n ns-infra delete job migrate-pg --ignore-not-found && kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml` → 等待 complete → 再滚动业务 Deployment；失败时禁止继续发版。
   Job 名称固定，重跑前需删除旧 Job（或流水线用 `kubectl create job --from=cronjob/...` 生成唯一名）。
-- CI 静态门（已由 `@ci` 纳入 GitHub/Gitee 流水线）：`python3 scripts/migrate/verify_migrations.py`（校验 PG/CK/Doris 命名/唯一连续版本/MySQL 方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG）；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
+- CI 静态门（已纳入 GitHub Actions）：`.github/workflows/ci.yml` 的 `migrations-and-version` 任务与 `.github/workflows/release.yml` 的 `verify-release` 任务均执行 `python3 scripts/migrate/verify_migrations.py`（校验 PG/CK/Doris 命名/唯一连续版本/MySQL 方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG），`ci.yml` 同时执行 `bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit`；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
 
 ## 4. Online DDL / 大表变更规范
 

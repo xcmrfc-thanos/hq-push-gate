@@ -1,6 +1,6 @@
 # 供应链安全：基础镜像 digest、Trivy 扫描、SBOM 与 cosign 签名
 
-本文档对应 `docs/13` §四「镜像与供应链」缺口收口，覆盖全仓 7 个生产 Dockerfile、`scripts/security/`、GitHub/Gitee 流水线。
+本文档对应 `docs/13` §四「镜像与供应链」缺口收口，覆盖全仓 7 个生产 Dockerfile、`scripts/security/`、GitHub Actions 流水线。
 
 ## 1. 基础镜像不可变 digest pin
 
@@ -68,11 +68,6 @@ scripts/security/sbom.sh --image ghcr.io/hqpush/hq-gateway:v0.2.0-abc1234 \
 - `.github/dependabot.yml`（新建）按周自动监测并提安全补丁 PR，覆盖 7 个生态清单：`gomod`（`/`）、`maven`（`/services/biz-service`、`/services/flink`）、`pip`（`/services/ai-query`）、`npm`（`/web`）、`docker`（`/deploy/docker`）、`github-actions`（`/`）。
 - `.github/workflows/release.yml` 在 `build-images` 矩阵中每个镜像构建推送后：Trivy 镜像扫描（HIGH/CRITICAL，非阻断）→ Syft 生成 CycloneDX SBOM 并上传 artifact → `cosign sign --yes <image>@<digest>` 与 `cosign attest --type cyclonedx`。workflow 已声明 `permissions.id-token: write` 以支持 keyless OIDC 签名。
 - 基线漏洞清零后，将 Trivy 步骤的 `exit-code` 改为 `"1"` 并移除 `continue-on-error` 即可升级为阻断门禁（同步更新本文件）。
-
-### Gitee Go
-
-- `.gitee/workflows/ci.yml` 新增 `supply-chain` 阶段：`verify-pins.sh` + `scan.sh --fs . --exit-code 0` + `sbom.sh --dir .`，产物写入 `artifacts/`。
-- `.gitee/workflows/cd.yml` 在每个镜像推送后调用 `scan.sh --image`、`sbom.sh --image` 与 `cosign sign`；Runner 需预装 trivy/syft/cosign（见 `docs/ops/cd.md` §4）。
 
 ## 4. 验证签名与 SBOM
 

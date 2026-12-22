@@ -4,7 +4,7 @@
 
 | 文档 | 说明 |
 |---|---|
-| [cd.md](deploy/cd.md) | Gitee Go / GitHub 发布流水线、不可变镜像标签、staging → prod 审批与回滚 |
+| [cd.md](deploy/cd.md) | GitHub Actions 发布流水线（CI/Release）、不可变镜像标签、staging → prod 发布与回滚 |
 | [migrations.md](deploy/migrations.md) | PostgreSQL 18 / ClickHouse 版本化迁移与静态校验流程 |
 | [terraform.md](deploy/terraform.md) | AWS VPC / RDS / S3 / DNS 模块说明（对应 `deploy/terraform/`） |
 | [hpa-metrics.md](deploy/hpa-metrics.md) | K8s HPA 与自定义连接数指标配置 |
