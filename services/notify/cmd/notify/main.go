@@ -81,9 +81,10 @@ func main() {
 	// 未配置的通道自动降级。主密钥未配 → 全 env 兜底（兼容现网）。
 	ring, err := secretx.LoadKeys()
 	if err != nil {
-		log.Warn("master keys not configured; channel configs fall back to env", "err", err)
+		// 无主密钥时历史明文 user_vip webhook 仍兼容；v1: 密文绑定将在 VipByID 返回明确错误（fail-closed）。
+		log.Warn("master keys not configured; channel configs fall back to env, encrypted user_vip IM webhooks unavailable", "err", err)
 	} else {
-		pgStore.SetRing(ring) // api_developer_config app_secret v1: 密文解密（B18）
+		pgStore.SetRing(ring) // api_developer_config app_secret / user_vip webhook v1: 密文解密
 	}
 	prov := channel.NewConfigProvider(pgStore.DB(), ring, 30*time.Second)
 	mailSender := channel.NewDynamicMailSender(prov, channel.MailConfig{

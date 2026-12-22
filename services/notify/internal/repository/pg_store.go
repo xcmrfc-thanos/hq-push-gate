@@ -20,7 +20,8 @@ import (
 	"github.com/hqpush/gate/services/notify/internal/domain"
 )
 
-// PGStore alert-inbox 持久化（PostgreSQL 18）。ring 可选：配置后 DeveloperByUser 自动解密 v1: 密文。
+// PGStore alert-inbox 持久化（PostgreSQL 18）。ring 可选：配置后 DeveloperByUser /
+// WebhookEndpointsByUser / VipByID 自动解密 v1: 密文（历史明文值原样兼容）。
 type PGStore struct {
 	db      *sql.DB
 	ring    *secretx.KeyRing
@@ -40,7 +41,8 @@ func (s *PGStore) do(ctx context.Context, fn func(context.Context) error) error 
 	return s.breaker.Do(ctx, fn)
 }
 
-// SetRing 注入主密钥环（app_secret 密文解密；在 secretx.LoadKeys 成功后调用）。
+// SetRing 注入主密钥环（app_secret / user_vip webhook 密文解密；在 secretx.LoadKeys 成功后调用）。
+// 未注入时历史明文仍可读；遇到 v1: 密文则 fail-closed 返回明确错误，绝不把密文当 URL 使用。
 func (s *PGStore) SetRing(r *secretx.KeyRing) { s.ring = r }
 
 func NewPGStore(dsn string) (*PGStore, error) {
@@ -321,6 +323,8 @@ func (s *PGStore) InsertAlertRecordsAndDisableOnce(ctx context.Context, records 
 }
 
 // VipByID 查用户套餐与 IM 绑定（docs/10 §8 user_vip）；无记录返回 nil（免费口径）。
+// dingtalk_webhook/feishu_webhook 为 biz-service SecretBox v1: 密文时透明解密，
+// 历史明文原样透传；密文解密失败或缺主密钥返回明确错误（fail-closed，不把密文当 URL）。
 func (s *PGStore) VipByID(ctx context.Context, userID string) (*application.VipRow, error) {
 	v := &application.VipRow{}
 	found := false
@@ -343,7 +347,30 @@ func (s *PGStore) VipByID(ctx context.Context, userID string) (*application.VipR
 	if err != nil || !found {
 		return nil, err
 	}
+	var derr error
+	if v.DingtalkWebhook, derr = decryptStoredWebhook(s.ring, "user_vip.dingtalk_webhook", userID, v.DingtalkWebhook); derr != nil {
+		return nil, derr
+	}
+	if v.FeishuWebhook, derr = decryptStoredWebhook(s.ring, "user_vip.feishu_webhook", userID, v.FeishuWebhook); derr != nil {
+		return nil, derr
+	}
 	return v, nil
+}
+
+// decryptStoredWebhook 解密 v1: 密文（biz-service SecretBox 同格式同密钥环：HQ_MASTER_KEYS/HQ_MASTER_KEY）。
+// 历史明文（无 v1: 前缀）原样返回以兼容存量数据；密文缺密钥或校验失败返回错误且不包含密文本身。
+func decryptStoredWebhook(ring *secretx.KeyRing, field, userID, stored string) (string, error) {
+	if stored == "" || !strings.HasPrefix(stored, secretx.Prefix+":") {
+		return stored, nil
+	}
+	if ring == nil {
+		return "", fmt.Errorf("%s for user %s is encrypted but master keys not configured", field, userID)
+	}
+	plain, err := ring.Decrypt(stored)
+	if err != nil {
+		return "", fmt.Errorf("%s decrypt failed for user %s: %w", field, userID, err)
+	}
+	return plain, nil
 }
 
 // DB 暴露底层连接（渠道配置 ConfigProvider / 管理端复用同一连接池）。
