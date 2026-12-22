@@ -80,17 +80,30 @@ export function normalizeUser(raw: unknown): AdminUser {
   };
 }
 
-/** 列表响应兼容 {items,total,...} / {users,total} / 直接数组，避免跨切片形态波动导致白屏。 */
-export function normalizeUsersPage(raw: unknown): AdminUsersPage {
+/** 裸数组无 total 时按偏移量推算总数：满页则至少还有下一页（+1 探测），否则即末页。 */
+export function estimateUsersTotal(offset: number, count: number, limit: number): number {
+  return offset + count + (limit > 0 && count === limit ? 1 : 0);
+}
+
+/** 列表响应兼容 {items,total,...} / {users,total} / 直接数组，避免跨切片形态波动导致白屏或无法翻页。 */
+export function normalizeUsersPage(raw: unknown, offset = 0, limit = 20): AdminUsersPage {
   if (Array.isArray(raw)) {
-    return { items: raw.map(normalizeUser), total: raw.length };
+    const items = raw.map(normalizeUser);
+    return { items, total: estimateUsersTotal(offset, items.length, limit) };
   }
   const body = rec(raw);
   const list = [body.items, body.users, body.list, body.rows, body.data].find(Array.isArray);
   const items = Array.isArray(list) ? list.map(normalizeUser) : [];
   const totalRaw = body.total ?? body.count ?? body.total_count ?? body.totalCount;
   const totalNum = typeof totalRaw === "number" ? totalRaw : Number(totalRaw);
-  return { items, total: Number.isFinite(totalNum) && totalNum >= 0 ? totalNum : items.length };
+  const hasTotal = totalRaw !== undefined && totalRaw !== null && totalRaw !== "";
+  return {
+    items,
+    total:
+      hasTotal && Number.isFinite(totalNum) && totalNum >= 0
+        ? totalNum
+        : estimateUsersTotal(offset, items.length, limit),
+  };
 }
 
 /** 组装列表查询参数（空值不下发，遵守冻结契约参数名）。 */
@@ -109,7 +122,7 @@ export const useUsers = (q: AdminUsersQuery) =>
   useQuery({
     queryKey: [...USERS_KEY, q.keyword.trim(), q.status, q.limit, q.offset] as const,
     queryFn: ({ signal }) => call<unknown>("/biz", "/api/v1/admin/users", { searchParams: buildUsersQuery(q), signal }),
-    select: normalizeUsersPage,
+    select: (d) => normalizeUsersPage(d, q.offset, q.limit),
     placeholderData: (prev) => prev,
   });
 

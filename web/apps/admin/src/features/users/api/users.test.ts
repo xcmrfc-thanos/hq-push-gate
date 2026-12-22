@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildUsersQuery, normalizeUser, normalizeUserStatus, normalizeUsersPage } from "./users";
+import { buildUsersQuery, estimateUsersTotal, normalizeUser, normalizeUserStatus, normalizeUsersPage } from "./users";
 
 describe("admin users api normalization", () => {
   it("normalizes status variants to 0/1", () => {
@@ -46,6 +46,23 @@ describe("admin users api normalization", () => {
     });
     expect(normalizeUsersPage([{ id: "u3" }])).toMatchObject({ total: 1, items: [{ id: "u3" }] });
     expect(normalizeUsersPage(null)).toEqual({ items: [], total: 0 });
+  });
+
+  it("estimates total for bare-array backend responses so page 2 is reachable", () => {
+    const fullPage = Array.from({ length: 20 }, (_, i) => ({ id: `u${i}` }));
+    expect(normalizeUsersPage(fullPage, 0, 20).total).toBe(21);
+    expect(normalizeUsersPage(fullPage, 20, 20).total).toBe(41);
+    expect(normalizeUsersPage([{ id: "u21" }, { id: "u22" }], 20, 20).total).toBe(22);
+    expect(estimateUsersTotal(40, 0, 20)).toBe(40);
+  });
+
+  it("keeps page-2 offset in query params", () => {
+    expect(buildUsersQuery({ keyword: "alice", status: "1", limit: 20, offset: 20 })).toEqual({
+      keyword: "alice",
+      status: "1",
+      limit: "20",
+      offset: "20",
+    });
   });
 
   it("builds frozen query params and omits empty filters", () => {

@@ -56,7 +56,7 @@ export function UsersTab() {
         <Space wrap style={{ marginBottom: 16 }}>
           <Input.Search
             allowClear
-            placeholder="搜索用户名 / 邮箱 / 手机号 / 用户 ID"
+            placeholder="搜索用户名 / 邮箱 / 手机号"
             style={{ width: 320 }}
             onSearch={(v) => {
               setKeyword(v.trim());
@@ -86,7 +86,7 @@ export function UsersTab() {
           size="small"
           loading={users.isPending}
           dataSource={page.items}
-          scroll={{ x: 980 }}
+          scroll={{ x: 900 }}
           pagination={{
             current: Math.floor(offset / PAGE_SIZE) + 1,
             pageSize: PAGE_SIZE,
@@ -109,12 +109,6 @@ export function UsersTab() {
               dataIndex: "role",
               width: 90,
               render: (v: string) => <Tag color={v === "ADMIN" ? "purple" : "default"}>{v}</Tag>,
-            },
-            {
-              title: "套餐",
-              dataIndex: "planType",
-              width: 80,
-              render: (v: string) => v || "—",
             },
             {
               title: "状态",
