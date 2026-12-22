@@ -3,6 +3,7 @@ package com.hqpush.biz.interfaces;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.biz.application.ApiResult;
 import com.hqpush.biz.application.RateLimiter;
+import com.hqpush.biz.application.RuleService;
 import com.hqpush.biz.application.WebhookEndpointService;
 import com.hqpush.biz.config.CurrentUserId;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,7 +52,9 @@ public class WebhookEndpointController {
                 str(body.get("url")),
                 str(body.get("secret")),
                 str(body.get("templateBody")),
-                Boolean.TRUE.equals(body.get("tradingHoursOnly"))));
+                Boolean.TRUE.equals(body.get("tradingHoursOnly")),
+                quietHoursValue(body),
+                asInt(body.get("batchWindowSec"))));
     }
 
     @PutMapping("/{id}")
@@ -60,6 +63,20 @@ public class WebhookEndpointController {
                                       @RequestBody Map<String, Object> body) {
         int enabled = Boolean.FALSE.equals(body.get("enabled")) ? 0 : 1;
         boolean clearSecret = Boolean.TRUE.equals(body.get("clearSecret"));
+        boolean quietProvided = body.containsKey("quietHoursJson") || body.containsKey("quietHours");
+        boolean batchProvided = body.containsKey("batchWindowSec");
+        if (!quietProvided && !batchProvided) {
+            return ApiResult.ok(endpoints.update(
+                    userId, id,
+                    str(body.get("name")),
+                    str(body.get("endpointType")),
+                    str(body.get("url")),
+                    str(body.get("secret")),
+                    str(body.get("templateBody")),
+                    Boolean.TRUE.equals(body.get("tradingHoursOnly")),
+                    enabled,
+                    clearSecret));
+        }
         return ApiResult.ok(endpoints.update(
                 userId, id,
                 str(body.get("name")),
@@ -69,7 +86,20 @@ public class WebhookEndpointController {
                 str(body.get("templateBody")),
                 Boolean.TRUE.equals(body.get("tradingHoursOnly")),
                 enabled,
-                clearSecret));
+                clearSecret,
+                quietHoursValue(body),
+                asInt(body.get("batchWindowSec")),
+                quietProvided,
+                batchProvided));
+    }
+
+    /** 模板实时预览：内置模拟行情纯内存渲染，无外网请求。 */
+    @PostMapping("/preview-template")
+    public Map<String, Object> previewTemplate(@CurrentUserId String userId,
+                                               @RequestBody Map<String, Object> body) {
+        return ApiResult.ok(endpoints.previewTemplate(
+                str(body.get("endpointType")),
+                str(body.get("templateBody"))));
     }
 
     @DeleteMapping("/{id}")
@@ -113,5 +143,34 @@ public class WebhookEndpointController {
 
     private static String str(Object o) {
         return o == null ? null : String.valueOf(o);
+    }
+
+    private static String quietHoursValue(Map<String, Object> body) {
+        Object raw = body.containsKey("quietHoursJson") ? body.get("quietHoursJson") : body.get("quietHours");
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof String s) {
+            return s;
+        }
+        try {
+            return new ObjectMapper().writeValueAsString(raw);
+        } catch (Exception e) {
+            throw new RuleService.BadRequestException("quietHoursJson is not valid JSON");
+        }
+    }
+
+    private static Integer asInt(Object o) {
+        if (o instanceof Number n) {
+            return n.intValue();
+        }
+        if (o instanceof String s && !s.isBlank()) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 }

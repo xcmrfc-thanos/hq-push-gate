@@ -336,6 +336,7 @@ public class StrategyRadarService {
         Set<String> prevSet = RadarJson.parseStringSet(radar.getLastHitsJson());
         List<String> currentSyms = new ArrayList<>();
         List<Map<String, Object>> entered = new ArrayList<>();
+        List<String> enteredSyms = new ArrayList<>();
         for (Map<String, Object> row : currentRows) {
             String sym = String.valueOf(row.getOrDefault("symbol", ""));
             if (sym.isBlank()) {
@@ -344,6 +345,7 @@ public class StrategyRadarService {
             currentSyms.add(sym);
             if (!prevSet.contains(sym)) {
                 entered.add(row);
+                enteredSyms.add(sym);
             }
         }
         Set<String> currentSet = new LinkedHashSet<>(currentSyms);
@@ -370,28 +372,46 @@ public class StrategyRadarService {
         List<Map<String, Object>> toPushExit = cooldowns.filter(radar, exitedRows, EVENT_EXIT);
 
         Summary summary = new Summary();
+        RadarDispatcher.DispatchSummary enterDs = null;
+        RadarDispatcher.DispatchSummary exitDs = null;
         if (!toPushEnter.isEmpty()) {
-            RadarDispatcher.DispatchSummary ds =
-                    dispatcher.dispatchGroup(radar, toPushEnter, EVENT_ENTER, forceNotify);
-            summary.merge(ds);
-            if (ds.delivered()) {
+            enterDs = dispatcher.dispatchGroup(radar, toPushEnter, EVENT_ENTER, forceNotify);
+            summary.merge(enterDs);
+            if (enterDs.delivered()) {
                 cooldowns.mark(radar, toPushEnter, EVENT_ENTER);
             }
         }
         if (!toPushExit.isEmpty()) {
-            RadarDispatcher.DispatchSummary ds =
-                    dispatcher.dispatchGroup(radar, toPushExit, EVENT_EXIT, forceNotify);
-            summary.merge(ds);
-            if (ds.delivered()) {
+            exitDs = dispatcher.dispatchGroup(radar, toPushExit, EVENT_EXIT, forceNotify);
+            summary.merge(exitDs);
+            if (exitDs.delivered()) {
                 cooldowns.mark(radar, toPushExit, EVENT_EXIT);
             }
         }
 
+        boolean enterPushed = enterDs != null && enterDs.pushed();
+        boolean enterDelivered = enterDs != null && enterDs.delivered();
+        boolean exitPushed = exitDs != null && exitDs.pushed();
+        boolean exitDelivered = exitDs != null && exitDs.delivered();
+
         if (summary.pushed && !summary.delivered) {
             // 全部派发失败：保留旧 last_hits_json，下一轮仍按新入池/离池重试，避免漏推。
             mapper.updateRunStateKeepHits(radar.getId(), currentSyms.size());
+        } else if (exitPushed && !exitDelivered && !(enterPushed && !enterDelivered)) {
+            // 入池成功但离池全部失败：只推进已送达入池集，保留未送达离池标的供下一轮重试。
+            LinkedHashSet<String> nextHits = new LinkedHashSet<>(prevSet);
+            nextHits.addAll(enteredSyms);
+            mapper.updateRunState(radar.getId(), currentSyms.size(), RadarJson.toJson(nextHits));
         } else {
-            mapper.updateRunState(radar.getId(), currentSyms.size(), RadarJson.toJson(currentSyms));
+            Set<String> nextHits = new LinkedHashSet<>(currentSyms);
+            if (enterPushed && !enterDelivered) {
+                nextHits = new LinkedHashSet<>(prevSet);
+                nextHits.retainAll(currentSyms);
+            }
+            if (exitPushed && !exitDelivered) {
+                nextHits.addAll(prevSet);
+            }
+            mapper.updateRunState(radar.getId(), currentSyms.size(), RadarJson.toJson(nextHits));
         }
         return new RunOutcome(currentSyms.size(), entered.size(), exitedCount,
                 summary.pushed, summary.delivered, summary.statusCode, summary.latencyMs,

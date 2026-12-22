@@ -19,6 +19,7 @@ import org.mockito.Mockito;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -515,5 +516,119 @@ class RuleServiceTest {
         when(mapper.lockUser(UID)).thenReturn(UID);
         assertThrows(RuleService.BadRequestException.class, () -> svc.create(UID, in));
         verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void dryRunEvaluatesPriceAboveFromRedisSnapshot() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        QuoteService quoteService = Mockito.mock(QuoteService.class);
+        when(quoteService.snapshot("A_SHARE", List.of("600519"))).thenReturn(List.of(
+                Map.of("last", "1500", "pct", "3.5", "vol", "1000", "amount", "200000")));
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om, quoteService);
+
+        Map<String, Object> hit = service.dryRun("a_share", " 600519 ", "price_above",
+                "{\"threshold\":1400}");
+        assertEquals(true, hit.get("matched"));
+        assertEquals(1500.0, hit.get("currentPrice"));
+        assertEquals(3.5, hit.get("currentPct"));
+        assertEquals(1000.0, hit.get("currentVolume"));
+        assertEquals(200000.0, hit.get("currentAmount"));
+        assertNotNull(hit.get("reason"));
+
+        Map<String, Object> miss = service.dryRun("A_SHARE", "600519", "PRICE_ABOVE",
+                "{\"threshold\":1600}");
+        assertEquals(false, miss.get("matched"));
+        verify(quoteService, times(2)).snapshot("A_SHARE", List.of("600519"));
+        verify(mapper, never()).insert(any());
+        verify(mapper, never()).insertOutbox(any());
+    }
+
+    @Test
+    void dryRunReportsMissingSnapshotAndValidatesCondition() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        QuoteService quoteService = Mockito.mock(QuoteService.class);
+        when(quoteService.snapshot("A_SHARE", List.of("600519"))).thenReturn(List.of());
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om, quoteService);
+
+        Map<String, Object> miss = service.dryRun("A_SHARE", "600519", "PRICE_ABOVE",
+                "{\"threshold\":1400}");
+        assertEquals(false, miss.get("matched"));
+        assertTrue(String.valueOf(miss.get("reason")).contains("no quote snapshot"));
+        assertNull(miss.get("currentPrice"));
+
+        assertThrows(RuleService.BadRequestException.class, () ->
+                service.dryRun("A_SHARE", "600519", "PRICE_ABOVE", "{\"threshold\":-1}"));
+        assertThrows(RuleService.BadRequestException.class, () ->
+                service.dryRun("INVALID", "600519", "PRICE_ABOVE", "{\"threshold\":1}"));
+    }
+
+    @Test
+    void dryRunSupportsIndicatorsAmplitudeAndPctChange() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        QuoteService quoteService = Mockito.mock(QuoteService.class);
+        when(quoteService.snapshot("A_SHARE", List.of("600519"))).thenReturn(List.of(
+                Map.of("last", "1550", "pre_close", "1400", "pct", "10.71",
+                        "amplitude", "6.5", "vol", "100", "amount", "500")));
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om, quoteService);
+
+        assertEquals(true, service.dryRun("A_SHARE", "600519", "INDICATOR",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":5}").get("matched"));
+        assertEquals(false, service.dryRun("A_SHARE", "600519", "INDICATOR",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":8}").get("matched"));
+        assertEquals(true, service.dryRun("A_SHARE", "600519", "PCT_CHANGE",
+                "{\"threshold\":9.8,\"direction\":\"up\",\"limit\":true}").get("matched"));
+        assertEquals(true, service.dryRun("A_SHARE", "600519", "INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":9.8}").get("matched"));
+    }
+
+    @Test
+    void batchUpdateStatusUpdatesAllIdsAndWritesOutboxPerRule() throws Exception {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        RuleService service = new RuleService(mapper, vipMapper);
+        AlertRule r1 = rule(2, 1);
+        AlertRule r2 = rule(3, 1);
+        r2.setId("rule-2");
+        when(mapper.findById(RID)).thenReturn(r1);
+        when(mapper.findById("rule-2")).thenReturn(r2);
+        when(mapper.updateStatus(RID, UID, 0)).thenReturn(3L);
+        when(mapper.updateStatus("rule-2", UID, 0)).thenReturn(4L);
+
+        List<AlertRule> updated = service.batchUpdateStatus(UID, List.of(RID, "rule-2", RID), 0);
+        assertEquals(2, updated.size());
+        assertEquals(0, updated.get(0).getStatus());
+        assertEquals(3L, updated.get(0).getVersion());
+        assertEquals(4L, updated.get(1).getVersion());
+        verify(mapper).updateStatus(RID, UID, 0);
+        verify(mapper).updateStatus("rule-2", UID, 0);
+        ArgumentCaptor<OutboxEvent> cap = ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(mapper, times(2)).insertOutbox(cap.capture());
+        assertEquals(List.of("RULE_DELETE", "RULE_DELETE"),
+                cap.getAllValues().stream().map(OutboxEvent::getEventType).toList());
+    }
+
+    @Test
+    void batchUpdateStatusRejectsInvalidStatusTooManyIdsAndMissingIds() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        RuleService service = new RuleService(mapper, vipMapper);
+        assertThrows(RuleService.BadRequestException.class, () ->
+                service.batchUpdateStatus(UID, List.of(RID), 2));
+        assertThrows(RuleService.BadRequestException.class, () ->
+                service.batchUpdateStatus(UID, List.of(), 0));
+        List<String> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            tooMany.add("rule-" + i);
+        }
+        assertThrows(RuleService.BadRequestException.class, () ->
+                service.batchUpdateStatus(UID, tooMany, 0));
+        verify(mapper, never()).findById(anyString());
+        verify(mapper, never()).updateStatus(anyString(), anyString(), anyInt());
     }
 }

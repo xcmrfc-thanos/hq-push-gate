@@ -121,4 +121,45 @@ class RuleConditionValidatorTest {
                 "{\"indicator\":\"PCT_RANGE\",\"low_pct\":-5,\"high_pct\":2,\"direction\":\"down\"}");
         assertTrue(OM.readTree(down).path("direction").asText().equals("down"));
     }
+
+    @Test
+    void amplitudeIndicatorRequiresGreaterOpAndValueInRange() throws Exception {
+        JsonNode ok = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":5.5}"));
+        assertEquals("AMPLITUDE", ok.path("indicator").asText());
+        assertEquals(">", ok.path("op").asText());
+        assertEquals(5.5, ok.path("value").asDouble());
+        assertEquals("AMPLITUDE", OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":100}")).path("indicator").asText());
+
+        for (String bad : new String[]{
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\"<\",\"value\":5}",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":0}",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":100.1}",
+                "{\"indicator\":\"AMPLITUDE\",\"op\":\">\"}"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> RuleConditionValidator.canonicalize("INDICATOR", bad), bad);
+        }
+    }
+
+    @Test
+    void limitUpIndicatorSupportsOptionalThreshold() throws Exception {
+        JsonNode bare = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\"}"));
+        assertEquals("LIMIT_UP", bare.path("indicator").asText());
+        assertFalse(bare.has("threshold"));
+
+        JsonNode withTh = OM.readTree(RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":9.8}"));
+        assertEquals("LIMIT_UP", withTh.path("indicator").asText());
+        assertEquals(9.8, withTh.path("threshold").asDouble());
+
+        for (String bad : new String[]{
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":0}",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":101}",
+                "{\"indicator\":\"LIMIT_UP\",\"threshold\":\"9.8\"}"}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> RuleConditionValidator.canonicalize("INDICATOR", bad), bad);
+        }
+    }
 }

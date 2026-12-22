@@ -524,4 +524,34 @@ class StrategyRadarServiceTest {
         verify(mapper).updateRunState(eq("always-on"), anyInt(), anyString());
         verify(mapper).listDueActive(200);
     }
+
+    @Test
+    void enterSuccessExitFailureRetainsPrevAndEnteredHits() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        AtomicInteger enterCalls = new AtomicInteger();
+        AtomicInteger exitCalls = new AtomicInteger();
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "000858", "last", 140.0)),
+                payload -> {
+                    if ("radar_enter".equals(payload.get("event_type"))) {
+                        enterCalls.incrementAndGet();
+                        return Map.of("code", 0, "data",
+                                Map.of("delivered", true, "status_code", 200, "latency_ms", 10));
+                    }
+                    exitCalls.incrementAndGet();
+                    return Map.of("code", 50312, "msg", "exit down");
+                },
+                false);
+        StrategyRadar r = sampleRadar("[\"600519\"]");
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertEquals(1, enterCalls.get());
+        assertEquals(1, exitCalls.get());
+        assertTrue(out.pushed());
+        assertTrue(out.delivered());
+        ArgumentCaptor<String> hitsCap = ArgumentCaptor.forClass(String.class);
+        verify(mapper).updateRunState(eq(r.getId()), eq(1), hitsCap.capture());
+        assertEquals("[\"600519\",\"000858\"]", hitsCap.getValue());
+        verify(mapper, never()).updateRunStateKeepHits(anyString(), anyInt());
+    }
 }

@@ -13,6 +13,12 @@ public class WebhookEndpoint {
     private String secret;       // SecretBox v1 密文
     private String templateBody;
     private int tradingHoursOnly;
+    // V6：静默时段 / 聚合窗口 / 健康度（OK 默认值兼容未迁移库读取）
+    private String quietHoursJson;
+    private int batchWindowSec;
+    private String healthStatus;
+    private int consecutiveFailures;
+    private Date lastErrorAt;
     private int enabled;
     private Date createdAt;
     private Date updatedAt;
@@ -33,6 +39,16 @@ public class WebhookEndpoint {
     public void setTemplateBody(String templateBody) { this.templateBody = templateBody; }
     public int getTradingHoursOnly() { return tradingHoursOnly; }
     public void setTradingHoursOnly(int tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
+    public String getQuietHoursJson() { return quietHoursJson; }
+    public void setQuietHoursJson(String quietHoursJson) { this.quietHoursJson = quietHoursJson; }
+    public int getBatchWindowSec() { return batchWindowSec; }
+    public void setBatchWindowSec(int batchWindowSec) { this.batchWindowSec = batchWindowSec; }
+    public String getHealthStatus() { return healthStatus; }
+    public void setHealthStatus(String healthStatus) { this.healthStatus = healthStatus; }
+    public int getConsecutiveFailures() { return consecutiveFailures; }
+    public void setConsecutiveFailures(int consecutiveFailures) { this.consecutiveFailures = consecutiveFailures; }
+    public Date getLastErrorAt() { return lastErrorAt; }
+    public void setLastErrorAt(Date lastErrorAt) { this.lastErrorAt = lastErrorAt; }
     public int getEnabled() { return enabled; }
     public void setEnabled(int enabled) { this.enabled = enabled; }
     public Date getCreatedAt() { return createdAt; }

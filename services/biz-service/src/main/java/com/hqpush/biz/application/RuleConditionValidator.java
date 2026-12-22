@@ -149,6 +149,8 @@ public final class RuleConditionValidator {
             case "VOLUME" -> volumeIndicator(c);
             case "AMOUNT" -> amountIndicator(c);
             case "PCT_RANGE" -> pctRangeIndicator(c);
+            case "AMPLITUDE" -> amplitudeIndicator(c);
+            case "LIMIT_UP" -> limitUpIndicator(c);
             case "COMPOSITE" -> compositeIndicator(c);
             default -> fail("unsupported realtime indicator: " + ind);
         };
@@ -184,6 +186,39 @@ public final class RuleConditionValidator {
         out.put("indicator", "AMOUNT");
         out.put("op", ">");
         out.put("value", v.asDouble());
+        return out;
+    }
+
+    /** 振幅条件：op 仅支持 '>'，0 < value <= 100（单位 %）。 */
+    private static ObjectNode amplitudeIndicator(JsonNode c) {
+        String op = c.path("op").asText("");
+        if (!">".equals(op)) {
+            fail("AMPLITUDE only supports op '>'");
+        }
+        JsonNode v = c.get("value");
+        if (v == null || !v.isNumber() || Double.isNaN(v.asDouble())
+                || v.asDouble() <= 0 || v.asDouble() > MAX_PCT) {
+            fail("value must be a number in (0, " + MAX_PCT + "]");
+        }
+        ObjectNode out = OM.createObjectNode();
+        out.put("indicator", "AMPLITUDE");
+        out.put("op", ">");
+        out.put("value", v.asDouble());
+        return out;
+    }
+
+    /** 涨停条件：可选 threshold（默认 9.8，板块差异由实时引擎/默认值处理）。 */
+    private static ObjectNode limitUpIndicator(JsonNode c) {
+        JsonNode t = c.get("threshold");
+        ObjectNode out = OM.createObjectNode();
+        out.put("indicator", "LIMIT_UP");
+        if (t != null) {
+            if (!t.isNumber() || Double.isNaN(t.asDouble())
+                    || t.asDouble() <= 0 || t.asDouble() > MAX_PCT) {
+                fail("threshold must be a number in (0, " + MAX_PCT + "]");
+            }
+            out.put("threshold", t.asDouble());
+        }
         return out;
     }
 
