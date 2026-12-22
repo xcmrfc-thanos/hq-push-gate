@@ -2,7 +2,7 @@
 #
 # 前置：集群已安装 cert-manager（含 CRD）与 APISIX Ingress Controller；公网域名（占位
 # hqpush.example.com / api.hqpush.example.com / status.hqpush.example.com）由 Terraform
-# Route53 DNS 模块（infra/terraform/modules/dns）或外部 DNS 指向 APISIX LoadBalancer，
+# Route53 DNS 模块（deploy/terraform/modules/dns）或外部 DNS 指向 APISIX LoadBalancer，
 # 且 80 端口可从公网到达以完成 ACME HTTP-01 挑战；若采用 DNS-01，请把下方 solver 换成
 # 对应 webhook（需在 ClusterIssuer 中配置），wildcard 证书也只能走 DNS-01。
 # 部署时通过 overlay/流水线替换域名与 ACME 邮箱（仓库不写死真实客户域名/邮箱）。

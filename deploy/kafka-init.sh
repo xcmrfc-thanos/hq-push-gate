@@ -11,24 +11,24 @@ until "$KAFKA_TOPICS" --bootstrap-server "$BOOTSTRAP" --list >/dev/null 2>&1; do
 done
 
 create() {
-  local topic="$1" partitions="$2" retention="$3"
+  local topic="$1" partitions="$2" config="$3"
   if "$KAFKA_TOPICS" --bootstrap-server "$BOOTSTRAP" --list | grep -qx "$topic"; then
     echo "topic $topic exists, skip"
   else
     "$KAFKA_TOPICS" --bootstrap-server "$BOOTSTRAP" \
       --create --if-not-exists --topic "$topic" \
       --partitions "$partitions" --replication-factor 1 \
-      --config retention.ms="$retention"
+      --config "$config"
   fi
 }
 
-create tick_raw       24 259200000   # 3d
-create rule_bcast      1 259200000   # 广播语义单分区
-create alert_event    12 259200000   # 3d，与告警补拉窗口对齐
-create snapshot_kline 12 259200000
-create ws_push        64   3600000   # 1h，固定槽位分区
-create notify_retry    6 259200000
-create dead_letter     3 604800000   # 7d
+create tick_raw       24 "retention.ms=259200000"   # 3d
+create rule_bcast      1 "cleanup.policy=compact"   # 广播语义单分区；日志压缩防冷重启丢规则
+create alert_event    12 "retention.ms=259200000"   # 3d，与告警补拉窗口对齐
+create snapshot_kline 12 "retention.ms=259200000"
+create ws_push        64 "retention.ms=3600000"     # 1h，固定槽位分区
+create notify_retry    6 "retention.ms=259200000"
+create dead_letter     3 "retention.ms=604800000"   # 7d
 
 # 内部 topic：auto-create 关闭后必须显式创建，否则消费组加入报 Coordinator Not Available
 "$KAFKA_TOPICS" --bootstrap-server "$BOOTSTRAP" \

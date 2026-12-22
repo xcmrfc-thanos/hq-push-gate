@@ -151,6 +151,7 @@ services:
     ports: ["127.0.0.1:23006:8081", "127.0.0.1:23030:9250"] # 23030 -> Flink Prometheus reporter (JM，仅本机绑定)
     extra_hosts: ["host.docker.internal:host-gateway"] # 作业连接 Kafka 广播地址 host.docker.internal:23003
     environment:
+      KAFKA_BROKERS: kafka:29092
       OTEL_SERVICE_NAME: flink-jobmanager
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc
@@ -164,9 +165,10 @@ services:
     image: flink:2.3-java21
     profiles: ["flink"]
     depends_on: [flink-jobmanager]
-    ports: ["23031:9250"] # 23031 -> Flink Prometheus reporter (TM)
+    ports: ["127.0.0.1:23031:9250"] # 23031 -> Flink Prometheus reporter (TM，仅本机绑定)
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
+      KAFKA_BROKERS: kafka:29092
       OTEL_SERVICE_NAME: flink-taskmanager
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_EXPORTER_OTLP_PROTOCOL: grpc

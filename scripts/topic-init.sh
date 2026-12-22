@@ -18,7 +18,7 @@ create() {
 
 #                    topic            分区            配置
 create tick_raw       24   "retention.ms=259200000"      # 3d
-create rule_bcast      1   "retention.ms=259200000"      # 广播语义单分区
+create rule_bcast      1   "cleanup.policy=compact"        # 广播语义单分区；日志压缩防冷重启丢规则
 create alert_event    12   "retention.ms=259200000"      # 3d，与告警补拉窗口对齐
 create snapshot_kline 12   "retention.ms=259200000"
 create ws_push        64   "retention.ms=3600000"        # 1h，固定槽位分区

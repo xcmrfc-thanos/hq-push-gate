@@ -214,7 +214,7 @@ routes:
               local cjson = require("cjson.safe")
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
-              if obj.typ and obj.typ ~= "access" then
+              if obj.typ ~= "access" then
                 ngx.header["Content-Type"] = "application/json"
                 ngx.status = 401
                 ngx.say('{"code":40101,"msg":"access token required"}')
@@ -462,7 +462,7 @@ routes:
               local cjson = require("cjson.safe")
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
-              if obj.typ and obj.typ ~= "access" then
+              if obj.typ ~= "access" then
                 ngx.header["Content-Type"] = "application/json"
                 ngx.status = 401
                 ngx.say('{"code":40101,"msg":"access token required"}')

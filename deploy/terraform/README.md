@@ -5,7 +5,7 @@
 ## 目录
 
 ```
-infra/terraform/
+deploy/terraform/
 ├── versions.tf                 # required_version / aws provider / S3 backend 注释示例
 ├── variables.tf                # 全局变量（VPC/域名/RDS/S3/IRSA）
 ├── main.tf                     # 组合 modules：vpc / dns / rds / s3(for_each 4 buckets)
@@ -24,7 +24,7 @@ infra/terraform/
 
 ```bash
 # 1. 准备变量与远端 state（建议 S3 backend + DynamoDB 锁，见 versions.tf 注释）
-cd infra/terraform
+cd deploy/terraform
 cp envs/prod/terraform.tfvars.example envs/prod/terraform.tfvars
 # 编辑 terraform.tfvars：真实域名、区域、实例规格、APISIX LB DNS、桶名等（禁止写入密钥）
 

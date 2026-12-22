@@ -118,7 +118,7 @@ stringData:
   ck-password: ""
   alert-webhook-url: "" # 可选：备份失败告警 Webhook（Alertmanager/IM 机器人）
 ---
-# CNPG barmanObjectStore 与 CronJob aws CLI 共用的 S3 凭据（IAM 最小权限见 infra/terraform/modules/s3）。
+# CNPG barmanObjectStore 与 CronJob aws CLI 共用的 S3 凭据（IAM 最小权限见 deploy/terraform/modules/s3）。
 apiVersion: v1
 kind: Secret
 metadata:
