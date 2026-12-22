@@ -17,8 +17,8 @@ public class ClickHouseConfig {
             @Value("${hq.clickhouse.user}") String user,
             @Value("${hq.clickhouse.password}") String password) {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(2_000);
-        rf.setReadTimeout(15_000);
+        rf.setConnectTimeout(3_000);
+        rf.setReadTimeout(8_000);
         return RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(baseUrl)
@@ -31,8 +31,8 @@ public class ClickHouseConfig {
     public RestClient gatewayRestClient(
             @Value("${hq.gateway.url}") String baseUrl) {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(2_000);
-        rf.setReadTimeout(10_000);
+        rf.setConnectTimeout(3_000);
+        rf.setReadTimeout(8_000);
         return RestClient.builder().requestFactory(rf).baseUrl(baseUrl).build();
     }
 }

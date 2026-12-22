@@ -61,6 +61,12 @@ func (s *ClickHouseStore) InsertKlines(ctx context.Context, rows []KlineRow, ver
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = stmt.Abort()
+		}
+	}()
 	for _, r := range rows {
 		eventID := fmt.Sprintf("%s:%s:%d:%d", r.Market, r.Symbol, r.PeriodMin, r.BeginTS)
 		if err := stmt.Append(
@@ -70,7 +76,11 @@ func (s *ClickHouseStore) InsertKlines(ctx context.Context, rows []KlineRow, ver
 			return err
 		}
 	}
-	return stmt.Send()
+	if err := stmt.Send(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 // InsertTicks 批量写 tick_local（U0 单节点直写 local 表）；version 用当前微秒时间，
@@ -86,6 +96,12 @@ func (s *ClickHouseStore) InsertTicks(ctx context.Context, rows []TickRow, versi
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = stmt.Abort()
+		}
+	}()
 	for _, r := range rows {
 		eventID := fmt.Sprintf("%s:%s:%d", r.Market, r.Symbol, r.TSMS)
 		if err := stmt.Append(
@@ -95,5 +111,9 @@ func (s *ClickHouseStore) InsertTicks(ctx context.Context, rows []TickRow, versi
 			return err
 		}
 	}
-	return stmt.Send()
+	if err := stmt.Send(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }

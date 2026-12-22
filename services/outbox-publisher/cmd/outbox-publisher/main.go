@@ -7,11 +7,13 @@ import (
 	"errors"
 	"net/http"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/hqpush/gate/packages/configx"
 	"github.com/hqpush/gate/packages/contract"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
@@ -28,6 +30,7 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	configx.GuardProd([3]string{"OUTBOX_PUB_PG_DSN", cfg.PGDSN, config.DefaultPGDSN})
 	shutdownTracing := obs.InitTracing(ctx, "outbox-publisher")
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -45,23 +48,22 @@ func main() {
 		log.Error("open postgres failed", "err", err)
 		return
 	}
-	defer store.Close()
 	store.WithBreaker(pgBreaker)
 
 	published := metrics.Counter("outbox_published_total", "成功发布的 outbox 事件数")
 	failures := metrics.Counter("outbox_publish_failures_total", "发布失败次数")
 	dead := metrics.Counter("outbox_dead_total", "超过重试上限的事件数")
 	cleaned := metrics.Counter("outbox_cleanup_deleted_total", "清理的已发布 outbox 事件数")
+	staleWrites := metrics.Counter("outbox_stale_write_total", "租约失效被乐观锁守卫丢弃的回写次数")
 
 	// rule_bcast 为单分区广播语义，key 为空
 	writer := kafkax.NewWriter(cfg.KafkaBrokers, log)
-	defer writer.Close()
 
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(obs.TraceGinMiddleware())
 	metrics.RegisterGin(r, func(ctx context.Context) bool { return store.Ping(ctx) == nil })
-	srv := &http.Server{Addr: ":23025", Handler: r, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("admin server failed", "err", err)
@@ -69,7 +71,19 @@ func main() {
 		}
 	}()
 
+	logMarkResult := func(op, id string, ok bool, err error) {
+		if err != nil {
+			log.Error("outbox state write failed", "op", op, "id", id, "err", err)
+		} else if !ok {
+			staleWrites.WithLabelValues().Inc()
+			log.Warn("outbox state write skipped: lease lost", "op", op, "id", id)
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(cfg.PollInterval)
 		defer ticker.Stop()
 		for {
@@ -77,33 +91,47 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				rows, err := store.ClaimPending(ctx, cfg.BatchSize)
+				rows, err := store.ClaimPending(ctx, cfg.BatchSize, maxRetry)
 				if err != nil {
 					log.Error("query outbox failed", "err", err)
 					continue
 				}
-				for _, r := range rows {
+				for _, row := range rows {
 					// 每个事件生成 trace_id，rule_bcast 头与失败日志关联（docs/08 §7.1.3）
 					rowCtx, traceID := obs.EnsureTrace(ctx)
+					traceLog := obs.LoggerWithTrace(rowCtx, log)
+
+					// 先解析 JSON/枚举：解析失败属于不可恢复毒丸，直接死信，不能进入 Kafka 熔断器
+					// （否则毒丸会被反复重试失败，熔断器打开后拖垮正常事件）。
+					msg, perr := buildRuleMsg(row)
+					if perr != nil {
+						dead.WithLabelValues().Inc()
+						traceLog.Error("poison outbox payload; mark dead",
+							"trace_id", traceID, "id", row.ID, "err", perr)
+						ok, merr := store.MarkDead(rowCtx, row.ID, row.UpdatedAt, "decode payload: "+perr.Error())
+						logMarkResult("dead", row.ID, ok, merr)
+						continue
+					}
 					if err := kafkaBreaker.Do(rowCtx, func(cctx context.Context) error {
-						return publishRule(cctx, writer, r)
+						return writer.PublishProto(cctx, contract.TopicRuleBcast, "", msg)
 					}); err != nil {
 						failures.WithLabelValues().Inc()
-						obs.LoggerWithTrace(rowCtx, log).Error("publish rule_bcast failed",
-							"trace_id", traceID, "id", r.ID, "retry_count", r.RetryCount, "err", err)
-						if r.RetryCount >= maxRetry { // 修复：按实际重试次数判死信，原 id%maxRetry 与次数无关
+						traceLog.Error("publish rule_bcast failed",
+							"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
+						if row.RetryCount+1 >= maxRetry {
 							dead.WithLabelValues().Inc()
-							_ = store.MarkDead(ctx, r.ID, err.Error())
+							ok, merr := store.MarkDead(rowCtx, row.ID, row.UpdatedAt, err.Error())
+							logMarkResult("dead", row.ID, ok, merr)
 							continue
 						}
-						backoff := time.Duration(1<<min(r.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
-						_ = store.MarkFailed(ctx, r.ID, err.Error(), time.Now().Add(backoff))
+						backoff := time.Duration(1<<min(row.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
+						ok, merr := store.MarkFailed(rowCtx, row.ID, row.UpdatedAt, err.Error(), time.Now().Add(backoff))
+						logMarkResult("failed", row.ID, ok, merr)
 						continue
 					}
 					published.WithLabelValues().Inc()
-					if err := store.MarkPublished(ctx, r.ID); err != nil {
-						log.Error("mark published failed", "id", r.ID, "err", err)
-					}
+					ok, merr := store.MarkPublished(rowCtx, row.ID, row.UpdatedAt)
+					logMarkResult("published", row.ID, ok, merr)
 				}
 			}
 		}
@@ -112,6 +140,7 @@ func main() {
 	// 数据生命周期清理（docs/12 §1.1 #19）：仅删超过保留期的 PUBLISHED 事件，
 	// PENDING/FAILED 保留供排查/重放；分批删除控制单事务锁窗口。
 	go func() {
+		defer wg.Done()
 		ticker := time.NewTicker(cfg.CleanupInterval)
 		defer ticker.Stop()
 		for {
@@ -140,15 +169,25 @@ func main() {
 		}
 	}()
 
-	log.Info("outbox-publisher started", "poll", cfg.PollInterval)
+	log.Info("outbox-publisher started", "poll", cfg.PollInterval, "http", cfg.HTTPAddr)
 	<-ctx.Done()
-	_ = srv.Close()
+	wg.Wait()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = srv.Shutdown(shutdownCtx)
+	cancel()
+	if err := writer.Close(); err != nil {
+		log.Warn("close kafka writer failed", "err", err)
+	}
+	if err := store.Close(); err != nil {
+		log.Warn("close postgres failed", "err", err)
+	}
 	log.Info("outbox-publisher stopped")
 }
 
-// publishRule 将 outbox payload（biz-service 写入的 RuleMsg 对齐 JSON）转为 protobuf 发布。
+// buildRuleMsg 将 outbox payload（biz-service 写入的 RuleMsg 对齐 JSON）解析为 protobuf 消息。
+// 契约 K2 兜底：历史 DELETE 载荷缺失 market/ruleType 时仍允许仅透传 ruleId+version+op。
 // 重复发布无害：Flink 按 (rule_id, version) 幂等覆盖。
-func publishRule(ctx context.Context, w *kafkax.Writer, r *repository.OutboxRow) error {
+func buildRuleMsg(r *repository.OutboxRow) (*hqv1.RuleMsg, error) {
 	var p struct {
 		RuleID      string `json:"ruleId"`
 		Version     int64  `json:"version"`
@@ -160,21 +199,35 @@ func publishRule(ctx context.Context, w *kafkax.Writer, r *repository.OutboxRow)
 		CooldownSec int32  `json:"cooldownSec"`
 	}
 	if err := json.Unmarshal([]byte(r.Payload), &p); err != nil {
-		return err
+		return nil, err
 	}
-	market, ok := hqv1.Market_value[p.Market]
-	if !ok {
-		return errors.New("unknown market: " + p.Market)
-	}
-	ruleType, ok := hqv1.RuleType_value[p.RuleType]
-	if !ok {
-		return errors.New("unknown rule type: " + p.RuleType)
+	if p.RuleID == "" {
+		return nil, errors.New("missing ruleId")
 	}
 	op := p.Op
 	if op == "" {
 		op = "UPSERT"
 	}
-	msg := &hqv1.RuleMsg{
+	if op != "UPSERT" && op != "DELETE" {
+		return nil, errors.New("unknown op: " + op)
+	}
+	if op == "DELETE" && (p.Market == "" || p.RuleType == "") {
+		// K2 兼容兜底：历史已入库 DELETE 未写全字段，透传 ruleId/version/op 防止队列卡死
+		return &hqv1.RuleMsg{
+			RuleId:  p.RuleID,
+			Version: p.Version,
+			Op:      "DELETE",
+		}, nil
+	}
+	market, ok := hqv1.Market_value[p.Market]
+	if !ok {
+		return nil, errors.New("unknown market: " + p.Market)
+	}
+	ruleType, ok := hqv1.RuleType_value[p.RuleType]
+	if !ok {
+		return nil, errors.New("unknown rule type: " + p.RuleType)
+	}
+	return &hqv1.RuleMsg{
 		RuleId:      p.RuleID,
 		Version:     p.Version,
 		Op:          op,
@@ -183,6 +236,5 @@ func publishRule(ctx context.Context, w *kafkax.Writer, r *repository.OutboxRow)
 		Type:        hqv1.RuleType(ruleType),
 		Condition:   p.Condition,
 		CooldownSec: p.CooldownSec,
-	}
-	return w.PublishProto(ctx, contract.TopicRuleBcast, "", msg)
+	}, nil
 }

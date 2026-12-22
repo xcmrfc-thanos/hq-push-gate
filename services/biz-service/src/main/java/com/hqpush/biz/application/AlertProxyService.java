@@ -6,7 +6,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -23,8 +25,8 @@ public class AlertProxyService {
     public AlertProxyService(@Value("${hq.notify.url:http://localhost:8083}") String notifyUrl,
                              @Value("${hq.notify.token:dev-internal-token}") String token) {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(2_000);
-        rf.setReadTimeout(10_000);
+        rf.setConnectTimeout(3_000);
+        rf.setReadTimeout(8_000);
         this.notify = RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(notifyUrl)
@@ -41,25 +43,72 @@ public class AlertProxyService {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> pull(String userId, long cursor, int limit) {
-        return notify.get()
-                .uri(b -> b.path("/internal/alerts")
-                        .queryParam("user_id", userId)
-                        .queryParam("cursor", cursor)
-                        .queryParam("limit", limit)
-                        .build())
-                .retrieve()
-                .body(Map.class);
+        try {
+            return notify.get()
+                    .uri(b -> b.path("/internal/alerts")
+                            .queryParam("user_id", userId)
+                            .queryParam("cursor", cursor)
+                            .queryParam("limit", limit)
+                            .build())
+                    .exchange((req, res) -> {
+                        Map<String, Object> body = res.bodyTo(Map.class);
+                        int status = res.getStatusCode().value();
+                        if (res.getStatusCode().is5xxServerError()) {
+                            throw new PrivacyDependencyException(
+                                    "notify pull unavailable (" + status + "): " + downstreamMsg(body), null);
+                        }
+                        if (res.getStatusCode().is4xxClientError()) {
+                            throw new IllegalArgumentException("notify rejected alert pull: " + downstreamMsg(body));
+                        }
+                        if (body == null) {
+                            throw new PrivacyDependencyException("empty notify pull response", null);
+                        }
+                        return body;
+                    });
+        } catch (RestClientException e) {
+            throw new PrivacyDependencyException("notify pull unavailable", e);
+        }
     }
 
     @SuppressWarnings("unchecked")
     public boolean ack(String userId, String deliveryId) {
-        Map<String, Object> resp = notify.post()
-                .uri("/internal/alerts/ack")
-                .header("Content-Type", "application/json")
-                .body(Map.of("delivery_id", deliveryId, "user_id", userId))
-                .retrieve()
-                .body(Map.class);
-        return resp != null && resp.getOrDefault("code", -1).equals(0);
+        Map<String, Object> resp;
+        try {
+            resp = notify.post()
+                    .uri("/internal/alerts/ack")
+                    .header("Content-Type", "application/json")
+                    .body(Map.of("delivery_id", deliveryId == null ? "" : deliveryId, "user_id", userId))
+                    .exchange((req, res) -> {
+                        Map<String, Object> body = res.bodyTo(Map.class);
+                        int status = res.getStatusCode().value();
+                        if (res.getStatusCode().is5xxServerError()) {
+                            throw new PrivacyDependencyException(
+                                    "notify ack unavailable (" + status + "): " + downstreamMsg(body), null);
+                        }
+                        if (res.getStatusCode().is4xxClientError()) {
+                            throw new IllegalArgumentException("notify rejected alert ack: " + downstreamMsg(body));
+                        }
+                        return body == null ? Collections.<String, Object>emptyMap() : body;
+                    });
+        } catch (RestClientException e) {
+            throw new PrivacyDependencyException("notify ack unavailable", e);
+        }
+        Object code = resp.get("code");
+        return code instanceof Number n && n.intValue() == 0;
+    }
+
+    private static String downstreamMsg(Map<String, Object> body) {
+        if (body != null) {
+            Object msg = body.get("msg");
+            if (msg != null && !msg.toString().isBlank()) {
+                return msg.toString();
+            }
+            Object code = body.get("code");
+            if (code != null) {
+                return "code=" + code;
+            }
+        }
+        return "empty response";
     }
 
     /** 触发一次带 v2 签名的 Webhook 连通性测试（POST /internal/v1/hooks/test，docs/14 P1-4）。 */

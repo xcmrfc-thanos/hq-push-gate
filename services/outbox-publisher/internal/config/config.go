@@ -6,8 +6,12 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 )
 
+// DefaultPGDSN 本地开发默认 DSN；生产（HQ_PROFILE=prod）由 GuardProd 拦截禁止使用。
+const DefaultPGDSN = "postgres://hqpush:hqpush@127.0.0.1:23001/hqpush?sslmode=disable"
+
 // Config outbox-publisher 配置（前缀 OUTBOX_PUB_）。
 type Config struct {
+	HTTPAddr        string // 健康检查/指标监听地址（默认 :23025）
 	KafkaBrokers    []string
 	PGDSN           string
 	PollInterval    time.Duration
@@ -20,8 +24,9 @@ type Config struct {
 func Load() Config {
 	e := configx.New("OUTBOX_PUB")
 	return Config{
+		HTTPAddr:        e.Str("HTTP_ADDR", ":23025"),
 		KafkaBrokers:    e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
-		PGDSN:           e.Str("PG_DSN", "postgres://hqpush:hqpush@127.0.0.1:23001/hqpush?sslmode=disable"),
+		PGDSN:           e.Str("PG_DSN", DefaultPGDSN),
 		PollInterval:    e.Duration("POLL_INTERVAL", 500*time.Millisecond),
 		BatchSize:       e.Int("BATCH_SIZE", 100),
 		Retention:       e.Duration("RETENTION", 7*24*time.Hour),

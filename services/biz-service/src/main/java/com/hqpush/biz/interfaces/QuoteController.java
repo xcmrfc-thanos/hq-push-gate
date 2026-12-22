@@ -4,6 +4,7 @@ import com.hqpush.biz.application.KlineService;
 import com.hqpush.biz.application.ApiResult;
 
 import com.hqpush.biz.application.QuoteService;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -38,19 +39,22 @@ public class QuoteController {
 
     /** 历史K线：缓存→CK（docs/04 §6）；period 1/5 基期，15/30/60/1440 由 1m 滚动聚合。 */
     @GetMapping("/kline")
-    public Map<String, Object> kline(@RequestHeader("Authorization") String authorization,
-                                     @RequestParam String market,
-                                     @RequestParam String symbol,
-                                     @RequestParam Integer period,
-                                     @RequestParam(required = false) Long start,
-                                     @RequestParam(required = false) Long end,
-                                     @RequestParam(defaultValue = "300") Integer limit) throws Exception {
+    public ResponseEntity<Map<String, Object>> kline(@RequestHeader("Authorization") String authorization,
+                                                     @RequestParam String market,
+                                                     @RequestParam String symbol,
+                                                     @RequestParam Integer period,
+                                                     @RequestParam(required = false) Long start,
+                                                     @RequestParam(required = false) Long end,
+                                                     @RequestParam(defaultValue = "300") Integer limit) throws Exception {
         authHelper.currentUid(authorization); // 服务内复核
-        if (period == null || period <= 0) {
-            throw new IllegalArgumentException("invalid period");
+        if (!KlineService.isValidPeriod(period)) {
+            return ResponseEntity.badRequest().body(ApiResult.err(40001, "invalid period"));
         }
-        return ApiResult.ok(
-                klines.klines(market, symbol, period, start, end, limit));
+        if (!KlineService.isValidLimit(limit)) {
+            return ResponseEntity.badRequest().body(ApiResult.err(40001, "invalid limit"));
+        }
+        return ResponseEntity.ok(ApiResult.ok(
+                klines.klines(market, symbol, period, start, end, limit)));
     }
 
     /** 标的搜索：U0 由 symbol_meta 前缀查询简化为快照匹配，全文检索按需引入（docs/08 §4.0.3）。 */

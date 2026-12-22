@@ -13,16 +13,18 @@ import (
 
 // batcher 线程安全的批量缓冲：只有成功写入 sink 后才清空 rows 并提交对应 Kafka offset。
 // 失败保留 rows/msgs（并限制继续拉取的节奏）避免静默丢数据和内存无界增长。
+// Flush 持 mu 仅做批次切出/归还（微秒级），网络 write 与 commit 在锁外执行，避免阻塞 Add。
 type batcher[T any] struct {
-	mu    sync.Mutex
-	limit int
-	rows  []T
-	msgs  []kafka.Message
-	trace string
-	write func(context.Context, []T) error
-	onErr func()
-	log   *slog.Logger
-	label string
+	mu      sync.Mutex
+	flushMu sync.Mutex // 串行化并发 Flush（定时器与满批背压/最终 flush），不影响 Add
+	limit   int
+	rows    []T
+	msgs    []kafka.Message
+	trace   string
+	write   func(context.Context, []T) error
+	onErr   func()
+	log     *slog.Logger
+	label   string
 }
 
 func newBatcher[T any](limit int, label string, log *slog.Logger,
@@ -48,28 +50,53 @@ func (b *batcher[T]) Add(row T, m kafka.Message, trace string) bool {
 	return len(b.rows) >= b.limit
 }
 
-// Flush 写 sink，成功后清空并调用 commit 提交本批全部消息 offset。
+// Flush 写 sink，成功后提交本批全部消息 offset。
+// 网络 write/commit 在锁外执行；失败时把切出的批次按原顺序合并回缓冲区等待重试。
 func (b *batcher[T]) Flush(ctx context.Context, commit func([]kafka.Message)) bool {
+	b.flushMu.Lock()
+	defer b.flushMu.Unlock()
+
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if len(b.rows) == 0 {
+		b.mu.Unlock()
 		return true
 	}
-	if err := b.write(ctx, b.rows); err != nil {
+	rows := b.rows
+	msgs := b.msgs
+	trace := b.trace
+	// 立即替换为新空切片释放锁，写网络期间 Add 可继续缓冲后续消息
+	b.rows = make([]T, 0, b.limit)
+	b.msgs = make([]kafka.Message, 0, b.limit)
+	b.trace = ""
+	b.mu.Unlock()
+
+	if err := b.write(ctx, rows); err != nil {
 		if b.onErr != nil {
 			b.onErr()
 		}
-		obs.LoggerWithTrace(obs.WithTrace(ctx, b.trace), b.log).
-			Error(b.label+" failed", "count", len(b.rows), "err", err)
+		obs.LoggerWithTrace(obs.WithTrace(ctx, trace), b.log).
+			Error(b.label+" failed", "count", len(rows), "err", err)
+		b.mu.Lock()
+		failedRows := make([]T, 0, len(rows)+len(b.rows))
+		failedRows = append(failedRows, rows...)
+		failedRows = append(failedRows, b.rows...)
+		b.rows = failedRows
+		failedMsgs := make([]kafka.Message, 0, len(msgs)+len(b.msgs))
+		failedMsgs = append(failedMsgs, msgs...)
+		failedMsgs = append(failedMsgs, b.msgs...)
+		b.msgs = failedMsgs
+		if b.trace == "" {
+			b.trace = trace
+		}
+		b.mu.Unlock()
 		return false
 	}
-	msgs := b.msgs
-	b.rows = b.rows[:0]
-	b.msgs = b.msgs[:0]
-	b.trace = ""
+	// 写成功：旧 rows 引用清空帮助 GC；msgs 仍用于 commit，提交后再清空
+	clear(rows)
 	if commit != nil && len(msgs) > 0 {
 		commit(msgs)
 	}
+	clear(msgs)
 	return true
 }
 

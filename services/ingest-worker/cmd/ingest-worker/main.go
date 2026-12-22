@@ -16,6 +16,7 @@ import (
 	"github.com/segmentio/kafka-go"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/hqpush/gate/packages/configx"
 	"github.com/hqpush/gate/packages/contract"
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/kafkax"
@@ -30,6 +31,7 @@ func main() {
 	defer stop()
 
 	cfg := config.Load()
+	configx.GuardProd([3]string{"INGEST_CLICKHOUSE_DSN", cfg.ClickHouseDSN, config.DefaultClickHouseDSN})
 	shutdownTracing := obs.InitTracing(ctx, "ingest-worker")
 	defer func() {
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -46,8 +48,9 @@ func main() {
 	ckBreaker := resilience.NewBreaker("ingest_clickhouse", resilience.DefaultConfig(), resMetrics)
 	dorisBreaker := resilience.NewBreaker("ingest_doris", resilience.DefaultConfig(), resMetrics)
 
+	deadWriter := kafkax.NewWriter(cfg.KafkaBrokers, log)
+
 	holder := newCKHolder(ctx, cfg.ClickHouseDSN, log)
-	defer holder.Close()
 	if cfg.ClickHouseDSN != "" && holder.Get(ctx) == nil {
 		log.Error("clickhouse unavailable at startup; will retry on flush", "dsn", cfg.ClickHouseDSN)
 	}
@@ -58,30 +61,65 @@ func main() {
 		doris, err = repository.NewDorisStore(ctx, cfg.DorisDSN)
 		if err != nil {
 			log.Error("doris unavailable, archive disabled", "err", err)
-		} else {
-			defer doris.Close()
 		}
-	}
-	if doris != nil {
-		go runAlertArchive(ctx, cfg, doris, log, writeErrs, dorisBreaker)
-	}
-	if cfg.ClickHouseDSN != "" {
-		go runKlineArchive(ctx, cfg, holder, log, writeErrs, ckBreaker)
 	}
 
 	// 暴露 /healthz /readyz /metrics（docs/13 P0-4 & 探针补齐）
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(obs.TraceGinMiddleware())
-	metrics.RegisterGin(r, func(context.Context) bool { return holder.Ready() })
+	metrics.RegisterGin(r, func(context.Context) bool {
+		return holder.Ready() && ckBreaker.State() != resilience.StateOpen
+	})
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: r, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Error("metrics server failed", "addr", cfg.HTTPAddr, "err", err)
 		}
 	}()
-	defer func() { _ = srv.Close() }()
 
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runTickIngest(ctx, cfg, holder, ckBreaker, deadWriter, log, ticksIn, ticksWritten, writeErrs)
+	}()
+	if doris != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runAlertArchive(ctx, cfg, doris, deadWriter, log, writeErrs, dorisBreaker)
+		}()
+	}
+	if cfg.ClickHouseDSN != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			runKlineArchive(ctx, cfg, holder, deadWriter, log, writeErrs, ckBreaker)
+		}()
+	}
+
+	log.Info("ingest-worker started", "ck", holder.Ready(), "doris", cfg.DorisDSN != "")
+	<-ctx.Done()
+	// 先等三条链路各自完成最终 Flush 与 reader.Close，再释放共享连接/HTTP 服务
+	wg.Wait()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_ = srv.Shutdown(shutdownCtx)
+	cancel()
+	if err := deadWriter.Close(); err != nil {
+		log.Warn("close dead letter writer failed", "err", err)
+	}
+	holder.Close()
+	if doris != nil {
+		_ = doris.Close()
+	}
+	log.Info("ingest-worker stopped")
+}
+
+// runTickIngest tick_raw → ClickHouse 主消费链路（由 WaitGroup 管理，退出时执行最终 Flush）。
+func runTickIngest(ctx context.Context, cfg config.Config, holder *ckHolder, ckBreaker *resilience.Breaker,
+	deadWriter *kafkax.Writer, log *slog.Logger,
+	ticksIn, ticksWritten, writeErrs *prometheus.CounterVec) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID, Topic: contract.TopicTickRaw,
 	})
@@ -124,7 +162,6 @@ func main() {
 		}
 	}()
 
-	log.Info("ingest-worker started", "ck", holder.Ready(), "doris", cfg.DorisDSN != "")
 	for {
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
@@ -137,6 +174,7 @@ func main() {
 		var t hqv1.Tick
 		if err := proto.Unmarshal(m.Value, &t); err != nil {
 			log.Error("bad tick payload", "err", err)
+			deadWriter.DeadLetter(ctx, contract.TopicTickRaw, m, err)
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
@@ -157,7 +195,6 @@ func main() {
 	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	tickWriter.Flush(finalCtx, commit)
 	cancel()
-	log.Info("ingest-worker stopped")
 }
 
 // ckHolder 延迟连接/重连 ClickHouse：启动不可用或运行中恢复时由 flush 自动重建。
@@ -225,7 +262,8 @@ func traceCtx(ctx context.Context, m kafka.Message, protoTraceID string) context
 
 // runKlineArchive 消费 snapshot_kline 归档 ClickHouse kline_local（独立消费组，
 // event_id=market:symbol:period:begin_ts 幂等，docs/04 §2/§4）。
-func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, log *slog.Logger, writeErrs *prometheus.CounterVec, ckBreaker *resilience.Breaker) {
+func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, deadWriter *kafkax.Writer,
+	log *slog.Logger, writeErrs *prometheus.CounterVec, ckBreaker *resilience.Breaker) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-kline", Topic: contract.TopicSnapshotKline,
 	})
@@ -268,6 +306,7 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, l
 		var k hqv1.Kline
 		if err := proto.Unmarshal(m.Value, &k); err != nil {
 			log.Error("bad snapshot_kline payload", "err", err)
+			deadWriter.DeadLetter(ctx, contract.TopicSnapshotKline, m, err)
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}
@@ -290,7 +329,8 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, l
 }
 
 // runAlertArchive 消费 alert_event 归档 Doris（独立消费组，幂等键 event_id）。
-func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, log *slog.Logger, writeErrs *prometheus.CounterVec, dorisBreaker *resilience.Breaker) {
+func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.DorisStore, deadWriter *kafkax.Writer,
+	log *slog.Logger, writeErrs *prometheus.CounterVec, dorisBreaker *resilience.Breaker) {
 	reader := kafkax.NewReader(kafkax.ReaderConfig{
 		Brokers: cfg.KafkaBrokers, Group: cfg.GroupID + "-archive", Topic: contract.TopicAlertEvent,
 	})
@@ -329,6 +369,7 @@ func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.D
 		var evt hqv1.AlertEvent
 		if err := proto.Unmarshal(m.Value, &evt); err != nil {
 			log.Error("bad alert_event payload", "err", err)
+			deadWriter.DeadLetter(ctx, contract.TopicAlertEvent, m, err)
 			_ = reader.CommitMessages(context.Background(), m)
 			continue
 		}

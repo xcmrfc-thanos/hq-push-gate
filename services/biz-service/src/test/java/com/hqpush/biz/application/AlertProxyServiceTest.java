@@ -15,6 +15,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class AlertProxyServiceTest {
 
     private HttpServer server;
+    private volatile String lastRequestPath;
+    private volatile String lastRequestBody;
 
     @AfterEach
     void tearDown() {
@@ -26,6 +28,8 @@ class AlertProxyServiceTest {
     private AlertProxyService start(String path, int status, String json) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext(path, exchange -> {
+            lastRequestPath = exchange.getRequestURI().toString();
+            lastRequestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             byte[] resp = json.getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(status, resp.length);
@@ -59,5 +63,57 @@ class AlertProxyServiceTest {
         AlertProxyService svc = start("/internal/v1/users/uid-1/export", 200,
                 "{\"code\":50313,\"msg\":\"export user data failed\"}");
         assertThrows(IllegalStateException.class, () -> svc.exportUserData("uid-1"));
+    }
+
+    @Test
+    void pullDownstream503MapsToDependencyUnavailable() throws Exception {
+        AlertProxyService svc = start("/internal/alerts", 503,
+                "{\"code\":50300,\"msg\":\"notify overloaded\"}");
+        PrivacyDependencyException ex = assertThrows(PrivacyDependencyException.class,
+                () -> svc.pull("uid-1", 0, 50));
+        assertTrue(ex.getMessage().contains("notify overloaded"));
+    }
+
+    @Test
+    void pullDownstream4xxMapsToSemanticBadRequest() throws Exception {
+        AlertProxyService svc = start("/internal/alerts", 400,
+                "{\"code\":40005,\"msg\":\"invalid cursor\"}");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> svc.pull("uid-1", -1, 50));
+        assertTrue(ex.getMessage().contains("invalid cursor"));
+    }
+
+    @Test
+    void ackSendsUserIdAndHandlesOk() throws Exception {
+        AlertProxyService svc = start("/internal/alerts/ack", 200,
+                "{\"code\":0,\"msg\":\"ok\",\"data\":{\"updated\":true}}");
+        assertTrue(svc.ack("uid-9", "delivery-1"));
+        assertTrue(lastRequestBody.contains("\"user_id\":\"uid-9\""));
+        assertTrue(lastRequestBody.contains("\"delivery_id\":\"delivery-1\""));
+    }
+
+    @Test
+    void ackNonZeroCodeReturnsFalse() throws Exception {
+        AlertProxyService svc = start("/internal/alerts/ack", 200,
+                "{\"code\":40401,\"msg\":\"not found\"}");
+        assertFalse(svc.ack("uid-9", "delivery-1"));
+    }
+
+    @Test
+    void ackDownstream503MapsToDependencyUnavailable() throws Exception {
+        AlertProxyService svc = start("/internal/alerts/ack", 503,
+                "{\"code\":50300,\"msg\":\"notify down\"}");
+        PrivacyDependencyException ex = assertThrows(PrivacyDependencyException.class,
+                () -> svc.ack("uid-9", "delivery-1"));
+        assertTrue(ex.getMessage().contains("notify down"));
+    }
+
+    @Test
+    void ackDownstream4xxMapsToSemanticBadRequest() throws Exception {
+        AlertProxyService svc = start("/internal/alerts/ack", 400,
+                "{\"code\":40005,\"msg\":\"user_id required\"}");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> svc.ack("uid-9", "delivery-1"));
+        assertTrue(ex.getMessage().contains("user_id required"));
     }
 }
