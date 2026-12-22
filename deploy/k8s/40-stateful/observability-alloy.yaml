@@ -116,7 +116,7 @@ spec:
         - operator: Exists # 所有节点（含 master/污点节点）都要采集日志
       containers:
         - name: alloy
-          image: grafana/alloy:v1.7.5
+          image: grafana/alloy:v1.23.0
           args:
             - run
             - --server.http.listen-addr=0.0.0.0:12345

@@ -1,5 +1,5 @@
 # 有状态组件 CR（前置 Operator 见 README；全部落在 ns-infra，Flink 作业在 ns-realtime）
-# 2026-09-10 修订：Kafka 4.1 仅支持 KRaft（ZooKeeper 模式已移除）→ KafkaNodePool combined 池；
+# 2026-09-10 修订：Kafka 4.1+ 仅支持 KRaft（ZooKeeper 模式已移除）→ KafkaNodePool combined 池；
 # Topic 名对齐冻结契约（下划线，docs/04 §2 与 deploy/kafka-init.sh 一致，补齐 7 个全量）；
 # ClickHouse 补 2 shard × 2 replica layout；Flink 作业按 docs/02 §8 归位 ns-realtime。
 ---
@@ -30,8 +30,8 @@ metadata:
   namespace: ns-infra
 spec:
   kafka:
-    version: 4.1.0
-    metadataVersion: 4.1
+    version: 4.4.0
+    metadataVersion: 4.4
     listeners:
       - name: plain
         port: 9092
@@ -164,7 +164,7 @@ spec:
         spec:
           containers:
             - name: clickhouse
-              image: clickhouse/clickhouse-server:26.3
+              image: clickhouse/clickhouse-server:26.8
               resources:
                 requests: { cpu: "2", memory: 8Gi }
                 limits: { cpu: "4", memory: 16Gi }
@@ -219,7 +219,7 @@ metadata:
 spec:
   clusterSize: 3
   kubernetesConfig:
-    image: redis:8-alpine
+    image: redis:8.2-alpine
   storage:
     volumeClaimTemplate:
       spec:

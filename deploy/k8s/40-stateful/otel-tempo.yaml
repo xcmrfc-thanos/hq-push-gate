@@ -77,7 +77,7 @@ spec:
     spec:
       containers:
         - name: tempo
-          image: grafana/tempo:2.6.1
+          image: grafana/tempo:3.1.2
           args: ["-config.file=/etc/tempo/tempo.yml"]
           ports:
             - { name: http, containerPort: 3200 }
@@ -128,7 +128,7 @@ spec:
     spec:
       containers:
         - name: otel-collector
-          image: otel/opentelemetry-collector-contrib:0.120.0
+          image: otel/opentelemetry-collector-contrib:0.167.0
           args: ["--config=/etc/otelcol/config.yaml"]
           ports:
             - { name: otlp-grpc, containerPort: 4317 }

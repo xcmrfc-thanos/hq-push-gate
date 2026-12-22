@@ -88,7 +88,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: loki
-          image: grafana/loki:3.4.2
+          image: grafana/loki:3.7.11
           args: ["-config.file=/etc/loki/loki.yml"]
           ports:
             - { name: http, containerPort: 3100 }

@@ -33,7 +33,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.2-alpine
     ports: ["127.0.0.1:23002:6379"]
     mem_limit: 64m
     volumes: [redis_lite_data:/data]
@@ -45,7 +45,7 @@ services:
       retries: 20
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3
+    image: clickhouse/clickhouse-server:26.8
     ports: ["127.0.0.1:23004:8123", "127.0.0.1:23005:9000"]
     mem_limit: 512m
     environment:

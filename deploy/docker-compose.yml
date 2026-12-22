@@ -34,7 +34,7 @@ services:
       retries: 20
 
   redis:
-    image: redis:8-alpine
+    image: redis:8.2-alpine
     ports: ["127.0.0.1:23002:6379"]
     volumes: [redis_data:/data]
     command: ["redis-server", "--appendonly", "yes"]
@@ -45,7 +45,7 @@ services:
       retries: 20
 
   kafka:
-    image: apache/kafka:4.1.0
+    image: apache/kafka:4.4.0
     ports: ["127.0.0.1:23003:9092"]
     extra_hosts: ["host.docker.internal:host-gateway"] # 容器内管理工具解析广播地址
     environment:
@@ -77,7 +77,7 @@ services:
       retries: 20
 
   kafka-init:
-    image: apache/kafka:4.1.0
+    image: apache/kafka:4.4.0
     depends_on:
       kafka:
         condition: service_healthy
@@ -90,7 +90,7 @@ services:
 
   # Kafka 消费组 lag / topic 健康指标（Prometheus 抓取，告警见 observability/prometheus/rules.yml）
   kafka-exporter:
-    image: danielqsj/kafka-exporter:v1.9.0
+    image: danielqsj/kafka-exporter:v1.12.0
     profiles: ["obs"]
     depends_on:
       kafka:
@@ -108,7 +108,7 @@ services:
     profiles: ["edge"]
 
   apisix:
-    image: apache/apisix:3.13.0-debian
+    image: apache/apisix:3.21.0-debian
     profiles: ["edge"]
     ports:
       - "23010:9080"  # HTTP（开发演示；生产可仅保留 HTTPS 并强制跳转）
@@ -129,7 +129,7 @@ services:
       retries: 12
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.3
+    image: clickhouse/clickhouse-server:26.8
     ports: ["127.0.0.1:23004:8123", "127.0.0.1:23005:9000"]
     environment:
       CLICKHOUSE_USER: hqpush
@@ -179,7 +179,7 @@ services:
 
   # Loki + Alloy（日志采集与检索；--profile obs 启用，保留期 14 天）
   loki:
-    image: grafana/loki:3.4.2
+    image: grafana/loki:3.7.11
     profiles: ["obs"]
     command: ["-config.file=/etc/loki/loki.yml"]
     ports: ["127.0.0.1:23037:3100"]
@@ -193,7 +193,7 @@ services:
       retries: 12
 
   alloy:
-    image: grafana/alloy:v1.7.5
+    image: grafana/alloy:v1.23.0
     profiles: ["obs"]
     command:
       - run
@@ -209,7 +209,7 @@ services:
 
   # OTel Collector + Tempo（trace 后端；服务/Flink 通过 OTLP 上报后可在 Grafana Tempo 查询）
   tempo:
-    image: grafana/tempo:2.6.1
+    image: grafana/tempo:3.1.2
     profiles: ["obs"]
     command: ["-config.file=/etc/tempo/tempo.yml"]
     ports: ["127.0.0.1:23036:3200"]
@@ -218,7 +218,7 @@ services:
       - tempo_data:/var/tempo
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.120.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     profiles: ["obs"]
     command: ["--config=/etc/otelcol/config.yaml"]
     ports: ["127.0.0.1:23034:4317", "127.0.0.1:23035:4318"]
@@ -247,7 +247,7 @@ services:
 
   # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
   blackbox-exporter:
-    image: prom/blackbox-exporter:v0.27.0
+    image: prom/blackbox-exporter:v0.30.0
     profiles: ["obs"]
     command: ["--config.file=/etc/blackbox_exporter/blackbox.yml", "--web.listen-address=:9115"]
     ports: ["127.0.0.1:23039:9115"]
@@ -257,7 +257,7 @@ services:
       - ./observability/blackbox/blackbox.yml:/etc/blackbox_exporter/blackbox.yml:ro
 
   prometheus:
-    image: prom/prometheus:v3.4.0
+    image: prom/prometheus:v3.13.7
     profiles: ["obs"]
     ports: ["127.0.0.1:23007:9090"]
     volumes:
@@ -269,7 +269,7 @@ services:
     depends_on: [alertmanager, blackbox-exporter, rum-collector]
 
   alertmanager:
-    image: prom/alertmanager:v0.28.1
+    image: prom/alertmanager:v0.35.1
     profiles: ["obs"]
     ports: ["127.0.0.1:23009:9093"]
     volumes:
@@ -277,7 +277,7 @@ services:
 
   # 主机/PVC 磁盘水位与文件系统指标（node-exporter；磁盘告警数据源）
   node-exporter:
-    image: prom/node-exporter:v1.9.1
+    image: prom/node-exporter:v1.13.1
     profiles: ["obs"]
     pid: host
     command:
@@ -290,7 +290,7 @@ services:
       - /:/host:ro,rslave
 
   grafana:
-    image: grafana/grafana:11.6.0
+    image: grafana/grafana:13.4.0
     profiles: ["obs"]
     ports: ["127.0.0.1:23008:3000"]
     # 禁止硬编码/默认弱口令：Compose 配置校验不强制该变量，仅 obs profile 启动 grafana 时校验非空并 fail-fast
