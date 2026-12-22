@@ -137,9 +137,12 @@ type WSServer struct {
 	readTimeout     time.Duration // 连接读超时
 	active          atomic.Int64  // 当前占用连接名额数（握手/在线）
 	draining        atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
-	onReject        func()        // 超限/摘流拒绝连接回调（指标）
-	onPing          func()        // 服务端 ping 发送成功回调（指标）
-	allowedOrigins  map[string]struct{}
+
+	userMu         sync.Mutex     // 保护 userConns：单用户名额原子预占（覆盖握手/在线，避免并发 TOCTOU）
+	userConns      map[string]int // userID -> 已占用名额（含正在握手与已在线连接）
+	onReject       func()         // 超限/摘流拒绝连接回调（指标）
+	onPing         func()         // 服务端 ping 发送成功回调（指标）
+	allowedOrigins map[string]struct{}
 }
 
 func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub, acker Acker, log *slog.Logger, maxSubs, frameRate int, userVip repository.UserVipStore) *WSServer {
@@ -228,6 +231,38 @@ func (s *WSServer) reserve() bool {
 	}
 }
 
+// reserveUser 原子预占一个单用户连接名额；返回 false 表示达到单用户上限。
+// 预占发生在 Upgrade/PlanType 读取之前，覆盖整个握手与在线生命周期。
+func (s *WSServer) reserveUser(userID string) bool {
+	if s.maxConnsPerUser <= 0 {
+		return true
+	}
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	if s.userConns == nil {
+		s.userConns = make(map[string]int)
+	}
+	if s.userConns[userID] >= s.maxConnsPerUser {
+		return false
+	}
+	s.userConns[userID]++
+	return true
+}
+
+// releaseUser 释放单用户连接名额（握手失败/连接断开的所有路径均需调用）。
+func (s *WSServer) releaseUser(userID string) {
+	if s.maxConnsPerUser <= 0 {
+		return
+	}
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	if n := s.userConns[userID]; n <= 1 {
+		delete(s.userConns, userID)
+	} else {
+		s.userConns[userID] = n - 1
+	}
+}
+
 func (s *WSServer) reject(w http.ResponseWriter, reason string) {
 	s.rejectStatus(w, http.StatusServiceUnavailable, reason)
 }
@@ -274,10 +309,12 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 单用户最大连接数限制（WS_GATEWAY_MAX_CONNS_PER_USER，默认 10），超限返回 429。
-	if s.maxConnsPerUser > 0 && len(s.hub.UserConns(userID)) >= s.maxConnsPerUser {
+	// 原子预占名额（先占位再 Upgrade/读 PlanType），失败或断开时通过 defer 释放。
+	if !s.reserveUser(userID) {
 		s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
 		return
 	}
+	defer s.releaseUser(userID)
 	var respHeader http.Header
 	if chosenProto != "" {
 		respHeader = http.Header{"Sec-WebSocket-Protocol": []string{chosenProto}}

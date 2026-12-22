@@ -104,6 +104,121 @@ func TestWSServerRejectsPerUserConnectionLimitWith429(t *testing.T) {
 	}
 }
 
+func TestWSServerPerUserLimitConcurrentDialStrictlyCaps(t *testing.T) {
+	const maxPerUser = 3
+	const attempts = 24
+	var rejected atomic.Int32
+	hub := newWSHub()
+	s := NewWSServer(testAuth{uid: "01900000-0000-7000-8000-000000000045"}, testSubs{}, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(100, func() { rejected.Add(1) }).
+		WithMaxConnsPerUser(maxPerUser)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	type dialResult struct {
+		conn *websocket.Conn
+		resp *http.Response
+		err  error
+	}
+	results := make([]dialResult, attempts)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			d := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+			conn, resp, err := d.Dial(wsURL(srv), nil)
+			results[i] = dialResult{conn: conn, resp: resp, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	accepted := make([]*websocket.Conn, 0, maxPerUser)
+	got429 := 0
+	for i, r := range results {
+		if r.err == nil {
+			if r.conn != nil {
+				accepted = append(accepted, r.conn)
+			}
+			continue
+		}
+		if r.resp == nil || r.resp.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("attempt %d: resp=%v err=%v, want 429 or success", i, r.resp, r.err)
+		}
+		got429++
+	}
+	if len(accepted) != maxPerUser {
+		for _, c := range accepted {
+			_ = c.Close()
+		}
+		t.Fatalf("accepted concurrent conns=%d, want exactly %d (concurrent build must not bypass per-user cap)", len(accepted), maxPerUser)
+	}
+	if got429 != attempts-maxPerUser || rejected.Load() != int32(attempts-maxPerUser) {
+		for _, c := range accepted {
+			_ = c.Close()
+		}
+		t.Fatalf("429=%d rejectedCallback=%d, want %d", got429, rejected.Load(), attempts-maxPerUser)
+	}
+
+	// 断开后名额必须释放，可重新建立 maxPerUser 条连接。
+	for _, c := range accepted {
+		_ = c.Close()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	var reopened []*websocket.Conn
+	for time.Now().Before(deadline) {
+		c, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+		if err != nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		reopened = append(reopened, c)
+		if len(reopened) == maxPerUser {
+			break
+		}
+	}
+	if len(reopened) != maxPerUser {
+		for _, c := range reopened {
+			_ = c.Close()
+		}
+		t.Fatalf("reopened conns after close=%d, want %d (slots must be released on disconnect)", len(reopened), maxPerUser)
+	}
+	for _, c := range reopened {
+		_ = c.Close()
+	}
+}
+
+func TestWSServerPerUserReservationReleasedOnUpgradeFailure(t *testing.T) {
+	hub := newWSHub()
+	s := NewWSServer(testAuth{uid: "01900000-0000-7000-8000-000000000046"}, testSubs{}, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil).
+		WithMaxConnsPerUser(1)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	// 鉴权通过但非 WebSocket Upgrade 请求（gorilla 拒绝握手）：预占名额必须释放。
+	resp, err := http.Get(srv.URL + "/ws?token=ok")
+	if err != nil {
+		t.Fatalf("non-upgrade request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		t.Fatal("non-upgrade request unexpectedly upgraded")
+	}
+	if s.ActiveConns() != 0 {
+		t.Fatalf("active conns after failed upgrade=%d, want 0", s.ActiveConns())
+	}
+
+	conn, dialResp, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("dial after failed upgrade should succeed: resp=%v err=%v", dialResp, err)
+	}
+	defer conn.Close()
+}
+
 type markingSubs struct {
 	testSubs
 	mu    sync.Mutex

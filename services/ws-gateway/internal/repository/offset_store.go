@@ -90,18 +90,23 @@ func (s *OffsetStore) SetSlotOffset(ctx context.Context, slot uint32, offset int
 // SetSlotOffsetFenced 带 fencing 校验的 offset 提交：仅当槽位租约仍属于
 // (gatewayID, fencing) 时写入，防止失租旧实例覆盖继任者进度。
 func (s *OffsetStore) SetSlotOffsetFenced(ctx context.Context, slot uint32, gatewayID string, fencing int64, offset int64) error {
-	return s.do(ctx, func(cctx context.Context) error {
-		leaseKey := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
-		res, err := setOffsetFencedScript.Run(cctx, s.r, []string{leaseKey, offsetKey(slot)},
+	leaseKey := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
+	// 熔断器只包裹真实 Redis 调用：业务失租（脚本返回 0）不是依赖故障，
+	// 必须在 breaker 之外判定，避免连续失租误触发共享 ws_gateway_redis 熔断器。
+	var res int
+	err := s.do(ctx, func(cctx context.Context) error {
+		var e error
+		res, e = setOffsetFencedScript.Run(cctx, s.r, []string{leaseKey, offsetKey(slot)},
 			gatewayID, strconv.FormatInt(fencing, 10), offset, offsetTTL.Milliseconds()).Int()
-		if err != nil {
-			return err
-		}
-		if res != 1 {
-			return ErrLeaseNotHeld
-		}
-		return nil
+		return e
 	})
+	if err != nil {
+		return err
+	}
+	if res != 1 {
+		return ErrLeaseNotHeld
+	}
+	return nil
 }
 
 var _ application.RedisOffsetStore = (*OffsetStore)(nil)
