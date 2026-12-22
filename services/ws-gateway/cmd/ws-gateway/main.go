@@ -49,8 +49,14 @@ func main() {
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
 	defer rdb.Close()
 
+	slowDrops := metrics.Counter("ws_slow_consumer_drops_total", "慢消费者队列满丢弃数（按套餐档位与消息类型）", "tier", "msg_type")
+	pushLatency := metrics.Histogram("ws_push_e2e_latency_ms", "行情/告警 WS 下行端到端延迟（毫秒）",
+		[]float64{5, 10, 25, 50, 100, 250, 500, 1000, 1500, 3000, 5000, 10000})
 	hub := application.NewHub(application.NewTotalGauge(
-		metrics.Gauge("ws_connections", "当前实例 WS 在线连接数").WithLabelValues()))
+		metrics.Gauge("ws_connections", "当前实例 WS 在线连接数").WithLabelValues())).
+		WithSlowConsumerMetrics(func(tier, msgType string) {
+			slowDrops.WithLabelValues(tier, msgType).Inc()
+		})
 	quoteFrames := metrics.Counter("ws_quote_frames_total", "行情帧数")
 	alertPushes := metrics.Counter("ws_alert_pushes_total", "告警推送数")
 	klineFrames := metrics.Counter("ws_kline_frames_total", "K 线闭合推送数（B21）")
@@ -138,10 +144,15 @@ func main() {
 	// 鉴权：用户 JWT + 开发者票据（tk_ 前缀，biz /open/v1/ws-ticket 签发，B18-3）
 	auth := transport.NewTicketAuth(transport.NewJWTAuth(cfg.JWTSecret), repository.NewRedisTicketStore(rdb).WithBreaker(redisBreaker))
 	userVip := repository.NewRedisUserVipStore(rdb).WithBreaker(redisBreaker)
+	if cfg.BizEntitlementURL != "" && cfg.HQInternalToken != "" {
+		userVip.WithEntitlementBreaker(repository.NewEntitlementBreaker(resMetrics)).
+			WithEntitlementFallback(cfg.BizEntitlementURL, cfg.HQInternalToken)
+	}
 	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip).
 		WithConnectionLimit(cfg.MaxConns, func() { connsRejected.WithLabelValues().Inc() }).
 		WithMaxConnsPerUser(cfg.MaxConnsPerUser).
 		WithKeepalive(cfg.PingInterval, cfg.ReadTimeout, func() { pingsSent.WithLabelValues().Inc() }).
+		WithPushLatencyMetrics(func(ms float64) { pushLatency.WithLabelValues().Observe(ms) }).
 		WithAllowedOrigins(cfg.AllowedOrigins)
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
 	go application.NewEntitlementReconciler(userVip, hub, cfg.EntitleRecheck, log).Run(runCtx)

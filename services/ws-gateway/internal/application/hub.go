@@ -10,6 +10,19 @@ import (
 	"github.com/hqpush/gate/services/ws-gateway/internal/domain"
 )
 
+// SubAck 订阅确认帧载荷（冻结契约：{"action":"subscribe","count":N}）。
+type SubAck struct {
+	Action string `json:"action"`
+	Count  int    `json:"count"`
+}
+
+// OutFrame 读循环按序排入写循环的控制帧（子订阅确认/pong 等），
+// 经单一通道保证同连接控制帧 FIFO 顺序。
+type OutFrame struct {
+	Type string
+	Data any
+}
+
 // Conn 一条客户端连接的服务端状态。
 type Conn struct {
 	UserID    string
@@ -20,7 +33,8 @@ type Conn struct {
 	KlineSubs *domain.KlinePeriods // K 线周期订阅（channels kline@1m 等）
 	SysCh     chan wsproto.SysData
 	ErrCh     chan wsproto.ErrorData // 非法帧/越权订阅错误提示通道（docs/11 §2.3）
-	PongCh    chan struct{}          // 应用层 ping → pong 帧触发（cap=1 非阻塞）
+	PongCh    chan struct{}          // 应用层 ping → pong 帧触发（cap=1 非阻塞；兼容旧路径）
+	ControlCh chan OutFrame          // 有序列化控制帧（sub_ack / pong client_ts 回显）
 	Done      chan struct{}
 	CloseOnce sync.Once
 	Ent       atomic.Pointer[domain.Entitlement] // B22 行情权益快照（atomic 整值替换：建连 Store，复核器周期更新；读用 Load）
@@ -66,6 +80,29 @@ type Hub struct {
 	symShards  [hubShards]symShard
 	count      atomic.Int64
 	total      *TotalGauge
+	onSlowDrop func(tier, msgType string) // 慢消费者队列满丢弃回调（指标）
+}
+
+// WithSlowConsumerMetrics 注入慢消费者队列满丢弃指标回调（tier=free/vip, msgType=alert/kline）。
+func (h *Hub) WithSlowConsumerMetrics(fn func(tier, msgType string)) *Hub {
+	h.onSlowDrop = fn
+	return h
+}
+
+// connTier 归一化连接套餐档位标签：vip1~vip3 -> vip，其余 -> free。
+func connTier(c *Conn) string {
+	if c != nil {
+		if ent := c.Ent.Load(); ent != nil && ent.IsVip() {
+			return "vip"
+		}
+	}
+	return domain.PlanFree
+}
+
+func (h *Hub) recordSlowDrop(c *Conn, msgType string) {
+	if h.onSlowDrop != nil {
+		h.onSlowDrop(connTier(c), msgType)
+	}
 }
 
 func NewHub(total *TotalGauge) *Hub {
@@ -212,6 +249,7 @@ func (h *Hub) DispatchKlineFrame(symKey string, periodMin int32, frame []byte) i
 		case c.KlineCh <- frame:
 			n++
 		default: // K 线缓冲满：丢旧保新语义下允许跳过（下周期即有新 bar）
+			h.recordSlowDrop(c, "kline")
 		}
 	}
 	return n
@@ -228,6 +266,7 @@ func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
 		default:
 			// 单连接队列满：跳过该连接继续尝试同用户其他连接（多端/多标签页）；
 			// 全部失败返回 false，保留 PENDING 等待补拉。
+			h.recordSlowDrop(c, "alert")
 		}
 	}
 	return delivered

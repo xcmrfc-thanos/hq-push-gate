@@ -3,6 +3,7 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -180,10 +181,11 @@ type WSServer struct {
 	active          atomic.Int64  // 当前占用连接名额数（握手/在线）
 	draining        atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
 
-	userMu         sync.Mutex     // 保护 userConns：单用户名额原子预占（覆盖握手/在线，避免并发 TOCTOU）
-	userConns      map[string]int // userID -> 已占用名额（含正在握手与已在线连接）
-	onReject       func()         // 超限/摘流拒绝连接回调（指标）
-	onPing         func()         // 服务端 ping 发送成功回调（指标）
+	userMu         sync.Mutex       // 保护 userConns：单用户名额原子预占（覆盖握手/在线，避免并发 TOCTOU）
+	userConns      map[string]int   // userID -> 已占用名额（含正在握手与已在线连接）
+	onReject       func()           // 超限/摘流拒绝连接回调（指标）
+	onPing         func()           // 服务端 ping 发送成功回调（指标）
+	onPushLatency  func(ms float64) // 行情/告警下行端到端延迟观测回调（指标）
 	allowedOrigins map[string]struct{}
 	originCheck    func(*http.Request) bool
 
@@ -270,6 +272,12 @@ func (s *WSServer) checkOrigin(r *http.Request) bool {
 		return s.originCheck(r)
 	}
 	return defaultOriginCheck(r)
+}
+
+// WithPushLatencyMetrics 注入行情/告警下行端到端延迟观测回调（毫秒）。
+func (s *WSServer) WithPushLatencyMetrics(fn func(ms float64)) *WSServer {
+	s.onPushLatency = fn
+	return s
 }
 
 // WithKeepalive 设置服务端主动 ping 周期与读超时（pong 续期），onPing 统计发送成功 ping。
@@ -560,6 +568,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		SysCh:     make(chan wsproto.SysData, 8),
 		ErrCh:     make(chan wsproto.ErrorData, 16),
 		PongCh:    make(chan struct{}, 1),
+		ControlCh: make(chan application.OutFrame, 16),
 		Done:      make(chan struct{}),
 	}
 	c.Ent.Store(domain.NewEntitlement(planType))
@@ -638,7 +647,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 			s.log.Warn("frame rate exceeded", "user_id", userID)
 			return // 冻结契约：超过帧速率上限关闭连接
 		}
-		var msg wsproto.ClientMsg
+		var msg clientMsgFrame
 		if err := jsonUnmarshal(data, &msg); err != nil {
 			sendWSError(c, 40001, "invalid json frame")
 			continue
@@ -646,9 +655,10 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		switch msg.Type {
 		case wsproto.TypePing:
 			_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
-			select {
-			case c.PongCh <- struct{}{}:
-			default:
+			if ts, ok := parsePingClientTS(msg.Data); ok {
+				enqueueControl(c, application.OutFrame{Type: wsproto.TypePong, Data: pongData{ClientTS: ts}})
+			} else {
+				enqueueControl(c, application.OutFrame{Type: wsproto.TypePong})
 			}
 		case wsproto.TypeSub:
 			// 逐个登记实际被 Subs 接纳的 symbol（达上限时部分接纳），Hub 反向索引
@@ -696,6 +706,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 					}
 				}
 			}
+			enqueueControl(c, application.OutFrame{Type: typeSubAck, Data: application.SubAck{Action: "subscribe", Count: c.Subs.Len()}})
 		case wsproto.TypeUnsub:
 			valid := make([]string, 0, len(msg.Symbols))
 			for _, sym := range msg.Symbols {
@@ -717,6 +728,7 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 			for _, ch := range msg.Channel {
 				c.KlineSubs.Remove(klinePeriodOf(ch))
 			}
+			enqueueControl(c, application.OutFrame{Type: typeSubAck, Data: application.SubAck{Action: "unsubscribe", Count: c.Subs.Len()}})
 		case wsproto.TypeAck:
 			if msg.DeliveryID != "" {
 				if ta, ok := s.acker.(interface {
@@ -755,6 +767,10 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 		select {
 		case <-c.Done:
 			return
+		case f := <-c.ControlCh:
+			if !s.write(conn, f.Type, f.Data) {
+				return
+			}
 		case <-c.PongCh:
 			if !s.write(conn, wsproto.TypePong, nil) {
 				return
@@ -775,6 +791,7 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 			if !s.write(conn, wsproto.TypeAlert, a) {
 				return
 			}
+			s.observePushLatency(a.TS)
 		case frame := <-c.KlineCh: // 周期闭合 K 线（预编码 JSON 帧，直接发送）
 			if !s.writePreencoded(conn, wsproto.TypeKline, frame) {
 				return
@@ -783,8 +800,13 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 			// 行情定时器仅在自身到期分支重置：任何其他事件都不得推迟/重置行情发送，
 			// 否则高频告警/K线事件会饿死行情帧。
 			quotes := c.Quotes.Drain()
-			if len(quotes) > 0 && !s.write(conn, wsproto.TypeQuote, quotes) {
-				return
+			if len(quotes) > 0 {
+				if !s.write(conn, wsproto.TypeQuote, quotes) {
+					return
+				}
+				for _, q := range quotes {
+					s.observePushLatency(q.TS)
+				}
 			}
 			timer.Reset(c.Ent.Load().QuoteInterval)
 		}
@@ -803,6 +825,18 @@ func (s *WSServer) ping(conn *websocket.Conn) bool {
 	return true
 }
 
+// observePushLatency 记录行情/告警从事件时间到 WS 下行的端到端延迟（毫秒）。
+func (s *WSServer) observePushLatency(tsMs int64) {
+	if s.onPushLatency == nil || tsMs <= 0 {
+		return
+	}
+	ms := float64(time.Now().UnixMilli() - tsMs)
+	if ms < 0 {
+		ms = 0
+	}
+	s.onPushLatency(ms)
+}
+
 func (s *WSServer) write(conn *websocket.Conn, typ string, data any) bool {
 	payload, err := wsproto.Encode(typ, data)
 	if err != nil {
@@ -818,6 +852,49 @@ func (s *WSServer) writePreencoded(conn *websocket.Conn, typ string, payload []b
 		s.log.Info("alert frame written", "bytes", len(payload), "ok", ok)
 	}
 	return ok
+}
+
+// typeSubAck 订阅确认帧类型（冻结契约：{"type":"sub_ack","data":{"action":"subscribe","count":N}}）。
+const typeSubAck = "sub_ack"
+
+// clientMsgFrame 客户端帧：兼容原 ClientMsg 字段并保留 data 原始载荷（ping client_ts）。
+type clientMsgFrame struct {
+	wsproto.ClientMsg
+	Data json.RawMessage `json:"data,omitempty"`
+}
+
+// pongData pong 响应载荷：原样回显 client_ts。
+type pongData struct {
+	ClientTS json.RawMessage `json:"client_ts"`
+}
+
+// parsePingClientTS 提取 ping.data.client_ts 原始 JSON 值；缺失/null 返回 false。
+func parsePingClientTS(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var payload struct {
+		ClientTS json.RawMessage `json:"client_ts"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, false
+	}
+	ts := payload.ClientTS
+	if len(ts) == 0 || strings.TrimSpace(string(ts)) == "null" {
+		return nil, false
+	}
+	return ts, true
+}
+
+// enqueueControl 非阻塞排入控制帧（sub_ack/pong），保持同连接有序写出。
+func enqueueControl(c *application.Conn, f application.OutFrame) {
+	if c == nil || c.ControlCh == nil {
+		return
+	}
+	select {
+	case c.ControlCh <- f:
+	default:
+	}
 }
 
 // symKeyPattern 订阅键白名单：market:symbol（market 为大写枚举，symbol 1..32 位安全字符）。

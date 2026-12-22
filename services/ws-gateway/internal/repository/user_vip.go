@@ -22,6 +22,8 @@ const (
 	userVipBatchSize = 500
 	// userVipCallTimeout 无熔断器时的单次调用超时。
 	userVipCallTimeout = 2 * time.Second
+	// userVipBackfillTTL 回源成功后回填 Redis 的 TTL（与 biz-service VipCache 24h 对齐）。
+	userVipBackfillTTL = 24 * time.Hour
 )
 
 // UserVipStore 权益读取（复核器/建连用）。
@@ -32,8 +34,10 @@ type UserVipStore interface {
 
 // RedisUserVipStore UserVipStore 的 Redis 实现。
 type RedisUserVipStore struct {
-	rdb     *redis.Client
-	breaker *resilience.Breaker
+	rdb        *redis.Client
+	breaker    *resilience.Breaker
+	entFetcher EntitlementFetcher
+	entBreaker *resilience.Breaker
 }
 
 func NewRedisUserVipStore(rdb *redis.Client) *RedisUserVipStore { return &RedisUserVipStore{rdb: rdb} }
@@ -41,6 +45,37 @@ func NewRedisUserVipStore(rdb *redis.Client) *RedisUserVipStore { return &RedisU
 // WithBreaker 注入 Redis 调用熔断/超时保护（docs/13 §三）。
 func (s *RedisUserVipStore) WithBreaker(b *resilience.Breaker) *RedisUserVipStore {
 	s.breaker = b
+	return s
+}
+
+// WithEntitlementBreaker 注入权益回源熔断器（需在 WithEntitlementFallback 前后调用均可）。
+func (s *RedisUserVipStore) WithEntitlementBreaker(b *resilience.Breaker) *RedisUserVipStore {
+	s.entBreaker = b
+	if f, ok := s.entFetcher.(*HTTPEntitlementFetcher); ok && f != nil {
+		f.WithBreaker(b)
+	}
+	return s
+}
+
+// WithEntitlementFallback 启用 Redis 未命中时的内部权益回源（BIZ_ENTITLEMENT_URL + HQ_INTERNAL_TOKEN）。
+// 任一为空时保持未启用；启用后回源请求受 resilience.Breaker（500ms 短超时）保护并回填 Redis。
+func (s *RedisUserVipStore) WithEntitlementFallback(baseURL, token string) *RedisUserVipStore {
+	baseURL = strings.TrimSpace(baseURL)
+	token = strings.TrimSpace(token)
+	if baseURL == "" || token == "" {
+		return s
+	}
+	breaker := s.entBreaker
+	if breaker == nil {
+		breaker = NewEntitlementBreaker(nil)
+	}
+	s.entFetcher = NewHTTPEntitlementFetcher(baseURL, token, breaker)
+	return s
+}
+
+// WithEntitlementFetcher 注入自定义回源实现（单测）。
+func (s *RedisUserVipStore) WithEntitlementFetcher(f EntitlementFetcher) *RedisUserVipStore {
+	s.entFetcher = f
 	return s
 }
 
@@ -62,10 +97,36 @@ func (s *RedisUserVipStore) PlanType(ctx context.Context, uid string) (string, b
 		}
 		return e
 	})
-	if err != nil || v == "" {
+	if err != nil {
 		return "", false
 	}
+	if v == "" {
+		return s.fetchEntitlementFallback(ctx, uid)
+	}
 	return resolveUserVipPlan(v, time.Now())
+}
+
+// fetchEntitlementFallback 缓存未命中时回源真实权益并回填 Redis；未配置/失败/熔断返回 ("", false)
+// 保持既有优雅降级行为。
+func (s *RedisUserVipStore) fetchEntitlementFallback(ctx context.Context, uid string) (string, bool) {
+	if s.entFetcher == nil {
+		return "", false
+	}
+	res, found, err := s.entFetcher.Fetch(ctx, uid)
+	if err != nil || !found || strings.TrimSpace(res.PlanType) == "" {
+		return "", false
+	}
+	planType, expireSec := res.PlanType, res.ExpireUnixSec
+	value := planType + "|" + strconv.FormatInt(expireSec, 10)
+	if expireSec > 0 && time.Unix(expireSec, 0).Before(time.Now()) {
+		// 回源到已过期权益：按既有口径解析为 free（同时回填 free 墓碑避免反复回源）。
+		planType = "free"
+		value = planType + "|0"
+	}
+	_ = s.withGuard(ctx, func(cctx context.Context) error {
+		return s.rdb.Set(cctx, UserVipPrefix+uid, value, userVipBackfillTTL).Err()
+	})
+	return planType, true
 }
 
 // PlanTypesBatch 批量查询用户套餐（MGET 每批 500 键）；返回 map[uid]planType。
@@ -105,16 +166,28 @@ func (s *RedisUserVipStore) PlanTypesBatch(ctx context.Context, userIDs []string
 			continue
 		}
 		now := time.Now()
+		var missing []string
 		for i, raw := range vals {
 			if i >= len(chunk) {
 				break
 			}
 			str, ok := raw.(string)
 			if !ok || str == "" {
+				missing = append(missing, chunk[i])
 				continue
 			}
 			if pt, ok := resolveUserVipPlan(str, now); ok {
 				out[chunk[i]] = pt
+			}
+		}
+		if s.entFetcher != nil {
+			for _, uid := range missing {
+				if ctx.Err() != nil {
+					break
+				}
+				if pt, ok := s.fetchEntitlementFallback(ctx, uid); ok {
+					out[uid] = pt
+				}
 			}
 		}
 	}
