@@ -94,8 +94,12 @@ public class RuleService {
         cur.setCondition(in.getCondition());
         cur.setCooldownSec(in.getCooldownSec() > 0 ? in.getCooldownSec() : cur.getCooldownSec());
         Long newVersion = mapper.updateReturningVersion(cur);
-        cur.setVersion(newVersion != null ? newVersion : cur.getVersion() + 1);
-        outbox(id, "RULE_UPSERT", cur);
+        if (newVersion == null) {
+            throw new NotFoundException("rule not found");
+        }
+        cur.setVersion(newVersion);
+        // 停用态规则被编辑后仍必须保持撤销语义，禁止发 RULE_UPSERT 误激活 Flink 规则。
+        outbox(id, cur.getStatus() == 1 ? "RULE_UPSERT" : "RULE_DELETE", cur);
         return cur;
     }
 
@@ -108,8 +112,11 @@ public class RuleService {
             checkH5Quota(userId);
         }
         Long newVersion = mapper.updateStatus(id, userId, next);
+        if (newVersion == null) {
+            throw new NotFoundException("rule not found");
+        }
         cur.setStatus(next);
-        cur.setVersion(newVersion != null ? newVersion : cur.getVersion() + 1);
+        cur.setVersion(newVersion);
         outbox(id, next == 0 ? "RULE_DELETE" : "RULE_UPSERT", cur);
         return cur;
     }
@@ -117,8 +124,11 @@ public class RuleService {
     @Transactional
     public void delete(String userId, String id) {
         AlertRule cur = get(userId, id);
-        cur.setVersion(cur.getVersion() + 1);
-        mapper.delete(id);
+        Long deletedVersion = mapper.deleteReturningVersion(id, userId);
+        if (deletedVersion == null) {
+            throw new NotFoundException("rule not found");
+        }
+        cur.setVersion(deletedVersion + 1);
         outbox(id, "RULE_DELETE", cur);
     }
 

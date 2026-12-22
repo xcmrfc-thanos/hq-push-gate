@@ -15,6 +15,18 @@ public interface StrategyRadarMapper {
             + "last_run_at AS lastRunAt, last_hit_count AS lastHitCount, last_hits_json AS lastHitsJson, "
             + "created_at AS createdAt, updated_at AS updatedAt";
 
+    /** 当前开市市场（与 StrategyRadarService.isTradingHours 时段一致）：CRYPTO 7x24，A/HK/US 按交易所本地时区。 */
+    String OPEN_MARKET_SQL =
+            "trading_hours_only = 0 OR market = 'CRYPTO' "
+            + "OR (market = 'A_SHARE' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'Asia/Shanghai')) BETWEEN 1 AND 5 "
+            + "AND (((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '09:25' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '11:30') "
+            + "OR ((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '13:00' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '15:00'))) "
+            + "OR (market = 'HK' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'Asia/Hong_Kong')) BETWEEN 1 AND 5 "
+            + "AND (((NOW() AT TIME ZONE 'Asia/Hong_Kong')::time >= TIME '09:30' AND (NOW() AT TIME ZONE 'Asia/Hong_Kong')::time <= TIME '12:00') "
+            + "OR ((NOW() AT TIME ZONE 'Asia/Hong_Kong')::time >= TIME '13:00' AND (NOW() AT TIME ZONE 'Asia/Hong_Kong')::time <= TIME '16:00'))) "
+            + "OR (market = 'US' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'America/New_York')) BETWEEN 1 AND 5 "
+            + "AND ((NOW() AT TIME ZONE 'America/New_York')::time >= TIME '09:30' AND (NOW() AT TIME ZONE 'America/New_York')::time <= TIME '16:00'))";
+
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE user_id = #{userId} ORDER BY id DESC LIMIT 100")
     List<StrategyRadar> listByUser(@Param("userId") String userId);
 
@@ -24,14 +36,19 @@ public interface StrategyRadarMapper {
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE status = 1 ORDER BY id ASC LIMIT 500")
     List<StrategyRadar> listActive();
 
-    /** 按到期时间优先拉取待扫描雷达（每批 limit，避免 >500 饥饿与全局大锁）。 */
+    /**
+     * 按到期时间优先拉取待扫描雷达（每批 limit，避免 >500 饥饿与全局大锁）。
+     * trading_hours_only 规则在 DB 侧按市场交易时段过滤，避免休市市场长期占满 LIMIT 饿死开市市场。
+     */
     @Select("SELECT " + COLS + " FROM strategy_radar "
             + "WHERE status = 1 AND (last_run_at IS NULL OR last_run_at + (interval_sec || ' seconds')::interval <= NOW()) "
+            + "AND (" + OPEN_MARKET_SQL + ") "
             + "ORDER BY last_run_at ASC NULLS FIRST, id ASC LIMIT #{limit}")
     List<StrategyRadar> listDueActive(@Param("limit") int limit);
 
-    /** 无 Redis 时按 radar_trigger_log 判定标的冷却（symbols_json 包含该 symbol）。 */
+    /** 无 Redis 时按 radar_trigger_log 判定标的冷却（仅入池事件，symbols_json 为对象数组 [{"symbol":"..."}]）。 */
     @Select("SELECT COUNT(*) FROM radar_trigger_log WHERE radar_id = #{radarId} "
+            + "AND event_type = 'radar_enter' "
             + "AND triggered_at > NOW() - make_interval(secs => #{cooldownSec}) "
             + "AND symbols_json @> CAST(#{symbolJson} AS jsonb)")
     int recentCooldownCount(@Param("radarId") String radarId, @Param("symbolJson") String symbolJson,

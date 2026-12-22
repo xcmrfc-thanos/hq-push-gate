@@ -7,6 +7,8 @@ import com.hqpush.biz.domain.AlertRuleMapper;
 import com.hqpush.biz.domain.OutboxEvent;
 import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.domain.UserVipMapper;
+import org.apache.ibatis.annotations.Options;
+import org.apache.ibatis.annotations.Select;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -190,9 +192,10 @@ class RuleServiceTest {
     void deleteWritesFullRuleDeleteWithNextVersion() throws Exception {
         AlertRule cur = rule(5, 1);
         when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.deleteReturningVersion(RID, UID)).thenReturn(5L);
 
         svc.delete(UID, RID);
-        verify(mapper).delete(RID);
+        verify(mapper).deleteReturningVersion(RID, UID);
         OutboxEvent e = captureSingleOutbox();
         assertEquals("RULE_DELETE", e.getEventType());
         assertEquals("rule:" + RID + ":v6", e.getEventKey());
@@ -204,6 +207,81 @@ class RuleServiceTest {
         assertEquals("PRICE_ABOVE", p.get("ruleType").asText());
         assertTrue(p.get("condition").asText().contains("threshold"));
         assertEquals(60, p.get("cooldownSec").asInt());
+    }
+
+    @Test
+    void updateDisabledRuleEmitsDeleteNotUpsertWithReturnedVersion() throws Exception {
+        AlertRule cur = rule(7, 0);
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.updateReturningVersion(any(AlertRule.class))).thenReturn(8L);
+        AlertRule in = new AlertRule();
+        in.setCondition("{\"threshold\":1700}");
+        in.setCooldownSec(30);
+
+        AlertRule updated = svc.update(UID, RID, in);
+        assertEquals(8L, updated.getVersion());
+        assertEquals(0, updated.getStatus());
+        OutboxEvent e = captureSingleOutbox();
+        assertEquals("RULE_DELETE", e.getEventType());
+        assertEquals("rule:" + RID + ":v8", e.getEventKey());
+        JsonNode p = payloadOf(e);
+        assertEquals(8, p.get("version").asLong());
+        assertEquals("DELETE", p.get("op").asText());
+        assertEquals("A_SHARE", p.get("market").asText());
+        assertEquals("600519", p.get("symbol").asText());
+        assertEquals("PRICE_ABOVE", p.get("ruleType").asText());
+        assertTrue(p.get("condition").asText().contains("1700"));
+        assertEquals(30, p.get("cooldownSec").asInt());
+    }
+
+    @Test
+    void updateThrowsNotFoundAndSkipsOutboxWhenReturningNull() {
+        AlertRule cur = rule(3, 1);
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.updateReturningVersion(any(AlertRule.class))).thenReturn(null);
+        AlertRule in = new AlertRule();
+        in.setCooldownSec(60);
+
+        assertThrows(RuleService.NotFoundException.class, () -> svc.update(UID, RID, in));
+        verify(mapper, never()).insertOutbox(any());
+    }
+
+    @Test
+    void updateStatusThrowsNotFoundAndSkipsOutboxWhenReturningNull() {
+        AlertRule cur = rule(3, 1);
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.updateStatus(RID, UID, 0)).thenReturn(null);
+
+        assertThrows(RuleService.NotFoundException.class, () -> svc.updateStatus(UID, RID, 0));
+        verify(mapper, never()).insertOutbox(any());
+    }
+
+    @Test
+    void deleteThrowsNotFoundAndSkipsOutboxWhenRowVanished() {
+        AlertRule cur = rule(5, 1);
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.deleteReturningVersion(RID, UID)).thenReturn(null);
+
+        assertThrows(RuleService.NotFoundException.class, () -> svc.delete(UID, RID));
+        verify(mapper, never()).insertOutbox(any());
+    }
+
+    @Test
+    void mapperUpdateDeleteSqlUsesUserScopeReturningAndCacheRefresh() throws Exception {
+        var updateM = AlertRuleMapper.class.getMethod("updateReturningVersion", AlertRule.class);
+        var statusM = AlertRuleMapper.class.getMethod("updateStatus", String.class, String.class, int.class);
+        var deleteM = AlertRuleMapper.class.getMethod("deleteReturningVersion", String.class, String.class);
+        for (var m : new java.lang.reflect.Method[]{updateM, statusM, deleteM}) {
+            Options opts = m.getAnnotation(Options.class);
+            assertNotNull(opts);
+            assertEquals(Options.FlushCachePolicy.TRUE, opts.flushCache());
+            assertFalse(opts.useCache());
+            String sql = String.join(" ", m.getAnnotation(Select.class).value());
+            assertTrue(sql.contains("user_id = #{userId}"), sql);
+            assertTrue(sql.contains("RETURNING version"), sql);
+        }
+        assertTrue(String.join(" ", deleteM.getAnnotation(Select.class).value())
+                .contains("AND user_id = #{userId}"));
     }
 
     @Test

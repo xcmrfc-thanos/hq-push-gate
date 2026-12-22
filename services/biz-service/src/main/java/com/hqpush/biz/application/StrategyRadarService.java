@@ -428,7 +428,9 @@ public class StrategyRadarService {
             }
         }
         try {
-            return mapper.recentCooldownCount(radar.getId(), toJson(List.of(symbol)), cd) > 0;
+            // 与 radar_trigger_log.symbols_json 实际 schema 对齐：[{"symbol":"600519"}]，而非字符串数组。
+            String symbolJson = toJson(List.of(Map.of("symbol", symbol)));
+            return mapper.recentCooldownCount(radar.getId(), symbolJson, cd) > 0;
         } catch (Exception e) {
             log.debug("PG cooldown check failed radar={}: {}", radar.getId(), e.getMessage());
             return false;

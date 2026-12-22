@@ -4,6 +4,7 @@ import com.hqpush.biz.domain.RadarTriggerLog;
 import com.hqpush.biz.domain.StrategyRadar;
 import com.hqpush.biz.domain.StrategyRadarMapper;
 import com.hqpush.biz.domain.WebhookEndpoint;
+import org.apache.ibatis.annotations.Select;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -208,7 +209,7 @@ class StrategyRadarServiceTest {
     @Test
     void cooldownSkipsSymbolStillInCooldownWindow() {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
-        when(mapper.recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), contains("600519"), eq(60)))
+        when(mapper.recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), eq("[{\"symbol\":\"600519\"}]"), eq(60)))
                 .thenReturn(1);
         AtomicInteger pushCalls = new AtomicInteger();
         StrategyRadarService svc = new StrategyRadarService(
@@ -223,7 +224,31 @@ class StrategyRadarServiceTest {
         StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
         assertFalse(out.pushed());
         assertEquals(0, pushCalls.get());
+        verify(mapper).recentCooldownCount("01900000-0000-7000-8000-000000000010",
+                "[{\"symbol\":\"600519\"}]", 60);
         verify(mapper, never()).insertLog(any());
+    }
+
+    @Test
+    void cooldownQueryUsesObjectArraySchemaAndRadarEnterEvent() throws Exception {
+        Select sel = StrategyRadarMapper.class
+                .getMethod("recentCooldownCount", String.class, String.class, int.class)
+                .getAnnotation(Select.class);
+        String sql = String.join(" ", sel.value());
+        assertTrue(sql.contains("event_type = 'radar_enter'"), sql);
+        assertTrue(sql.contains("symbols_json @> CAST(#{symbolJson} AS jsonb)"), sql);
+
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5)),
+                payload -> Map.of("code", 0), false);
+        StrategyRadar r = sampleRadar("[]");
+        r.setCooldownSec(60);
+        svc.evaluate(r, false);
+        ArgumentCaptor<String> jsonCap = ArgumentCaptor.forClass(String.class);
+        verify(mapper).recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), jsonCap.capture(), eq(60));
+        assertEquals("[{\"symbol\":\"600519\"}]", jsonCap.getValue());
     }
 
     @Test
@@ -317,5 +342,44 @@ class StrategyRadarServiceTest {
         assertFalse(StrategyRadarService.isTradingHours("HK", sat));
         assertFalse(StrategyRadarService.isTradingHours("US", sat));
         assertTrue(StrategyRadarService.isTradingHours("CRYPTO", sat));
+    }
+
+    @Test
+    void listDueActiveFiltersClosedMarketsInSqlToPreventStarvation() throws Exception {
+        Select sel = StrategyRadarMapper.class
+                .getMethod("listDueActive", int.class).getAnnotation(Select.class);
+        String sql = String.join(" ", sel.value());
+        assertTrue(sql.contains("trading_hours_only = 0 OR market = 'CRYPTO'"), sql);
+        assertTrue(sql.contains("market = 'A_SHARE'") && sql.contains("Asia/Shanghai"), sql);
+        assertTrue(sql.contains("market = 'HK'") && sql.contains("Asia/Hong_Kong"), sql);
+        assertTrue(sql.contains("market = 'US'") && sql.contains("America/New_York"), sql);
+        assertTrue(sql.contains("ORDER BY last_run_at ASC NULLS FIRST, id ASC LIMIT #{limit}"), sql);
+    }
+
+    @Test
+    void pollDueRadarsSkipsClosedMarketTradingHoursOnlyRadars() {
+        String closedMarket = List.of("A_SHARE", "HK", "US").stream()
+                .filter(m -> !StrategyRadarService.isTradingHours(m))
+                .findFirst().orElseThrow();
+
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadar closed = sampleRadar("[]");
+        closed.setId("closed-market");
+        closed.setMarket(closedMarket);
+        closed.setTradingHoursOnly(1);
+        StrategyRadar alwaysOn = sampleRadar("[]");
+        alwaysOn.setId("always-on");
+        alwaysOn.setMarket("CRYPTO");
+        alwaysOn.setTradingHoursOnly(1);
+        when(mapper.listDueActive(200)).thenReturn(List.of(closed, alwaysOn));
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(),
+                payload -> Map.of("code", 0), true);
+
+        svc.pollDueRadars();
+        verify(mapper, never()).updateRunState(eq("closed-market"), anyInt(), anyString());
+        verify(mapper).updateRunState(eq("always-on"), anyInt(), anyString());
+        verify(mapper).listDueActive(200);
     }
 }

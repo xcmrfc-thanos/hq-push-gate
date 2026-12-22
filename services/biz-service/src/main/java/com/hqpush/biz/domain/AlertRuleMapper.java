@@ -32,14 +32,18 @@ public interface AlertRuleMapper {
     @Select("UPDATE alert_rule SET \"condition\" = CAST(#{condition} AS jsonb), cooldown_sec = #{cooldownSec}, " +
             "rule_type = #{ruleType}, market = #{market}, symbol = #{symbol}, " +
             "version = version + 1 WHERE id = #{id} AND user_id = #{userId} RETURNING version")
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     Long updateReturningVersion(AlertRule rule);
 
     @Select("UPDATE alert_rule SET status = #{status}, version = version + 1 " +
             "WHERE id = #{id} AND user_id = #{userId} RETURNING version")
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     Long updateStatus(@Param("id") String id, @Param("userId") String userId, @Param("status") int status);
 
-    @Delete("DELETE FROM alert_rule WHERE id = #{id}")
-    int delete(@Param("id") String id);
+    /** 删除规则并按 user_id 兜底归属；返回被删行版本（调用方据此递增 outbox 版本）。 */
+    @Select("DELETE FROM alert_rule WHERE id = #{id} AND user_id = #{userId} RETURNING version")
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
+    Long deleteReturningVersion(@Param("id") String id, @Param("userId") String userId);
 
     /** 配额串行化：在事务内对 "user" 行加行锁，同一用户的并发建规则请求串行执行（防 COUNT-then-INSERT 竞争）。 */
     @Select("SELECT id FROM \"user\" WHERE id = #{userId} FOR UPDATE")
