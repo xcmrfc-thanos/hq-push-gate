@@ -12,6 +12,12 @@ export const useRadars = () =>
 export const useCreateRadar = () =>
   useInvalidatingMutation((input: CreateRadarInput) => api.createRadar(input), [queryKeys.radars()]);
 
+export const useUpdateRadar = () =>
+  useInvalidatingMutation(
+    ({ id, input }: { id: string; input: CreateRadarInput }) => api.updateRadar(id, input),
+    [queryKeys.radars()],
+  );
+
 export const useToggleRadar = () =>
   useInvalidatingMutation(
     ({ id, status }: { id: string; status: number }) => api.updateRadarStatus(id, status),

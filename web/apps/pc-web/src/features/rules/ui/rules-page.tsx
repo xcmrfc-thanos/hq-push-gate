@@ -1,137 +1,373 @@
-import { type AlertRule, DEMO_SYMBOLS, describeCondition, MARKETS, marketLabel } from "@hq/shared";
-import { aiMetaQuery } from "@hq/web-core";
+import { type AlertRule, describeCondition, MARKETS, marketLabel, type WebhookEndpointView } from "@hq/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Card, Empty, Form, InputNumber, Popconfirm, Select, Switch, Table } from "antd";
-import { useMemo } from "react";
+import {
+  AutoComplete,
+  Button,
+  Card,
+  Empty,
+  Form,
+  InputNumber,
+  Popconfirm,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import { useDeferredValue, useMemo, useState } from "react";
+import { useHookEndpoints } from "@/features/hooks";
 import { api } from "@/shared/api";
 import { useNotify } from "@/shared/ui/notify";
-import { useCreateRule, useDeleteRule, useRules, useUpdateRuleStatus } from "../api/rules";
+import { useCreateRule, useDeleteRule, useRules, useUpdateRule, useUpdateRuleStatus } from "../api/rules";
+import {
+  buildRulePayload,
+  COMPOSITE_LEAF_OPTIONS,
+  type CompositeLeafKind,
+  PCT_DIRECTION_OPTIONS,
+  parseRuleToForm,
+  RULE_CONDITION_OPTIONS,
+  type RuleConditionKind,
+  type RuleFormValues,
+  toSymbolOptions,
+} from "../lib/rule-condition";
 
-const FALLBACK_RULE_TYPES = [
-  { value: "PRICE_ABOVE", label: "价格高于" },
-  { value: "PRICE_BELOW", label: "价格低于" },
-  { value: "PRICE_RANGE", label: "价格区间" },
-  { value: "PCT_CHANGE", label: "涨跌幅超过" },
-  { value: "INDICATOR", label: "成交量突破" },
-];
+type FieldPrefix = (string | number)[] | undefined;
 
-interface CreateForm {
-  market: string;
-  symbol: string;
-  ruleType: string;
-  threshold?: number;
-  low?: number;
-  high?: number;
-  cooldownSec?: number;
+function fieldName(prefix: FieldPrefix, name: string) {
+  return prefix ? [...prefix, name] : name;
 }
 
-function toCondition(v: CreateForm): Record<string, unknown> {
-  if (v.ruleType === "PRICE_RANGE") return { low: v.low, high: v.high };
-  // T0 实时子集：仅 INDICATOR/VOLUME（ADR-042 §8 映射口径）
-  if (v.ruleType === "INDICATOR") return { indicator: "VOLUME", op: ">", value: v.threshold };
-  return { threshold: v.threshold };
+/** 按条件类型渲染对应参数输入（顶层与组合子条件共用）。 */
+function ConditionFields({
+  prefix,
+  kind,
+}: {
+  prefix?: FieldPrefix;
+  kind: RuleConditionKind | CompositeLeafKind | undefined;
+}) {
+  switch (kind) {
+    case "PRICE_ABOVE":
+    case "PRICE_BELOW":
+      return (
+        <Form.Item name={fieldName(prefix, "threshold")} rules={[{ required: true, message: "请输入价格阈值" }]}>
+          <InputNumber placeholder="价格阈值" min={0} style={{ width: 130 }} />
+        </Form.Item>
+      );
+    case "PRICE_RANGE":
+      return (
+        <>
+          <Form.Item name={fieldName(prefix, "low")} rules={[{ required: true, message: "下限" }]}>
+            <InputNumber placeholder="下限" min={0} style={{ width: 110 }} />
+          </Form.Item>
+          <Form.Item
+            name={fieldName(prefix, "high")}
+            dependencies={[fieldName(prefix, "low")]}
+            rules={[
+              { required: true, message: "上限" },
+              ({ getFieldValue }) => ({
+                validator: (_, v) => {
+                  const low = getFieldValue(fieldName(prefix, "low"));
+                  return v == null || low == null || v > low
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("上限需大于下限"));
+                },
+              }),
+            ]}
+          >
+            <InputNumber placeholder="上限" min={0} style={{ width: 110 }} />
+          </Form.Item>
+        </>
+      );
+    case "PCT_CHANGE":
+      return (
+        <>
+          <Form.Item
+            name={fieldName(prefix, "threshold")}
+            rules={[
+              { required: true, message: "请输入涨跌幅阈值" },
+              {
+                validator: (_, v) =>
+                  v == null || (v !== 0 && Math.abs(v) <= 100)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("阈值需在 -100~100 且不为 0")),
+              },
+            ]}
+          >
+            <InputNumber placeholder="涨跌幅阈值(%)" min={-100} max={100} style={{ width: 140 }} />
+          </Form.Item>
+          <Form.Item name={fieldName(prefix, "direction")} initialValue={prefix ? undefined : "both"}>
+            <Select
+              placeholder="方向"
+              allowClear={!!prefix}
+              style={{ width: 96 }}
+              options={PCT_DIRECTION_OPTIONS}
+              aria-label="涨跌方向"
+            />
+          </Form.Item>
+        </>
+      );
+    case "VOLUME_ABOVE":
+    case "VOLUME_BELOW":
+      return (
+        <Form.Item name={fieldName(prefix, "value")} rules={[{ required: true, message: "请输入成交量阈值" }]}>
+          <InputNumber placeholder="成交量阈值" min={0} style={{ width: 150 }} />
+        </Form.Item>
+      );
+    case "AMOUNT_ABOVE":
+      return (
+        <Form.Item name={fieldName(prefix, "value")} rules={[{ required: true, message: "请输入成交额阈值" }]}>
+          <InputNumber placeholder="成交额阈值(元)" min={0} style={{ width: 160 }} />
+        </Form.Item>
+      );
+    case "PCT_RANGE":
+      return (
+        <>
+          <Form.Item name={fieldName(prefix, "lowPct")} rules={[{ required: true, message: "最低涨跌幅" }]}>
+            <InputNumber placeholder="最低%" min={-100} max={100} style={{ width: 100 }} />
+          </Form.Item>
+          <Form.Item
+            name={fieldName(prefix, "highPct")}
+            dependencies={[fieldName(prefix, "lowPct")]}
+            rules={[
+              { required: true, message: "最高涨跌幅" },
+              ({ getFieldValue }) => ({
+                validator: (_, v) => {
+                  const low = getFieldValue(fieldName(prefix, "lowPct"));
+                  return v == null || low == null || v > low
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("最高需大于最低"));
+                },
+              }),
+            ]}
+          >
+            <InputNumber placeholder="最高%" min={-100} max={100} style={{ width: 100 }} />
+          </Form.Item>
+          <Form.Item name={fieldName(prefix, "direction")}>
+            <Select
+              placeholder="方向"
+              allowClear
+              style={{ width: 96 }}
+              options={PCT_DIRECTION_OPTIONS}
+              aria-label="区间方向"
+            />
+          </Form.Item>
+        </>
+      );
+    default:
+      return null;
+  }
 }
 
-/** 规则类型选项由 /ai/meta 驱动（rule_type 去重），元数据不可达时回退本地清单。 */
-function useRuleTypes() {
-  const meta = useQuery(aiMetaQuery(api));
-  return useMemo(() => {
-    if (!meta.data) return FALLBACK_RULE_TYPES;
-    const seen = new Map<string, string>();
-    for (const t of meta.data.query_types) {
-      if (t.rule_type) seen.set(t.rule_type, t.label);
-    }
-    if (seen.has("INDICATOR")) seen.set("INDICATOR", "成交量突破");
-    return Array.from(seen, ([value, label]) => ({ value, label }));
-  }, [meta.data]);
+function CompositeItemsEditor() {
+  return (
+    <Form.List name="compositeItems">
+      {(fields, { add, remove }) => (
+        <Space orientation="vertical" size={6} style={{ width: "100%" }}>
+          {fields.map((field) => (
+            <Space key={field.key} wrap size={4} align="start">
+              <Form.Item
+                name={[field.name, "kind"]}
+                rules={[{ required: true, message: "选择子条件" }]}
+                style={{ marginBottom: 0 }}
+              >
+                <Select style={{ width: 140 }} options={COMPOSITE_LEAF_OPTIONS} aria-label="子条件类型" />
+              </Form.Item>
+              <Form.Item
+                noStyle
+                shouldUpdate={(a, b) => a.compositeItems?.[field.name]?.kind !== b.compositeItems?.[field.name]?.kind}
+              >
+                {({ getFieldValue }) => (
+                  <ConditionFields
+                    prefix={["compositeItems", field.name]}
+                    kind={getFieldValue(["compositeItems", field.name, "kind"]) as CompositeLeafKind | undefined}
+                  />
+                )}
+              </Form.Item>
+              <Button size="small" danger type="text" onClick={() => remove(field.name)}>
+                删除
+              </Button>
+            </Space>
+          ))}
+          <Button size="small" type="dashed" onClick={() => add({ kind: "PRICE_ABOVE" })}>
+            + 组合子条件
+          </Button>
+        </Space>
+      )}
+    </Form.List>
+  );
+}
+
+function endpointLabels(ids: string[], endpoints: WebhookEndpointView[] | undefined) {
+  if (ids.length === 0) return <Typography.Text type="secondary">默认渠道</Typography.Text>;
+  const byId = new Map((endpoints ?? []).map((ep) => [ep.id, ep]));
+  return (
+    <Space size={4} wrap>
+      {ids.map((id) => (
+        <Tag key={id} color="geekblue">
+          {byId.get(id)?.name ?? id}
+        </Tag>
+      ))}
+    </Space>
+  );
 }
 
 export function RulesPage() {
-  const [form] = Form.useForm<CreateForm>();
+  const [form] = Form.useForm<RuleFormValues>();
   const notify = useNotify();
-  const ruleTypes = useRuleTypes();
   const rules = useRules();
+  const endpoints = useHookEndpoints();
   const create = useCreateRule();
+  const update = useUpdateRule();
   const updateStatus = useUpdateRuleStatus();
   const remove = useDeleteRule();
+  const [editing, setEditing] = useState<AlertRule | null>(null);
+  const [symbolKeyword, setSymbolKeyword] = useState("");
+  const deferredKeyword = useDeferredValue(symbolKeyword.trim());
+  const kind = Form.useWatch("kind", form);
+  const market = Form.useWatch("market", form) ?? "A_SHARE";
 
-  const onCreate = (v: CreateForm) =>
-    create.mutate(
-      {
-        market: v.market,
-        symbol: v.symbol,
-        ruleType: v.ruleType,
-        condition: JSON.stringify(toCondition(v)),
-        cooldownSec: v.cooldownSec ?? 60,
-        status: 1,
-      },
-      {
-        onSuccess: () => {
-          notify.success("规则已创建（经 outbox 广播到 Flink）");
-          form.resetFields();
+  const symbolSearch = useQuery({
+    queryKey: ["quote", "search", market, deferredKeyword] as const,
+    queryFn: ({ signal }) => api.searchQuotes(deferredKeyword, market, { signal }),
+    enabled: deferredKeyword.length > 0,
+    staleTime: 60_000,
+  });
+  const symbolOptions = useMemo(() => toSymbolOptions(symbolSearch.data ?? []), [symbolSearch.data]);
+  const endpointOptions = useMemo(
+    () =>
+      (endpoints.data ?? [])
+        .filter((ep) => ep.enabled !== false)
+        .map((ep) => ({ value: ep.id, label: `${ep.name}（${ep.endpointType}）` })),
+    [endpoints.data],
+  );
+
+  const resetForm = () => {
+    setEditing(null);
+    setSymbolKeyword("");
+    form.resetFields();
+  };
+
+  const startEdit = (rule: AlertRule) => {
+    setEditing(rule);
+    setSymbolKeyword("");
+    form.setFieldsValue(parseRuleToForm(rule));
+  };
+
+  const onSubmit = (v: RuleFormValues) => {
+    const payload = buildRulePayload(v, editing);
+    if (editing?.id) {
+      update.mutate(
+        { id: editing.id, rule: payload },
+        {
+          onSuccess: () => {
+            notify.success("规则已更新（经 outbox 广播到 Flink）");
+            resetForm();
+          },
+          onError: (e) => notify.error(e),
         },
-        onError: (e) => notify.error(e),
+      );
+      return;
+    }
+    create.mutate(payload, {
+      onSuccess: () => {
+        notify.success("规则已创建（经 outbox 广播到 Flink）");
+        resetForm();
       },
-    );
+      onError: (e) => notify.error(e),
+    });
+  };
+
+  const saving = create.isPending || update.isPending;
 
   return (
-    <Card title="预警规则">
-      <Form<CreateForm>
+    <Card
+      title={editing ? `编辑预警规则${editing.symbol ? ` · ${editing.symbol}` : ""}` : "预警规则"}
+      extra={
+        editing && (
+          <Button size="small" onClick={resetForm}>
+            取消编辑
+          </Button>
+        )
+      }
+    >
+      <Form<RuleFormValues>
         form={form}
         layout="inline"
-        onFinish={onCreate}
+        onFinish={onSubmit}
         style={{ marginBottom: 16, rowGap: 8 }}
-        initialValues={{ market: "A_SHARE", ruleType: "PRICE_ABOVE", cooldownSec: 60 }}
+        initialValues={{
+          market: "A_SHARE",
+          kind: "PRICE_ABOVE",
+          direction: "both",
+          compositeMode: "all",
+          cooldownSec: 60,
+        }}
       >
         <Form.Item name="market" rules={[{ required: true }]}>
           <Select style={{ width: 100 }} options={MARKETS.map((m) => ({ value: m, label: marketLabel(m) }))} />
         </Form.Item>
-        <Form.Item name="symbol" rules={[{ required: true, message: "请选择代码" }]}>
-          <Select
-            style={{ width: 130 }}
-            placeholder="代码"
-            showSearch
-            options={DEMO_SYMBOLS.map((s) => ({ value: s, label: s }))}
+        <Form.Item
+          name="symbol"
+          rules={[{ required: true, whitespace: true, message: "请输入或选择股票代码" }]}
+          normalize={(v: string | undefined) => (typeof v === "string" ? v.trim().toUpperCase() : v)}
+        >
+          <AutoComplete
+            style={{ width: 170 }}
+            placeholder="输入代码/名称搜索"
+            allowClear
+            options={symbolOptions}
+            onSearch={setSymbolKeyword}
+            onChange={(v: string) => {
+              if (typeof v === "string") setSymbolKeyword(v.trim());
+            }}
+            filterOption={false}
+            notFoundContent={symbolSearch.isFetching ? "搜索中..." : undefined}
           />
         </Form.Item>
-        <Form.Item name="ruleType" rules={[{ required: true }]}>
-          <Select style={{ width: 150 }} options={ruleTypes} />
+        <Form.Item name="kind" rules={[{ required: true }]}>
+          <Select style={{ width: 165 }} options={RULE_CONDITION_OPTIONS} aria-label="规则条件类型" />
         </Form.Item>
-        <Form.Item noStyle shouldUpdate={(a, b) => a.ruleType !== b.ruleType}>
+        <Form.Item noStyle shouldUpdate={(a, b) => a.kind !== b.kind}>
           {({ getFieldValue }) =>
-            getFieldValue("ruleType") === "PRICE_RANGE" ? (
-              <>
-                <Form.Item name="low" rules={[{ required: true, message: "下限" }]}>
-                  <InputNumber placeholder="下限" min={0} />
-                </Form.Item>
-                <Form.Item
-                  name="high"
-                  dependencies={["low"]}
-                  rules={[
-                    { required: true, message: "上限" },
-                    ({ getFieldValue: get }) => ({
-                      validator: (_, v) =>
-                        v == null || v > (get("low") ?? Number.NEGATIVE_INFINITY)
-                          ? Promise.resolve()
-                          : Promise.reject(new Error("上限需大于下限")),
-                    }),
-                  ]}
-                >
-                  <InputNumber placeholder="上限" min={0} />
-                </Form.Item>
-              </>
-            ) : (
-              <Form.Item name="threshold" rules={[{ required: true, message: "阈值" }]}>
-                <InputNumber placeholder="阈值" min={0} />
+            getFieldValue("kind") === "COMPOSITE" ? (
+              <Form.Item label="组合方式" style={{ marginBottom: 8 }}>
+                <Space orientation="vertical" size={4} style={{ width: "100%" }}>
+                  <Form.Item name="compositeMode" noStyle initialValue="all">
+                    <Radio.Group
+                      optionType="button"
+                      buttonStyle="solid"
+                      options={[
+                        { value: "all", label: "满足全部（且）" },
+                        { value: "any", label: "满足任一（或）" },
+                      ]}
+                    />
+                  </Form.Item>
+                  <CompositeItemsEditor />
+                </Space>
               </Form.Item>
+            ) : (
+              <ConditionFields kind={kind} />
             )
           }
         </Form.Item>
         <Form.Item name="cooldownSec">
           <InputNumber placeholder="冷却(秒)" min={0} style={{ width: 110 }} />
         </Form.Item>
-        <Button type="primary" htmlType="submit" loading={create.isPending}>
-          新增
+        <Form.Item name="endpointIds" style={{ minWidth: 220 }}>
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="绑定 Hook 端点（可选多选）"
+            options={endpointOptions}
+            loading={endpoints.isLoading}
+            optionFilterProp="label"
+            aria-label="绑定多端点"
+          />
+        </Form.Item>
+        <Button type="primary" htmlType="submit" loading={saving}>
+          {editing ? "保存修改" : "新增"}
         </Button>
       </Form>
 
@@ -139,7 +375,12 @@ export function RulesPage() {
         rowKey="id"
         size="middle"
         loading={rules.isPending}
-        pagination={false}
+        pagination={{
+          pageSize: 8,
+          showSizeChanger: true,
+          pageSizeOptions: [8, 16, 32],
+          showTotal: (total) => `共 ${total} 条规则`,
+        }}
         locale={{
           emptyText: rules.isError ? (
             <Empty description="规则加载失败">
@@ -156,7 +397,7 @@ export function RulesPage() {
           {
             title: "类型",
             dataIndex: "ruleType",
-            render: (t: string) => ruleTypes.find((x) => x.value === t)?.label ?? t,
+            render: (t: string) => RULE_CONDITION_OPTIONS.find((x) => x.value === t)?.label ?? t,
           },
           {
             title: "条件",
@@ -169,6 +410,15 @@ export function RulesPage() {
               } catch {
                 return c;
               }
+            },
+          },
+          {
+            title: "绑定端点",
+            dataIndex: "endpointIdsJson",
+            width: 180,
+            render: (_: string, r) => {
+              const formValue = parseRuleToForm(r);
+              return endpointLabels(formValue.endpointIds ?? [], endpoints.data);
             },
           },
           { title: "冷却(秒)", dataIndex: "cooldownSec" },
@@ -189,23 +439,29 @@ export function RulesPage() {
           },
           {
             title: "操作",
+            width: 150,
             render: (_, r) => (
-              <Popconfirm
-                title="删除该规则？"
-                okButtonProps={{ danger: true }}
-                onConfirm={() =>
-                  r.id != null
-                    ? remove.mutateAsync(r.id).then(
-                        () => notify.success("规则已删除"),
-                        (e) => notify.error(e),
-                      )
-                    : undefined
-                }
-              >
-                <Button danger size="small">
-                  删除
+              <Space size={4}>
+                <Button size="small" onClick={() => startEdit(r)}>
+                  编辑
                 </Button>
-              </Popconfirm>
+                <Popconfirm
+                  title="删除该规则？"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() =>
+                    r.id != null
+                      ? remove.mutateAsync(r.id).then(
+                          () => notify.success("规则已删除"),
+                          (e) => notify.error(e),
+                        )
+                      : undefined
+                  }
+                >
+                  <Button danger size="small">
+                    删除
+                  </Button>
+                </Popconfirm>
+              </Space>
             ),
           },
         ]}

@@ -6,26 +6,30 @@ import {
   type WebhookEndpointInput,
   type WebhookEndpointView,
 } from "@hq/shared";
+import { errorMessage } from "@hq/web-core";
 import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Descriptions,
   Drawer,
   Empty,
   Form,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tabs,
   Tag,
   Typography,
 } from "antd";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { describeScreenFilters, parseScreenFilters } from "@/shared/lib/screen-filters";
 import { useNotify } from "@/shared/ui/notify";
 import {
@@ -46,14 +50,29 @@ import {
   useToggleRadar,
   useUpdateDeveloperPush,
   useUpdateHookEndpoint,
+  useUpdateRadar,
   useUpdateWebhookBindings,
 } from "../api/hooks";
 import {
+  buildChannelDefaultOptions,
+  buildEndpointUpdatePayload,
+  buildRadarUpdateInput,
   buildWebhookBindingPayload,
   type ImBindingFormValues,
+  isDeveloperConfigNotActivated,
   isWebhookBindingFieldDirty,
+  parseEndpointIdsJson,
+  parseRadarSymbols,
+  type RadarEditFormValues,
   validateHttpsHookUrl,
 } from "../lib/forms";
+
+const MARKETS_MAP = [
+  { value: "A_SHARE", label: "A 股" },
+  { value: "HK", label: "港股" },
+  { value: "US", label: "美股" },
+  { value: "CRYPTO", label: "加密货币" },
+];
 
 const CHANNEL_LABEL: Record<string, string> = {
   webhook: "Webhook",
@@ -61,6 +80,7 @@ const CHANNEL_LABEL: Record<string, string> = {
   dd: "钉钉机器人",
   wecom: "企业微信",
   email: "邮件",
+  sms: "短信",
 };
 
 function renderFilterTags(filtersJson?: string | null) {
@@ -109,6 +129,27 @@ function RadarLogsDrawer({ radar, onClose }: { radar: StrategyRadar | null; onCl
             render: (v: string) => <Tag color="blue">{v}</Tag>,
           },
           { title: "入池", dataIndex: "hitCount", width: 60 },
+          {
+            title: "命中标的",
+            dataIndex: "symbolsJson",
+            width: 260,
+            render: (v: string, row) => {
+              const symbols = parseRadarSymbols(v);
+              if (symbols.length === 0) {
+                return <Typography.Text type="secondary">—</Typography.Text>;
+              }
+              return (
+                <Space size={4} wrap>
+                  {symbols.map((s, i) => (
+                    <Tag key={`${row.id}-${s.symbol}-${s.name ?? ""}-${s.pct ?? ""}-${i}`} color="geekblue">
+                      {s.name ? `${s.symbol} ${s.name}` : s.symbol}
+                      {s.pct != null ? ` ${s.pct > 0 ? "+" : ""}${s.pct.toFixed(2)}%` : ""}
+                    </Tag>
+                  ))}
+                </Space>
+              );
+            },
+          },
           {
             title: "通道 / 端点",
             width: 130,
@@ -165,10 +206,49 @@ function RadarLogsDrawer({ radar, onClose }: { radar: StrategyRadar | null; onCl
 function RadarsTab() {
   const notify = useNotify();
   const radars = useRadars();
+  const endpoints = useHookEndpoints();
   const toggle = useToggleRadar();
+  const updateRadar = useUpdateRadar();
   const remove = useDeleteRadar();
   const run = useRunRadar();
   const [logRadar, setLogRadar] = useState<StrategyRadar | null>(null);
+  const [editRadar, setEditRadar] = useState<StrategyRadar | null>(null);
+  const [editForm] = Form.useForm<RadarEditFormValues>();
+  const endpointNames = useMemo(() => new Map((endpoints.data ?? []).map((ep) => [ep.id, ep.name])), [endpoints.data]);
+  const endpointOptions = useMemo(
+    () =>
+      (endpoints.data ?? [])
+        .filter((ep) => ep.enabled !== false)
+        .map((ep) => ({ value: ep.id, label: `${ep.name}（${ep.endpointType}）` })),
+    [endpoints.data],
+  );
+
+  const openEdit = (r: StrategyRadar) => {
+    setEditRadar(r);
+    editForm.setFieldsValue({
+      name: r.name,
+      market: r.market,
+      intervalSec: r.intervalSec,
+      channelPrefer: r.channelPrefer,
+      endpointIds: parseEndpointIdsJson(r.endpointIdsJson),
+      tradingHoursOnly: r.tradingHoursOnly === 1,
+      cooldownSec: r.cooldownSec,
+    });
+  };
+
+  const onEditSubmit = (v: RadarEditFormValues) => {
+    if (!editRadar) return;
+    updateRadar.mutate(
+      { id: editRadar.id, input: buildRadarUpdateInput(editRadar, v) },
+      {
+        onSuccess: () => {
+          setEditRadar(null);
+          notify.success("雷达已更新");
+        },
+        onError: (e) => notify.error(e),
+      },
+    );
+  };
 
   const onRunNow = (r: StrategyRadar) => {
     run.mutate(r.id, {
@@ -226,6 +306,17 @@ function RadarsTab() {
                     <Tag>每 {r.intervalSec}s</Tag>
                     {r.tradingHoursOnly === 1 && <Tag color="orange">仅交易时段</Tag>}
                   </div>
+                  {parseEndpointIdsJson(r.endpointIdsJson).length > 0 && (
+                    <div style={{ marginTop: 4 }}>
+                      <Space size={4} wrap>
+                        {parseEndpointIdsJson(r.endpointIdsJson).map((id) => (
+                          <Tag key={id} color="geekblue">
+                            端点：{endpointNames.get(id) ?? id}
+                          </Tag>
+                        ))}
+                      </Space>
+                    </div>
+                  )}
                 </div>
               ),
             },
@@ -272,7 +363,7 @@ function RadarsTab() {
             },
             {
               title: "操作",
-              width: 210,
+              width: 270,
               render: (_, r) => (
                 <Space size={4}>
                   <Button
@@ -286,6 +377,9 @@ function RadarsTab() {
                   </Button>
                   <Button size="small" onClick={() => setLogRadar(r)}>
                     日志
+                  </Button>
+                  <Button size="small" onClick={() => openEdit(r)}>
+                    编辑
                   </Button>
                   <Popconfirm
                     title="删除该策略雷达？"
@@ -307,6 +401,57 @@ function RadarsTab() {
         />
       </Card>
       <RadarLogsDrawer radar={logRadar} onClose={() => setLogRadar(null)} />
+      <Modal
+        title={editRadar ? `编辑雷达 · ${editRadar.name}` : "编辑雷达"}
+        open={editRadar !== null}
+        onCancel={() => setEditRadar(null)}
+        onOk={() => editForm.submit()}
+        confirmLoading={updateRadar.isPending}
+        width={520}
+      >
+        <Form<RadarEditFormValues> form={editForm} layout="vertical" onFinish={onEditSubmit}>
+          <Form.Item
+            name="name"
+            label="雷达名称"
+            rules={[{ required: true, whitespace: true, message: "请输入雷达名称" }]}
+          >
+            <Input maxLength={64} placeholder="如：放量突破策略" />
+          </Form.Item>
+          <Form.Item name="market" label="市场" rules={[{ required: true }]}>
+            <Select options={MARKETS_MAP} />
+          </Form.Item>
+          <Form.Item name="intervalSec" label="扫描间隔(秒)">
+            <InputNumber min={30} max={3600} style={{ width: 160 }} />
+          </Form.Item>
+          <Form.Item name="channelPrefer" label="默认推送通道">
+            <Select
+              options={[
+                { value: "webhook", label: "Webhook" },
+                { value: "feishu", label: "飞书机器人" },
+                { value: "dd", label: "钉钉机器人" },
+                { value: "wecom", label: "企业微信" },
+                { value: "email", label: "邮件" },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item name="endpointIds" label="绑定多端点（可选）">
+            <Select
+              mode="multiple"
+              allowClear
+              placeholder="选择绑定的 Hook 端点"
+              options={endpointOptions}
+              loading={endpoints.isLoading}
+              optionFilterProp="label"
+            />
+          </Form.Item>
+          <Form.Item name="cooldownSec" label="入池冷却(秒)">
+            <InputNumber min={30} max={86400} style={{ width: 160 }} />
+          </Form.Item>
+          <Form.Item name="tradingHoursOnly" label="仅交易时段推送" valuePropName="checked">
+            <Switch />
+          </Form.Item>
+        </Form>
+      </Modal>
     </>
   );
 }
@@ -325,7 +470,7 @@ function MultiEndpointsTab() {
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ endpointType: "webhook", tradingHoursOnly: false, enabled: true });
+    form.setFieldsValue({ endpointType: "webhook", tradingHoursOnly: false, enabled: true, clearSecret: false });
     setModalOpen(true);
   };
 
@@ -336,6 +481,7 @@ function MultiEndpointsTab() {
       endpointType: ep.endpointType,
       url: ep.url,
       secret: "",
+      clearSecret: false,
       templateBody: ep.templateBody,
       tradingHoursOnly: ep.tradingHoursOnly,
       enabled: ep.enabled,
@@ -346,7 +492,7 @@ function MultiEndpointsTab() {
   const onFinish = (v: WebhookEndpointInput) => {
     if (editing) {
       update.mutate(
-        { id: editing.id, input: v },
+        { id: editing.id, input: buildEndpointUpdatePayload(v) },
         {
           onSuccess: () => {
             setModalOpen(false);
@@ -357,13 +503,16 @@ function MultiEndpointsTab() {
       );
       return;
     }
-    create.mutate(v, {
-      onSuccess: () => {
-        setModalOpen(false);
-        notify.success("Hook 端点已创建");
+    create.mutate(
+      { ...v, secret: v.secret?.trim() ? v.secret : undefined, clearSecret: undefined },
+      {
+        onSuccess: () => {
+          setModalOpen(false);
+          notify.success("Hook 端点已创建");
+        },
+        onError: (e) => notify.error(e),
       },
-      onError: (e) => notify.error(e),
-    });
+    );
   };
 
   return (
@@ -480,6 +629,16 @@ function MultiEndpointsTab() {
           <Form.Item name="secret" label="签名密钥（可选，服务端密文保存；编辑留空则不修改）">
             <Input.Password placeholder="Webhook HMAC Secret 或飞书/钉钉加签密钥" />
           </Form.Item>
+          {editing && (
+            <Form.Item
+              name="clearSecret"
+              label="清除密钥"
+              valuePropName="checked"
+              extra="勾选后保存将清除服务端已保存的签名/加签密钥"
+            >
+              <Checkbox>清除已保存密钥（clearSecret）</Checkbox>
+            </Form.Item>
+          )}
           <Form.Item
             name="templateBody"
             label="自定义消息/Payload 模板（可选）"
@@ -523,6 +682,7 @@ function OpenPlatformTab() {
 
   const cfg = devCfg.data;
   const plan = myPlan.data;
+  const notActivated = devCfg.isError && isDeveloperConfigNotActivated(devCfg.error);
   const imOriginal: ImBindingFormValues = {
     feishu: plan?.feishuWebhook ?? "",
     dingtalk: plan?.dingtalkWebhook ?? "",
@@ -585,8 +745,20 @@ function OpenPlatformTab() {
           )
         }
       >
-        {!cfg ? (
+        {devCfg.isPending ? (
+          <Space>
+            <Spin size="small" />
+            <Typography.Text type="secondary">加载开放平台配置...</Typography.Text>
+          </Space>
+        ) : devCfg.isError && !notActivated ? (
+          <Empty description={`开放平台配置加载失败：${errorMessage(devCfg.error)}`}>
+            <Button onClick={() => void devCfg.refetch()} loading={devCfg.isFetching}>
+              重试
+            </Button>
+          </Empty>
+        ) : !cfg ? (
           <Space orientation="vertical" size="middle">
+            <Typography.Text strong>未开通 AK/SK</Typography.Text>
             <Typography.Text type="secondary">
               尚未创建开发者接入凭据。创建后可使用 `/open/v1/*` 开放订阅 API，并接收带 `X-Hook-Sign`（HMAC-SHA256
               v2）签名的 Webhook 推送。
@@ -718,15 +890,7 @@ function OpenPlatformTab() {
             <Input placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
           </Form.Item>
           <Form.Item name="channelDefault" label="默认告警通道">
-            <Select
-              allowClear
-              placeholder="选择默认通道"
-              options={[
-                { value: "feishu", label: "飞书机器人" },
-                { value: "dd", label: "钉钉机器人" },
-                { value: "email", label: "邮件" },
-              ]}
-            />
+            <Select allowClear placeholder="选择默认通道" options={buildChannelDefaultOptions(plan?.allowSms)} />
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={updateIM.isPending}>
             保存机器人绑定

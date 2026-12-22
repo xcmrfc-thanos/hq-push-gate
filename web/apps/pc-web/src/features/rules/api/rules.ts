@@ -8,6 +8,12 @@ export const useRules = () => useQuery(rulesQuery(api));
 export const useCreateRule = () =>
   useInvalidatingMutation((rule: AlertRule) => api.createRule(rule), [queryKeys.rules()]);
 
+export const useUpdateRule = () =>
+  useInvalidatingMutation(
+    ({ id, rule }: { id: string; rule: AlertRule }) => api.updateRule(id, rule),
+    [queryKeys.rules()],
+  );
+
 export const useUpdateRuleStatus = () =>
   useInvalidatingMutation(
     ({ id, enabled }: { id: string; enabled: boolean }) => api.updateRuleStatus(id, enabled ? 1 : 0),
