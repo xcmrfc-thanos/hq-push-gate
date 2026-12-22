@@ -117,6 +117,90 @@
       }
     },
     {
+      "name": "above_ma",
+      "input": {
+        "type": "ABOVE_MA",
+        "period": 20
+      },
+      "canonical": {
+        "type": "ABOVE_MA",
+        "period": 20
+      }
+    },
+    {
+      "name": "above_ma_default_period",
+      "input": {
+        "type": "ABOVE_MA"
+      },
+      "canonical": {
+        "type": "ABOVE_MA",
+        "period": 20
+      }
+    },
+    {
+      "name": "vol_ratio_above",
+      "input": {
+        "type": "VOL_RATIO_ABOVE",
+        "threshold": 1.5
+      },
+      "canonical": {
+        "type": "VOL_RATIO_ABOVE",
+        "threshold": 1.5
+      }
+    },
+    {
+      "name": "consec_down",
+      "input": {
+        "type": "CONSEC_DOWN",
+        "days": 3
+      },
+      "canonical": {
+        "type": "CONSEC_DOWN",
+        "days": 3
+      }
+    },
+    {
+      "name": "macd_death",
+      "input": {
+        "type": "MACD_DEATH"
+      },
+      "canonical": {
+        "type": "MACD_DEATH"
+      }
+    },
+    {
+      "name": "amplitude_above",
+      "input": {
+        "type": "AMPLITUDE_ABOVE",
+        "threshold": 5.5
+      },
+      "canonical": {
+        "type": "AMPLITUDE_ABOVE",
+        "threshold": 5.5
+      }
+    },
+    {
+      "name": "limit_up",
+      "input": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      },
+      "canonical": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      }
+    },
+    {
+      "name": "limit_up_default_threshold",
+      "input": {
+        "type": "LIMIT_UP"
+      },
+      "canonical": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      }
+    },
+    {
       "name": "group_all_depth1",
       "input": {
         "all": [
@@ -480,6 +564,30 @@
         "indicator": "AMOUNT",
         "op": ">",
         "value": 100000000
+      }
+    },
+    {
+      "name": "rule_indicator_amplitude_above",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "AMPLITUDE",
+        "op": ">",
+        "value": 5.5
+      },
+      "canonical": {
+        "indicator": "AMPLITUDE",
+        "op": ">",
+        "value": 5.5
+      }
+    },
+    {
+      "name": "rule_indicator_limit_up_default",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP"
+      },
+      "canonical": {
+        "indicator": "LIMIT_UP"
       }
     },
     {
