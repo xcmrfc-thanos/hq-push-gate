@@ -117,7 +117,7 @@ python3 scripts/security/check-k8s-hardening.py
 > **Coordinator 合并提示**：Batch 2 中 `b2-biz-auth-privacy`、`b2-biz-commerce-admin`、`b2-biz-rules-openapi`、`b2-biz-radar-refactor` 4 路共享 `services/biz-service`，文件白名单 100% 互斥，按任意顺序 cherry-pick 无冲突；全部 12 路合入后再统一跑 Gate 2（确保跨切片联编、Spring 容器启动测试与前后端类型校验全绿）。
 
 ### 给 Coordinator 的直接派发提示词
-> 请严格按 `docs/plans/active/deep-hardening-2026-12/SPEC.md` 编排执行两批 × 12 路并行 Swarm：
+> 请严格按 `docs/plans/archive/deep-hardening-2026-12/SPEC.md` 编排执行两批 × 12 路并行 Swarm（本计划已归档）：
 > 1. 先以 `workspace: "share"` 一次性并行拉起 Batch 1 全部 12 个 Worker（`b1-go-pkgs-sec` ~ `b1-web-admin`），每个 Worker 只读 `SPEC.md` §1 和 `batch-1.md` 中自己的单章，严禁越界改文件，汇报限 8 行以内；
 > 2. Batch 1 全部完成后逐一 cherry-pick 合入 `master` 并跑通 Gate 1（有任意单测/lint 失败立即在主干或定向修复直至全绿）；
 > 3. Gate 1 全绿后，以 `workspace: "share"` 一次性并行拉起 Batch 2 全部 12 个 Worker（`b2-notify` ~ `b2-ci-release-docs`），每个 Worker 只读 `SPEC.md` §1 和 `batch-2.md` 中自己的单章；

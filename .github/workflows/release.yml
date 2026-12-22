@@ -113,7 +113,7 @@ jobs:
             build_args: CMD_PATH=services/rum-collector/cmd/rum-collector
     steps:
       - uses: actions/checkout@v4
-      - name: 打包 biz-service JAR
+      - name: 安装 JDK 21
         if: matrix.needs_mvn == true
         uses: actions/setup-java@v4
         with:

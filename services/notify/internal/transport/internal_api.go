@@ -419,6 +419,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 		case "feishu", "dd":
 			vip, err := store.VipByID(ctx, req.UserID)
 			if err != nil {
+				log.Warn("query vip failed", "user_id", req.UserID, "err", err)
 				httpx.GinErr(c, http.StatusServiceUnavailable, 50313, "query vip failed")
 				return
 			}
