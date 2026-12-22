@@ -35,4 +35,16 @@ describe("MinuteBarAggregator", () => {
     agg.seed([{ timestamp: t0, open: 5, high: 5, low: 5, close: 5, volume: 1 }]);
     expect(agg.snapshot().map((b) => b.timestamp)).toEqual([t0, t0 + 120_000]);
   });
+
+  it("支持自定义周期桶宽（如 5m 聚合）", () => {
+    const MINUTE = 60_000;
+    const bucketMs = 5 * MINUTE;
+    const bucket = Math.floor(t0 / bucketMs) * bucketMs;
+    const agg = new MinuteBarAggregator(500, bucketMs);
+    agg.apply({ last: 10, vol: 100, ts: bucket });
+    const same = agg.apply({ last: 11, vol: 150, ts: bucket + 4 * MINUTE });
+    expect(same).toMatchObject({ timestamp: bucket, high: 11, volume: 50 });
+    const next = agg.apply({ last: 12, vol: 180, ts: bucket + bucketMs });
+    expect(next).toMatchObject({ timestamp: bucket + bucketMs, open: 12, volume: 30 });
+  });
 });

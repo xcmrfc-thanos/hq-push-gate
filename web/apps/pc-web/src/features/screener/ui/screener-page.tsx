@@ -38,6 +38,7 @@ import { describeScreenFilters } from "@/shared/lib/screen-filters";
 import { useNotify } from "@/shared/ui/notify";
 import { PctText } from "@/shared/ui/pct-text";
 import { useAIChat, useAIMeta, useScreen } from "../api/screener";
+import { filterEnabledEndpoints, tradingHoursHint } from "../lib/radar";
 import { ConditionBuilder } from "./condition-builder";
 
 const FALLBACK_SORT_OPTIONS = [
@@ -92,6 +93,7 @@ export function ScreenerPage() {
   const [result, setResult] = useState<AIQueryResp | null>(null);
   const [radarOpen, setRadarOpen] = useState(false);
   const [radarForm] = Form.useForm<RadarDraftForm>();
+  const enabledEndpoints = filterEnabledEndpoints(hookEndpoints.data);
 
   const errs = cond && meta.data ? validateCondition(cond, meta.data) : [];
   const sortOptions = meta.data?.sort_options ?? FALLBACK_SORT_OPTIONS;
@@ -176,7 +178,7 @@ export function ScreenerPage() {
       intervalSec: 60,
       channelPrefer: "webhook",
       endpointIds: [],
-      tradingHoursOnly: true,
+      tradingHoursOnly: market !== "CRYPTO",
     });
     setRadarOpen(true);
   };
@@ -525,20 +527,20 @@ export function ScreenerPage() {
               ]}
             />
           </Form.Item>
-          {(hookEndpoints.data?.length ?? 0) > 0 && (
+          {enabledEndpoints.length > 0 && (
             <Form.Item name="endpointIds" label="绑定自定义多端点（可选，优先于默认通道）">
               <Select
                 mode="multiple"
                 allowClear
                 placeholder="选择一个或多个自定义 Hook 端点"
-                options={(hookEndpoints.data ?? []).map((ep) => ({
+                options={enabledEndpoints.map((ep) => ({
                   value: ep.id,
                   label: `${ep.name} (${ep.endpointType})`,
                 }))}
               />
             </Form.Item>
           )}
-          <Form.Item name="tradingHoursOnly" label="仅在 A 股交易时段自动扫描" valuePropName="checked">
+          <Form.Item name="tradingHoursOnly" label={tradingHoursHint(market)} valuePropName="checked">
             <Switch />
           </Form.Item>
         </Form>

@@ -15,9 +15,11 @@ export class MinuteBarAggregator {
   private bars: KLineData[] = [];
   private lastCumVol: number | null = null;
   private readonly capacity: number;
+  private readonly bucketMs: number;
 
-  constructor(capacity = 500) {
+  constructor(capacity = 500, bucketMs = MINUTE_MS) {
     this.capacity = capacity;
+    this.bucketMs = bucketMs;
   }
 
   reset(): void {
@@ -34,7 +36,7 @@ export class MinuteBarAggregator {
 
   /** 应用一笔 tick，返回被更新/新建的 bar；早于最后一根 bar 的乱序 tick 返回 null。 */
   apply(q: Pick<QuotePush, "last" | "vol" | "ts">): KLineData | null {
-    const bucket = Math.floor(q.ts / MINUTE_MS) * MINUTE_MS;
+    const bucket = Math.floor(q.ts / this.bucketMs) * this.bucketMs;
     const last = this.bars[this.bars.length - 1];
     if (last && bucket < last.timestamp) return null;
 
