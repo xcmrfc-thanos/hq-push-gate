@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### Security（2026-12 深审加固）
+- **全栈深审加固**：覆盖 Go 行情/消费/推送链（网关、outbox、ws-gateway、notify、ingest-worker 等）、Java `biz-service` 与 Flink 规则/窗口链路、Python `ai-query`、PC/H5/Admin 前端契约与鉴权边界，修复高危安全漏洞、运行时必现缺陷与并发/重试/排空隐患，并补齐回归测试。
+- **供应链门禁**：`scripts/security/verify-pins.sh` 纳管 `deploy/docker/flink.Dockerfile`，全仓 8 个生产 Dockerfile 全部钉不可变 digest；CI/release YAML 与校验脚本保持一致。
+
+### Changed（2026-12 全栈升级与发版收口）
+- **发版镜像矩阵**：`.github/workflows/release.yml` 新增 `flink-jobs`（`deploy/docker/flink.Dockerfile`，构建前先在 `services/flink` 执行 `mvn -q -DskipTests package`），不可变镜像矩阵扩展为 14 个，自动纳入 Trivy 扫描、Syft SBOM 与 cosign 签名。
+- **文档收口**：`docs/ops/security/supply-chain.md` 同步 8 个生产 Dockerfile 清单与 14 镜像矩阵（清除旧 Gitee Go 残留）；`docs/product/14-AI选股与Hooks订阅核心演进方案.md` §6 相对链接修正至 `../architecture/` 与 `../plans/archive/` 实际目录层级。
+
 ### Changed
 - **全栈主键统一 UUIDv7（ADR-044）**：PostgreSQL 业务主键与引用列（`migrations/postgres/V1__init.sql` 基线）统一为 `UUID DEFAULT uuidv7()`，标准带横线小写字符串；Proto `RuleMsg.rule_id` / `AlertEvent.rule_id` / `AlertDelivery.user_id`、JWT `uid` claim、WS `ruleId`、Go/Java/Python 服务与 PC/H5/Admin 前端类型同步改为字符串；`alert_cursor_seq` 补拉游标保持 BIGINT。
 - **文档同步**：`docs/03` 新增 ADR-044，`docs/04` / `docs/10` / `docs/11` / `docs/12` / `docs/13` 与 `README.md` 更新主键与 JWT claim 口径。

@@ -1,7 +1,7 @@
 # 不可变版本发布流水线（deploy/k8s/RUNBOOK-发布与回滚.md）：
 # - 推送 v* Tag（如 git tag -a v0.2.0 -m "..." && git push origin v0.2.0）自动触发；
 # - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本与基础镜像 digest 校验通过；
-# - 构建并推送 13 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
+# - 构建并推送 14 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
 # - 支持 workflow_dispatch 预演（push_images=false 时仅执行全量构建验证，不推镜像、不发 Release）。
 name: release
 
@@ -93,6 +93,12 @@ jobs:
             dockerfile: deploy/docker/biz.Dockerfile
             build_args: ""
             needs_mvn: true
+            mvn_dir: services/biz-service
+          - name: flink-jobs
+            dockerfile: deploy/docker/flink.Dockerfile
+            build_args: ""
+            needs_mvn: true
+            mvn_dir: services/flink
           - name: db-backup
             dockerfile: scripts/backup/Dockerfile
             build_args: ""
@@ -114,9 +120,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - name: Maven package biz-service
+      - name: Maven package
         if: matrix.needs_mvn == true
-        working-directory: services/biz-service
+        working-directory: ${{ matrix.mvn_dir }}
         run: mvn -q -DskipTests package
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3

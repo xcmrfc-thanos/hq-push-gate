@@ -1,15 +1,16 @@
 # 供应链安全：基础镜像 digest、Trivy 扫描、SBOM 与 cosign 签名
 
-本文档对应 `docs/13` §四「镜像与供应链」缺口收口，覆盖全仓 7 个生产 Dockerfile、`scripts/security/`、GitHub Actions 流水线。
+本文档对应 `docs/13` §四「镜像与供应链」缺口收口，覆盖全仓 8 个生产 Dockerfile、`scripts/security/`、GitHub Actions 流水线。
 
 ## 1. 基础镜像不可变 digest pin
 
-全仓 7 个生产 Dockerfile 中所有外部基础镜像均钉到 `image:tag@sha256:<64hex>`（multi-arch manifest index digest，经 `docker buildx imagetools inspect` 由 `verify-pins.sh --update` 刷新）：
+全仓 8 个生产 Dockerfile 中所有外部基础镜像均钉到 `image:tag@sha256:<64hex>`（multi-arch manifest index digest，经 `docker buildx imagetools inspect` 由 `verify-pins.sh --update` 刷新）：
 
 | Dockerfile | 基础镜像 | Digest |
 |---|---|---|
 | `deploy/docker/ai.Dockerfile` | `python:3.13-slim` | `sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534` |
 | `deploy/docker/biz.Dockerfile` | `eclipse-temurin:21-jre` | `sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b` |
+| `deploy/docker/flink.Dockerfile` | `flink:2.3-java21` | `sha256:62722dcb41153c6bc260e434dbe642ac05195734eef889963018f0ed39c27adf` |
 | `deploy/docker/go.Dockerfile` (build) | `golang:1.27-alpine` | `sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa` |
 | `deploy/docker/go.Dockerfile` (runtime) | `alpine:3.23` | `sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2` |
 | `deploy/docker/web.Dockerfile` (deps/build) | `node:24-alpine` | `sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f` |
@@ -28,7 +29,7 @@ bash scripts/security/verify-pins.sh
 bash scripts/security/verify-pins.sh --update
 ```
 
-`verify-pins.sh` 扫描全部 7 个生产 Dockerfile（`deploy/docker/*.Dockerfile` + `scripts/backup/Dockerfile` + `scripts/migrate/Dockerfile` + `deploy/status-page/Dockerfile`），自动跳过 Dockerfile 内部 stage 引用（如 `FROM deps AS builder`），只校验外部基础镜像。网络不可用或镜像名错误时脚本 fail-safe 退出并报错，不会静默放行。
+`verify-pins.sh` 扫描全部 8 个生产 Dockerfile（`deploy/docker/*.Dockerfile` + `scripts/backup/Dockerfile` + `scripts/migrate/Dockerfile` + `deploy/status-page/Dockerfile`），自动跳过 Dockerfile 内部 stage 引用（如 `FROM deps AS builder`），只校验外部基础镜像。网络不可用或镜像名错误时脚本 fail-safe 退出并报错，不会静默放行。
 
 ## 2. 本地扫描与 SBOM 脚本
 
@@ -88,9 +89,9 @@ jq '.components | length' artifacts/sbom-repo.cdx.json
 
 ## 4.1 新增工具镜像（@infra 交叉依赖）
 
-发布/CI 矩阵已扩展为 13 个镜像：9 个业务服务 + `db-backup`（`scripts/backup/Dockerfile`）、`db-migrate`（`scripts/migrate/Dockerfile`）、`status-page`（`deploy/status-page/Dockerfile`）+ `rum-collector`（`deploy/docker/go.Dockerfile`，`CMD_PATH=services/rum-collector/cmd/rum-collector`），自动纳入 Trivy 扫描、Syft SBOM 与 cosign 签名；staging/prod overlay 也同步覆盖这 4 个镜像的不可变 tag。
+发布/CI 矩阵已扩展为 14 个镜像：10 个业务服务（含 `flink-jobs`：`deploy/docker/flink.Dockerfile`，构建前先执行 `services/flink` `mvn -q -DskipTests package`）+ `db-backup`（`scripts/backup/Dockerfile`）、`db-migrate`（`scripts/migrate/Dockerfile`）、`status-page`（`deploy/status-page/Dockerfile`）+ `rum-collector`（`deploy/docker/go.Dockerfile`，`CMD_PATH=services/rum-collector/cmd/rum-collector`），自动纳入 Trivy 扫描、Syft SBOM 与 cosign 签名；staging/prod overlay 也同步覆盖这 4 个镜像的不可变 tag。
 
-> 这 3 个 Dockerfile（`scripts/backup/Dockerfile`、`scripts/migrate/Dockerfile`、`deploy/status-page/Dockerfile`）的基础镜像 `postgres:18-alpine` / `caddy:2-alpine` 已钉不可变 digest，并已纳入 `verify-pins.sh` 全仓 7 个生产 Dockerfile 校验范围。
+> 工具镜像与 `flink.Dockerfile`（`scripts/backup/Dockerfile`、`scripts/migrate/Dockerfile`、`deploy/status-page/Dockerfile`、`deploy/docker/flink.Dockerfile`）的基础镜像 `postgres:18-alpine` / `caddy:2-alpine` / `flink:2.3-java21` 已钉不可变 digest，并已纳入 `verify-pins.sh` 全仓 8 个生产 Dockerfile 校验范围。
 
 ## 5. 本地自检清单
 

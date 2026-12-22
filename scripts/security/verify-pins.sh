@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验全仓 7 个生产 Dockerfile 的所有外部基础镜像是否钉到不可变 digest（@sha256:<64hex>）。
+# 校验全仓 8 个生产 Dockerfile 的所有外部基础镜像是否钉到不可变 digest（@sha256:<64hex>）。
 # 可选 --update 通过 docker buildx imagetools inspect 联网刷新 digest（需要 Docker + 网络）。
 # 用法：
 #   scripts/security/verify-pins.sh            # 只校验（CI/本地 fail-safe）
@@ -25,6 +25,7 @@ shopt -s nullglob
 files=(
   deploy/docker/ai.Dockerfile
   deploy/docker/biz.Dockerfile
+  deploy/docker/flink.Dockerfile
   deploy/docker/go.Dockerfile
   deploy/docker/web.Dockerfile
   scripts/backup/Dockerfile
@@ -101,5 +102,5 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 if [ "$MODE" = "check" ]; then
-  echo "所有 7 个生产 Dockerfile 基础镜像均已钉不可变 digest。"
+  echo "所有 8 个生产 Dockerfile 基础镜像均已钉不可变 digest。"
 fi
