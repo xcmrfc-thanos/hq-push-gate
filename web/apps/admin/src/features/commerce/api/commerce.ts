@@ -5,7 +5,6 @@ export interface GrantPlanReq {
   userId: string;
   planType: string;
   expireTime?: number;
-  operator: string;
 }
 
 export const useGrantPlan = () =>

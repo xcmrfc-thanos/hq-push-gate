@@ -6,7 +6,7 @@ export function ChannelTable({ rows, loading }: { rows: ChannelRow[]; loading: b
     <Table<ChannelRow>
       rowKey="id"
       size="small"
-      pagination={false}
+      pagination={{ pageSize: 10, showSizeChanger: false }}
       loading={loading}
       dataSource={rows}
       columns={[

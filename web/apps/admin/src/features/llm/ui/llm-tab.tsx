@@ -67,7 +67,7 @@ export function LlmTab() {
         <Table<LlmProvider>
           rowKey="id"
           size="small"
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
           style={{ marginTop: 12 }}
           loading={catalog.isPending}
           dataSource={providers}
@@ -128,7 +128,7 @@ export function LlmTab() {
         <Table<LlmModel>
           rowKey="id"
           size="small"
-          pagination={false}
+          pagination={{ pageSize: 10, showSizeChanger: false }}
           style={{ marginTop: 12 }}
           loading={catalog.isPending}
           dataSource={models}

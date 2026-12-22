@@ -1,11 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Alert, App as AntdApp, ConfigProvider, Layout, Menu } from "antd";
 import zhCN from "antd/locale/zh_CN";
-import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { MailTab, SmsTab } from "@/features/channels";
 import { CommerceTab } from "@/features/commerce";
 import { FewshotTab } from "@/features/fewshot";
 import { LlmTab } from "@/features/llm";
+import { MetricsOverview } from "@/features/metrics";
 import { QualityTab } from "@/features/quality";
 import { queryClient } from "@/shared/api/client";
 import { useInternalToken } from "@/shared/api/token";
@@ -44,17 +45,20 @@ function Console() {
       </Header>
       <Content style={{ padding: 24 }}>
         {hasToken ? (
-          <Routes>
-            <Route path="/" element={<Navigate to="/mail" replace />} />
-            <Route path="/mail" element={<MailTab />} />
-            <Route path="/sms" element={<SmsTab />} />
-            <Route path="/llm" element={<LlmTab />} />
-            <Route path="/fewshot" element={<FewshotTab />} />
-            <Route path="/quality" element={<QualityTab />} />
-            <Route path="/users" element={<CommerceTab />} />
-          </Routes>
+          <>
+            <MetricsOverview />
+            <Routes>
+              <Route path="/" element={<Navigate to="/mail" replace />} />
+              <Route path="/mail" element={<MailTab />} />
+              <Route path="/sms" element={<SmsTab />} />
+              <Route path="/llm" element={<LlmTab />} />
+              <Route path="/fewshot" element={<FewshotTab />} />
+              <Route path="/quality" element={<QualityTab />} />
+              <Route path="/users" element={<CommerceTab />} />
+            </Routes>
+          </>
         ) : (
-          <Alert type="warning" showIcon message="请先在右上角输入 X-Internal-Token" />
+          <Alert type="warning" showIcon title="请先在右上角输入 X-Internal-Token" />
         )}
       </Content>
     </Layout>
@@ -63,7 +67,7 @@ function Console() {
 
 export function App() {
   return (
-    <MemoryRouter initialEntries={["/"]}>
+    <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <ConfigProvider locale={zhCN}>
           <AntdApp>
@@ -71,6 +75,6 @@ export function App() {
           </AntdApp>
         </ConfigProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </BrowserRouter>
   );
 }

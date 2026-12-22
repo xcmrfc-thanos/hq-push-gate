@@ -7,6 +7,7 @@ export function TokenBox() {
   const notify = useNotify();
   const saved = useInternalToken((s) => s.token);
   const setToken = useInternalToken((s) => s.setToken);
+  const clearToken = useInternalToken((s) => s.clearToken);
   const [draft, setDraft] = useState(saved);
 
   const save = () => {
@@ -14,6 +15,12 @@ export function TokenBox() {
     if (!v) return notify.warning("请输入 X-Internal-Token");
     setToken(v);
     notify.success("token 已保存（localStorage）");
+  };
+
+  const clear = () => {
+    clearToken();
+    setDraft("");
+    notify.success("已清空令牌并退出（查询缓存已重置）");
   };
 
   return (
@@ -28,6 +35,9 @@ export function TokenBox() {
       />
       <Button type="primary" onClick={save}>
         保存
+      </Button>
+      <Button danger onClick={clear} title="清除 localStorage 中的 hq-admin-token 并重置查询缓存">
+        清空令牌
       </Button>
     </Space.Compact>
   );

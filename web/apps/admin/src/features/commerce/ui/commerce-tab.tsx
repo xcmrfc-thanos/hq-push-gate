@@ -15,7 +15,7 @@ export function CommerceTab() {
 
   const submit = (v: GrantForm) =>
     grant.mutate(
-      { userId: v.userId.trim(), planType: v.planType, expireTime: v.expireTime ?? undefined, operator: "admin-ui" },
+      { userId: v.userId.trim(), planType: v.planType, expireTime: v.expireTime ?? undefined },
       {
         onSuccess: () => {
           notify.success("套餐已发放（admin_audit_log 留痕）");
