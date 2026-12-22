@@ -50,6 +50,7 @@ func (m Market) String() string {
 type Tick struct {
 	Market      Market  `json:"market"`
 	Symbol      string  `json:"symbol"`
+	TraceId     string  `json:"trace_id,omitempty"`
 	Exchange    string  `json:"exchange"`
 	TimestampMS int64   `json:"timestamp_ms"`
 	LastPrice   float64 `json:"last_price"`

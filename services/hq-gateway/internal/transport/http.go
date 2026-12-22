@@ -101,6 +101,12 @@ func NewRouter(ingest *application.IngestService, maxBatch int, metrics *obs.Met
 			httpx.GinErr(c, http.StatusBadRequest, 40003, "batch too large")
 			return
 		}
+		for _, tk := range ticks {
+			if tk == nil {
+				httpx.GinErr(c, http.StatusBadRequest, 40004, "nil tick")
+				return
+			}
+		}
 		rejected, err := ingest.Ingest(c.Request.Context(), ticks)
 		if err != nil {
 			httpx.GinErr(c, http.StatusServiceUnavailable, 50301, "publish failed")

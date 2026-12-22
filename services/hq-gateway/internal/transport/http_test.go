@@ -90,3 +90,30 @@ func TestIngestTicksRejectsOversizedBody(t *testing.T) {
 		t.Fatalf("unexpected error body: %s", w.Body.String())
 	}
 }
+
+func TestIngestTicksRejectsNilElement(t *testing.T) {
+	r := newTestRouter(10)
+	for name, body := range map[string]string{
+		"only null":       `[null]`,
+		"mixed with null": `[{"market":0,"symbol":"600000","last_price":10,"timestamp_ms":1},null]`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/ingest/ticks", strings.NewReader(body))
+		req.Header.Set("X-Internal-Token", "test-ingest-token")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status=%d want 400, body=%s", name, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: decode response: %v", name, err)
+		}
+		if resp.Code != 40004 {
+			t.Fatalf("%s: code=%d want 40004, body=%s", name, resp.Code, w.Body.String())
+		}
+	}
+}

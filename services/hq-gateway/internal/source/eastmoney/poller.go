@@ -6,12 +6,15 @@ import (
 	"math/rand"
 	"time"
 
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/source"
 )
 
 // Poller 轮询东财快照源：固定周期拉取 → 标准化 → 交给 IngestService。
 // 防封 IP 口径（docs/09 §5.1）：请求间最小间隔 + 失败指数退避（base*2^n + 抖动，封顶 max）。
 // tick 接受/拒绝统一由 application.IngestService 计数，源层不重复埋点。
+const defaultMaxBatch = 80
+
 type Poller struct {
 	client      *Client
 	ingest      source.Ingest
@@ -29,6 +32,9 @@ func NewPoller(client *Client, ingest source.Ingest, log *slog.Logger, symbols [
 	interval, minGap, backoffBase, backoffMax time.Duration, maxBatch int, sessionGate bool) *Poller {
 	if client != nil && log != nil {
 		client.SetLogger(log)
+	}
+	if maxBatch <= 0 {
+		maxBatch = defaultMaxBatch
 	}
 	return &Poller{
 		client:      client,
@@ -112,8 +118,12 @@ func (p *Poller) Run(ctx context.Context) error {
 
 // pollOnce 分批拉取并发布；批间受 minGap 频控。
 func (p *Poller) pollOnce(ctx context.Context) error {
-	for start := 0; start < len(p.symbols); start += p.maxBatch {
-		end := start + p.maxBatch
+	batchSize := p.maxBatch
+	if batchSize <= 0 {
+		batchSize = defaultMaxBatch
+	}
+	for start := 0; start < len(p.symbols); start += batchSize {
+		end := start + batchSize
 		if end > len(p.symbols) {
 			end = len(p.symbols)
 		}
@@ -124,11 +134,17 @@ func (p *Poller) pollOnce(ctx context.Context) error {
 			case <-time.After(p.minGap):
 			}
 		}
-		ticks, _, err := p.client.Snapshot(ctx, p.symbols[start:end])
+		batchCtx, tid := obs.EnsureTrace(ctx)
+		ticks, _, err := p.client.Snapshot(batchCtx, p.symbols[start:end])
 		if err != nil {
 			return err
 		}
-		if _, err := p.ingest.Ingest(ctx, ticks); err != nil {
+		for _, t := range ticks {
+			if t != nil {
+				t.TraceId = tid
+			}
+		}
+		if _, err := p.ingest.Ingest(batchCtx, ticks); err != nil {
 			return err
 		}
 	}

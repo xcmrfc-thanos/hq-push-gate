@@ -53,16 +53,24 @@ func (p *KafkaTickPublisher) toProto(t *domain.Tick, traceID string) *hqv1.Tick 
 }
 
 func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
+	traceID := t.TraceId
+	if traceID == "" {
+		traceID = obs.TraceFromCtx(ctx)
+	}
 	return p.do(ctx, func(cctx context.Context) error {
-		return p.w.PublishProto(cctx, contract.TopicTickRaw, t.Key(), p.toProto(t, obs.TraceFromCtx(cctx)))
+		return p.w.PublishProto(cctx, contract.TopicTickRaw, t.Key(), p.toProto(t, traceID))
 	})
 }
 
 // PublishTicks 批量发布一批 tick（一次 kafka WriteMessages）。
 func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.Tick) error {
 	recs := make([]kafkax.ProtoRecord, 0, len(ticks))
-	traceID := obs.TraceFromCtx(ctx)
+	ctxTraceID := obs.TraceFromCtx(ctx)
 	for _, t := range ticks {
+		traceID := t.TraceId
+		if traceID == "" {
+			traceID = ctxTraceID
+		}
 		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t, traceID)})
 	}
 	return p.do(ctx, func(cctx context.Context) error {

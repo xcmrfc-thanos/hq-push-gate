@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 	"github.com/hqpush/gate/services/hq-gateway/internal/source"
 )
@@ -46,17 +47,21 @@ type symState struct {
 	vol    float64
 }
 
-// Run 以 100ms 步进节拍生成：每步 emit = ceil(rate/10) 批，速率变更即时生效。
+// Run 以 100ms 步进节拍生成：按 rate 比例累积发射批次（rate=0 暂停，<10 时按比例节流），
+// 速率变更即时生效。
 func (t *Ticker) Run(ctx context.Context) error {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	syms := make([]*symState, t.count)
-	for i := range syms {
-		pre := 10 + rng.Float64()*90
-		syms[i] = &symState{
-			symbol: fmt.Sprintf("%06d", 600000+i),
-			price:  pre,
-			pre:    pre,
-			vol:    rng.Float64() * 1e5,
+	var syms []*symState
+	if t.count > 0 {
+		syms = make([]*symState, t.count)
+		for i := range syms {
+			pre := 10 + rng.Float64()*90
+			syms[i] = &symState{
+				symbol: fmt.Sprintf("%06d", 600000+i),
+				price:  pre,
+				pre:    pre,
+				vol:    rng.Float64() * 1e5,
+			}
 		}
 	}
 
@@ -64,28 +69,45 @@ func (t *Ticker) Run(ctx context.Context) error {
 	tk := time.NewTicker(step)
 	defer tk.Stop()
 
-	batch := make([]*domain.Tick, 0, t.batch)
-	flush := func() error {
+	batchCap := t.batch
+	if batchCap < 0 {
+		batchCap = 0
+	}
+	batch := make([]*domain.Tick, 0, batchCap)
+	flush := func(fctx context.Context) error {
 		if len(batch) == 0 {
 			return nil
 		}
-		if _, err := t.ingest.Ingest(ctx, batch); err != nil {
+		if _, err := t.ingest.Ingest(fctx, batch); err != nil {
 			return err
 		}
 		batch = batch[:0]
 		return nil
 	}
 
+	var rateAcc float64
 	for {
 		select {
 		case <-ctx.Done():
-			return flush()
+			return flush(ctx)
 		case <-tk.C:
 		}
-		emit := int(t.Rate() * float64(step) / float64(time.Second))
-		if emit < 1 {
-			emit = 1
+		rate := t.Rate()
+		if rate <= 0 {
+			rateAcc = 0
+			continue
 		}
+		if len(syms) == 0 {
+			continue
+		}
+		rateAcc += rate * step.Seconds()
+		emit := int(rateAcc)
+		if emit < 1 {
+			continue
+		}
+		rateAcc -= float64(emit)
+
+		stepCtx, tid := obs.EnsureTrace(ctx)
 		now := time.Now().UnixMilli()
 		for i := 0; i < emit*t.batch; i++ {
 			s := syms[rng.Intn(len(syms))]
@@ -95,6 +117,7 @@ func (t *Ticker) Run(ctx context.Context) error {
 			batch = append(batch, &domain.Tick{
 				Market:      domain.MarketAShare,
 				Symbol:      s.symbol,
+				TraceId:     tid,
 				Exchange:    "SSE",
 				TimestampMS: now,
 				LastPrice:   round2(s.price),
@@ -106,12 +129,12 @@ func (t *Ticker) Run(ctx context.Context) error {
 				Amount:      s.vol * s.price,
 			})
 			if len(batch) >= cap(batch) {
-				if err := flush(); err != nil {
+				if err := flush(stepCtx); err != nil {
 					return err
 				}
 			}
 		}
-		if err := flush(); err != nil {
+		if err := flush(stepCtx); err != nil {
 			return err
 		}
 	}

@@ -45,6 +45,11 @@ func (s *IngestService) Ingest(ctx context.Context, ticks []*domain.Tick) (int, 
 	rejected := 0
 	valid := make([]*domain.Tick, 0, len(ticks))
 	for _, t := range ticks {
+		if t == nil {
+			rejected++
+			s.rejected.WithLabelValues().Inc()
+			continue
+		}
 		if err := t.Validate(); err != nil {
 			rejected++
 			s.rejected.WithLabelValues().Inc()

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 )
 
@@ -138,5 +139,94 @@ func TestInSession(t *testing.T) {
 	sat := time.Date(2026, 9, 12, 10, 0, 0, 0, time.FixedZone("CST", 8*3600))
 	if inSession(sat) {
 		t.Error("周六不应在交易时段")
+	}
+}
+
+// traceIngest 记录每个批次的 ctx trace 与收到的 tick。
+type traceIngest struct {
+	ticks  []*domain.Tick
+	traces []string
+}
+
+func (f *traceIngest) Ingest(ctx context.Context, ticks []*domain.Tick) (int, error) {
+	f.traces = append(f.traces, obs.TraceFromCtx(ctx))
+	f.ticks = append(f.ticks, ticks...)
+	return 0, nil
+}
+
+func TestPollerZeroMaxBatchFallsBackAndDoesNotLoop(t *testing.T) {
+	requests := 0
+	c := newClientWith(rtFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return respJSON(snapshotOK)
+	}))
+	ingest := newFakeIngest(1 << 30)
+	p := NewPoller(c, ingest, nil,
+		[]string{"600000", "000001", "300750", "600519", "601318"},
+		time.Second, 0, time.Second, time.Second, 0, false)
+
+	done := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		done <- p.pollOnce(ctx)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("pollOnce failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("maxBatch<=0 caused pollOnce to loop forever")
+	}
+	if requests != 1 {
+		t.Fatalf("requests=%d want 1 (默认安全批次一次抓完)", requests)
+	}
+	if ingest.total() != 2 {
+		t.Fatalf("ticks=%d want 2", ingest.total())
+	}
+
+	// 负值同样回退安全批次，避免 i += maxBatch 死循环。
+	p.maxBatch = -5
+	requests = 0
+	if err := p.pollOnce(context.Background()); err != nil {
+		t.Fatalf("pollOnce with negative maxBatch: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("requests=%d want 1 for negative maxBatch", requests)
+	}
+}
+
+func TestPollerPropagatesTraceIDPerBatch(t *testing.T) {
+	c := newClientWith(func(*http.Request) (*http.Response, error) {
+		return respJSON(snapshotOK)
+	})
+	rec := &traceIngest{}
+	p := NewPoller(c, rec, nil, []string{"600000", "000001"},
+		0, 0, time.Second, time.Second, 1, false)
+
+	if err := p.pollOnce(context.Background()); err != nil {
+		t.Fatalf("pollOnce: %v", err)
+	}
+	if len(rec.traces) != 2 {
+		t.Fatalf("batches=%d want 2", len(rec.traces))
+	}
+	for i, tr := range rec.traces {
+		if tr == "" {
+			t.Fatalf("batch %d ctx trace empty", i)
+		}
+	}
+	if rec.traces[0] == rec.traces[1] {
+		t.Fatalf("each batch should carry its own trace id, both=%q", rec.traces[0])
+	}
+	// 每批 snapshotOK 返回 2 个 tick，所有 tick 的 TraceId 必须与该批 ctx trace 一致。
+	for i, tk := range rec.ticks {
+		batch := i / 2
+		if tk.TraceId == "" {
+			t.Fatalf("tick %d TraceId empty", i)
+		}
+		if tk.TraceId != rec.traces[batch] {
+			t.Fatalf("tick %d TraceId=%q want batch trace=%q", i, tk.TraceId, rec.traces[batch])
+		}
 	}
 }

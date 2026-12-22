@@ -57,3 +57,22 @@ func TestIngestBatchFailureReturnsError(t *testing.T) {
 		t.Fatal("expect batch failure")
 	}
 }
+
+func TestIngestNilTickRejectedWithoutPanic(t *testing.T) {
+	pub := &batchPub{}
+	svc := NewIngestService(pub, slog.Default(), obs.NewMetrics())
+	ticks := []*domain.Tick{
+		nil,
+		{Market: domain.MarketAShare, Symbol: "600000", LastPrice: 10, TimestampMS: 1},
+	}
+	rejected, err := svc.Ingest(context.Background(), ticks)
+	if err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	if rejected != 1 {
+		t.Fatalf("want 1 rejected, got %d", rejected)
+	}
+	if pub.batchCalls != 1 || pub.batchN != 1 {
+		t.Fatalf("want one batch of 1, got calls=%d n=%d", pub.batchCalls, pub.batchN)
+	}
+}
