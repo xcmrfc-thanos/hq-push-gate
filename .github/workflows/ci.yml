@@ -184,7 +184,7 @@ jobs:
           exit-code: "0"
           format: table
       - name: 生成仓库 SBOM（CycloneDX）
-        uses: anchore/sbom-action@v0.17.9
+        uses: anchore/sbom-action@v0.24.4
         with:
           path: .
           format: cyclonedx-json
