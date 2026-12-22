@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,5 +74,51 @@ class RuleConditionValidatorTest {
                             c.path("ruleType").asText(), OM.writeValueAsString(c.path("input"))),
                     "must reject: " + c.path("name").asText());
         }
+    }
+
+    @Test
+    void pctLimitAllowsOmittedThreshold() throws Exception {
+        String out = RuleConditionValidator.canonicalize("PCT_CHANGE",
+                "{\"limit\":true,\"direction\":\"up\"}");
+        JsonNode n = OM.readTree(out);
+        assertFalse(n.has("threshold"), "limit=true 时 threshold 可省略");
+        assertTrue(n.path("limit").asBoolean());
+        assertEquals("up", n.path("direction").asText());
+    }
+
+    @Test
+    void pctWindowSecValidatedAndPreserved() throws Exception {
+        JsonNode min = OM.readTree(RuleConditionValidator.canonicalize("PCT_CHANGE",
+                "{\"threshold\":3,\"window_sec\":5}"));
+        assertEquals(5, min.path("window_sec").asInt());
+        JsonNode max = OM.readTree(RuleConditionValidator.canonicalize("PCT_CHANGE",
+                "{\"threshold\":3,\"direction\":\"up\",\"window_sec\":3600}"));
+        assertEquals(3600, max.path("window_sec").asInt());
+
+        assertThrows(IllegalArgumentException.class, () ->
+                RuleConditionValidator.canonicalize("PCT_CHANGE",
+                        "{\"threshold\":3,\"window_sec\":4}"));
+        assertThrows(IllegalArgumentException.class, () ->
+                RuleConditionValidator.canonicalize("PCT_CHANGE",
+                        "{\"threshold\":3,\"window_sec\":3601}"));
+        assertThrows(IllegalArgumentException.class, () ->
+                RuleConditionValidator.canonicalize("PCT_CHANGE",
+                        "{\"threshold\":3,\"window_sec\":30.5}"));
+    }
+
+    @Test
+    void pctRangeRejectsContradictoryDirection() throws Exception {
+        assertThrows(IllegalArgumentException.class, () ->
+                RuleConditionValidator.canonicalize("INDICATOR",
+                        "{\"indicator\":\"PCT_RANGE\",\"low_pct\":-5,\"high_pct\":0,\"direction\":\"up\"}"));
+        assertThrows(IllegalArgumentException.class, () ->
+                RuleConditionValidator.canonicalize("INDICATOR",
+                        "{\"indicator\":\"PCT_RANGE\",\"low_pct\":0,\"high_pct\":5,\"direction\":\"down\"}"));
+        String up = RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"PCT_RANGE\",\"low_pct\":-2,\"high_pct\":5,\"direction\":\"up\"}");
+        assertTrue(OM.readTree(up).path("direction").asText().equals("up"));
+        String down = RuleConditionValidator.canonicalize("INDICATOR",
+                "{\"indicator\":\"PCT_RANGE\",\"low_pct\":-5,\"high_pct\":2,\"direction\":\"down\"}");
+        assertTrue(OM.readTree(down).path("direction").asText().equals("down"));
     }
 }

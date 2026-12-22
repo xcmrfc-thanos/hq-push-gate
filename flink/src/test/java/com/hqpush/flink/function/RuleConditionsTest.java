@@ -161,4 +161,53 @@ class RuleConditionsTest {
         assertTrue(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"close\"}"), closeTs, false));
         assertFalse(RuleConditions.withinOverlayLifecycle(cond("{\"session\":\"close\"}"), morningTs, false));
     }
+
+    @Test
+    void stLimitAndLowPriceTolerance() throws Exception {
+        assertEquals(5, RuleConditions.boardLimitPct("600000", true), 0.001);
+        assertEquals(10, RuleConditions.boardLimitPct("600000", false), 0.001);
+
+        // 低价股涨停价取整：1.94 * 1.10 = 2.134 -> 交易所涨停价 2.13（+9.79% < 9.8%），
+        // 0.01 元取整容差后应命中涨停预警。
+        String limitUp = "{\"limit\":true,\"direction\":\"up\"}";
+        assertTrue(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("600519", 1.94, 2.13, 0)));
+        assertFalse(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("600519", 1.94, 2.10, 0)));
+
+        // ST 5% 板块幅度：默认阈值 4.8%，未触及阈值不触发
+        String stUp = "{\"limit\":true,\"direction\":\"up\",\"st\":true}";
+        assertTrue(RuleConditions.match(rule("PCT_CHANGE", stUp), cond(stUp),
+                tick("600000", 1.94, 2.03, 0)));
+        assertFalse(RuleConditions.match(rule("PCT_CHANGE", stUp), cond(stUp),
+                tick("600000", 1.94, 1.99, 0)));
+    }
+
+    @Test
+    void overlayLifecycleWeekendAndMarketTimezone() throws Exception {
+        // 2026-12-19（周六）12:00 UTC：A_SHARE/HK 20:00、US 07:00 均为周六
+        long saturday = java.time.Instant.parse("2026-12-19T12:00:00Z").toEpochMilli();
+        // 非 CRYPTO 市场周末拒绝
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), saturday, false, "A_SHARE"));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"all\"}"), saturday, false, "HK"));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"all\"}"), saturday, false, "US"));
+        // CRYPTO 恒开市
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), saturday, false, "CRYPTO"));
+
+        // 2026-12-15 周二 10:00 纽约 = 上海 23:00：US open 放行，A_SHARE open 拒绝
+        long nyOpen = java.time.ZonedDateTime.of(2026, 12, 15, 10, 0, 0, 0,
+                java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli();
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), nyOpen, false, "US"));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), nyOpen, false, "A_SHARE"));
+        long hkOpen = java.time.ZonedDateTime.of(2026, 12, 15, 10, 0, 0, 0,
+                java.time.ZoneId.of("Asia/Hong_Kong")).toInstant().toEpochMilli();
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), hkOpen, false, "HK"));
+    }
 }

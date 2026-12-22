@@ -92,35 +92,53 @@ public final class RuleConditionValidator {
     }
 
     private static ObjectNode pct(JsonNode c) {
+        JsonNode limit = c.get("limit");
+        if (limit != null && !limit.isBoolean()) {
+            fail("limit must be boolean");
+        }
+        boolean limitOn = limit != null && limit.asBoolean();
         JsonNode t = c.get("threshold");
-        if (t == null || !t.isNumber() || Double.isNaN(t.asDouble())
+        if (t == null) {
+            if (!limitOn) {
+                fail("threshold must be non-zero with |threshold| <= " + (long) MAX_PCT);
+            }
+        } else if (!t.isNumber() || Double.isNaN(t.asDouble())
                 || t.asDouble() == 0 || Math.abs(t.asDouble()) > MAX_PCT) {
             fail("threshold must be non-zero with |threshold| <= " + (long) MAX_PCT);
         }
-        double v = t.asDouble();
+        double v = t == null ? 0 : t.asDouble();
         String direction = textOrNull(c, "direction", "up", "down", "both");
         // 负值 ≡ 跌幅别名：归一化为正幅值 + direction=down（与 Flink 幅值+方向语义对齐）
-        if (v < 0) {
+        if (t != null && v < 0) {
             if ("up".equals(direction)) {
                 fail("negative threshold conflicts with direction='up'");
             }
             direction = "down";
             v = -v;
         }
-        JsonNode limit = c.get("limit");
-        if (limit != null && !limit.isBoolean()) {
-            fail("limit must be boolean");
-        }
-        if (limit != null && limit.asBoolean() && !"up".equals(direction) && !"down".equals(direction)) {
+        if (limitOn && !"up".equals(direction) && !"down".equals(direction)) {
             fail("limit=true requires explicit direction 'up' or 'down'");
         }
+        Integer windowSec = null;
+        JsonNode ws = c.get("window_sec");
+        if (ws != null) {
+            if (!ws.isIntegralNumber() || ws.asInt() < 5 || ws.asInt() > 3600) {
+                fail("window_sec must be an integer in 5..3600");
+            }
+            windowSec = ws.asInt();
+        }
         ObjectNode out = OM.createObjectNode();
-        out.put("threshold", v);
+        if (t != null) {
+            out.put("threshold", v);
+        }
         if (direction != null) {
             out.put("direction", direction);
         }
-        if (limit != null && limit.asBoolean()) {
+        if (limitOn) {
             out.put("limit", true);
+        }
+        if (windowSec != null) {
+            out.put("window_sec", windowSec);
         }
         return out;
     }
@@ -185,6 +203,12 @@ public final class RuleConditionValidator {
             fail("pct_range must satisfy -100 <= low_pct < high_pct <= 100");
         }
         String direction = textOrNull(c, "direction", "up", "down", "both");
+        if ("up".equals(direction) && hi.asDouble() <= 0) {
+            fail("pct_range direction='up' requires high_pct > 0");
+        }
+        if ("down".equals(direction) && lo.asDouble() >= 0) {
+            fail("pct_range direction='down' requires low_pct < 0");
+        }
         ObjectNode out = OM.createObjectNode();
         out.put("low_pct", lo.asDouble());
         out.put("high_pct", hi.asDouble());

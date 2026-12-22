@@ -4,6 +4,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -70,17 +71,19 @@ type Rule struct {
 	Condition       string // JSON 条件
 	CooldownSec     int64
 	EndpointIDsJSON string // alert_rule.endpoint_ids_json 文本形式（空串=未绑定）
+	Once            bool   // condition JSON once=true（W3-A1 once 闭环）
 }
 
 // RuleByID 查询规则（无论启停，只要存在即可投递；规则删除后触发的事件仍投递其归属用户）。
 func (s *PGStore) RuleByID(ctx context.Context, id string) (*Rule, error) {
 	const q = `SELECT id::text, user_id::text, market, symbol, status, version, COALESCE(channel_prefer, ''),
-	                  COALESCE(endpoint_ids_json::text, '')
+	                  COALESCE(endpoint_ids_json::text, ''), COALESCE("condition"::text, '')
 	           FROM alert_rule WHERE id = $1`
 	r := &Rule{}
 	err := s.do(ctx, func(cctx context.Context) error {
 		err := s.db.QueryRowContext(cctx, q, id).
-			Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer, &r.EndpointIDsJSON)
+			Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer,
+				&r.EndpointIDsJSON, &r.Condition)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -92,7 +95,88 @@ func (s *PGStore) RuleByID(ctx context.Context, id string) (*Rule, error) {
 	if r.ID == "" {
 		return nil, nil
 	}
+	r.Once = conditionOnce(r.Condition)
 	return r, nil
+}
+
+// conditionOnce 解析 canonical condition JSON 的 once 标记（畸形 JSON 视为 false）。
+func conditionOnce(condition string) bool {
+	if strings.TrimSpace(condition) == "" {
+		return false
+	}
+	var v struct {
+		Once bool `json:"once"`
+	}
+	if err := json.Unmarshal([]byte(condition), &v); err != nil {
+		return false
+	}
+	return v.Once
+}
+
+// DisableOnceRule once=true 规则首次触发后事务内停用并推进版本，同时写标准 RULE_DELETE
+// outbox 事件（契约 K2 全量字段 + event_key=rule:{id}:v{newVersion}），供 Flink 撤销规则状态。
+func (s *PGStore) DisableOnceRule(ctx context.Context, id string) error {
+	return s.do(ctx, func(cctx context.Context) error {
+		tx, err := s.db.BeginTx(cctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		var ruleID, userID, market, symbol, ruleType, condition string
+		var cooldownSec, newVersion int64
+		err = tx.QueryRowContext(cctx,
+			`UPDATE alert_rule SET status = 0, version = version + 1
+			 WHERE id = $1 AND status = 1
+			 RETURNING id::text, user_id::text, market, symbol,
+			           COALESCE(rule_type, ''), COALESCE("condition"::text, ''),
+			           COALESCE(cooldown_sec, 60), version`,
+			id).Scan(&ruleID, &userID, &market, &symbol, &ruleType, &condition,
+			&cooldownSec, &newVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return tx.Commit() // 已停用/不存在：幂等 no-op
+		}
+		if err != nil {
+			return err
+		}
+		payload, err := json.Marshal(map[string]any{
+			"ruleId":      ruleID,
+			"version":     newVersion,
+			"op":          "DELETE",
+			"market":      market,
+			"symbol":      symbol,
+			"ruleType":    ruleType,
+			"condition":   condition,
+			"cooldownSec": cooldownSec,
+		})
+		if err != nil {
+			return err
+		}
+		eventKey := fmt.Sprintf("rule:%s:v%d", ruleID, newVersion)
+		if _, err := tx.ExecContext(cctx,
+			`INSERT INTO outbox_event
+			 (aggregate_type, aggregate_id, event_type, event_key, payload, status, retry_count, next_retry_at)
+			 VALUES ('RULE', $1, 'RULE_DELETE', $2, CAST($3 AS jsonb), 'PENDING', 0, NOW())
+			 ON CONFLICT (event_key) DO NOTHING`,
+			ruleID, eventKey, string(payload)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
+}
+
+// alertStore 适配方法（与 adapters.go 同包，按 owned 文件约束补充在 pg_store.go）：
+// RuleOnce 复用 RuleByID 的 condition once 判定；DisableOnceRule 委托 PGStore 事务回写。
+func (a *alertStore) RuleOnce(ctx context.Context, id string) (bool, error) {
+	r, err := a.m.RuleByID(ctx, id)
+	if err != nil || r == nil {
+		return false, err
+	}
+	return r.Once, nil
+}
+
+func (a *alertStore) DisableOnceRule(ctx context.Context, id string) error {
+	return a.m.DisableOnceRule(ctx, id)
 }
 
 // WebhookEndpointsByUser 查询用户已启用的多端点（user_webhook_endpoint WHERE enabled = 1）。

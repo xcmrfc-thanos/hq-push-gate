@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.hqpush.contract.hqv1.RuleMsg;
 import com.hqpush.contract.hqv1.Tick;
 
+import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 
 /**
  * 结构化条件匹配（condition JSON 与 docs/04 RuleMsg.condition 一致）。
@@ -52,9 +54,16 @@ public final class RuleConditions {
         double pct = (tick.getLastPrice() - tick.getPreClose()) / tick.getPreClose() * 100;
         String direction = c.path("direction").asText("both");
         if (c.path("limit").asBoolean(false)) {
-            double limitPct = boardLimitPct(tick.getSymbol());
-            double th = c.path("threshold").asDouble(limitPct - 0.2);
-            return c.path("direction").asText("up").equals("up") ? pct >= th : pct <= -th;
+            double limitPct = boardLimitPct(tick.getSymbol(), c.path("st").asBoolean(false));
+            double defaultTh = limitPct - 0.2;
+            double th = c.has("threshold") && c.get("threshold").isNumber()
+                    ? c.get("threshold").asDouble() : defaultTh;
+            // 0.01 元最小报价单位容差：低价股涨停价按交易所四舍五入（如 1.94 -> 2.13）后
+            // 涨幅可能略低于阈值，直接按价格比较并允许 0.01 元取整误差，避免漏报。
+            if ("down".equals(c.path("direction").asText("up"))) {
+                return tick.getLastPrice() - 0.01 <= tick.getPreClose() * (1 - th / 100.0);
+            }
+            return tick.getLastPrice() + 0.01 >= tick.getPreClose() * (1 + th / 100.0);
         }
         double th = c.path("threshold").asDouble();
         switch (direction) {
@@ -67,8 +76,15 @@ public final class RuleConditions {
         }
     }
 
-    /** 涨跌停幅度按代码段：科创板/创业板 20%，北交所 30%，其余主板 10%。 */
+    /** 涨跌停幅度按代码段：ST 5%，科创板/创业板 20%，北交所 30%，其余主板 10%。 */
     static double boardLimitPct(String symbol) {
+        return boardLimitPct(symbol, false);
+    }
+
+    static double boardLimitPct(String symbol, boolean st) {
+        if (st) {
+            return 5;
+        }
         if (symbol.startsWith("688") || symbol.startsWith("689")) {
             return 20;
         }
@@ -200,9 +216,36 @@ public final class RuleConditions {
     }
 
     private static final ZoneId CST = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId HKT = ZoneId.of("Asia/Hong_Kong");
+    private static final ZoneId NY = ZoneId.of("America/New_York");
+
+    private static ZoneId zoneOf(String market) {
+        if (market == null) {
+            return CST;
+        }
+        switch (market.trim().toUpperCase(java.util.Locale.ROOT)) {
+            case "HK":
+                return HKT;
+            case "US":
+                return NY;
+            case "CRYPTO":
+                return null; // 恒开市
+            default:
+                return CST; // A_SHARE
+        }
+    }
 
     /** 公共叠加生命周期校验（docs/10 §11.0 & docs/14 P3-2）：once / expire_at / session(open|close|all)。 */
     public static boolean withinOverlayLifecycle(JsonNode c, long tsMs, boolean alreadyTriggeredOnce) {
+        return withinOverlayLifecycle(c, tsMs, alreadyTriggeredOnce, "A_SHARE");
+    }
+
+    /**
+     * 按市场时区的叠加生命周期校验：CRYPTO 恒开市；其余市场周末拒绝（SATURDAY/SUNDAY false），
+     * A_SHARE=Asia/Shanghai、HK=Asia/Hong_Kong、US=America/New_York。
+     */
+    public static boolean withinOverlayLifecycle(
+            JsonNode c, long tsMs, boolean alreadyTriggeredOnce, String market) {
         if (c == null || !c.isObject()) {
             return true;
         }
@@ -213,13 +256,21 @@ public final class RuleConditions {
         if (exp > 0 && tsMs > exp) {
             return false;
         }
+        ZoneId zone = zoneOf(market);
+        if (zone == null) {
+            return true; // CRYPTO 恒开市
+        }
+        ZonedDateTime zdt = Instant.ofEpochMilli(tsMs).atZone(zone);
+        DayOfWeek dow = zdt.getDayOfWeek();
+        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+            return false;
+        }
         String session = c.path("session").asText("all");
+        LocalTime t = zdt.toLocalTime();
         if ("open".equals(session)) {
-            LocalTime t = Instant.ofEpochMilli(tsMs).atZone(CST).toLocalTime();
             return !t.isBefore(LocalTime.of(9, 25)) && !t.isAfter(LocalTime.of(11, 35));
         }
         if ("close".equals(session)) {
-            LocalTime t = Instant.ofEpochMilli(tsMs).atZone(CST).toLocalTime();
             return !t.isBefore(LocalTime.of(14, 30)) && !t.isAfter(LocalTime.of(15, 5));
         }
         return true;

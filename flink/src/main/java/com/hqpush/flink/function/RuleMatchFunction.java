@@ -4,14 +4,16 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.contract.hqv1.AlertEvent;
 import com.hqpush.contract.hqv1.RuleMsg;
+import com.hqpush.contract.hqv1.RuleType;
 import com.hqpush.contract.hqv1.Tick;
-import org.apache.flink.api.common.state.BroadcastState;
+import com.hqpush.flink.serde.ProtoTypeSerializer;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
-import org.apache.flink.api.common.state.ReadOnlyBroadcastState;
-import org.apache.flink.api.common.state.StateDescriptor;
+import org.apache.flink.api.common.state.StateTtlConfig;
+import org.apache.flink.api.common.time.Time;
+import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.configuration.Configuration;
-import org.apache.flink.streaming.api.functions.co.KeyedBroadcastProcessFunction;
+import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;
 import org.apache.flink.util.Collector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,230 +22,306 @@ import org.slf4j.MDC;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * 价格规则匹配：tick（keyed by market:symbol）× rule_bcast（broadcast state）。
+ * 价格规则匹配（Wave 3 W3-A1）：ticks/rules 统一 keyBy(market:symbol) 后
+ * {@link KeyedCoProcessFunction} 本地规则状态匹配（无 BroadcastState / 无 applyToKeyedState）。
  *
- * 冻结约束（docs/07）：
- * - RuleMsg 不携带 user_ids，Flink 只判断命中，用户展开由 notify 完成；
- * - 规则版本按规则单调递增，旧版本被覆盖；
- * - 冷却状态（cool:{ruleId}）在本算子 MapState 中防抖；
- * - event_id = rule_id + rule_version + trigger_window（唯一事件键）。
- *
- * 性能/状态修复：
- * - 广播状态按 symbol 建内存二级索引，condition JSON 预解析（不再每 tick × 每 rule 重复 readTree）；
- * - 规则删除/版本更新时清理 lastTrigger/onceFired/spikeRef 状态，避免状态无限增长；
- * - 索引为 transient，Task 恢复后首次 processElement 从恢复的广播状态惰性重建。
+ * 状态机不变量：
+ * - 单 Key 局部性：规则与运行态均归属当前 market:symbol Key，规则变更 O(1) 状态读写；
+ * - 版本单调与防复活：UPSERT/DELETE 均校验版本 >= max(existingVer, deletedVer)，
+ *   删除版本持久 7 天，旧版本乱序丢弃、已删规则不被迟到 UPSERT 复活；
+ * - 生命周期与冷却前置：expire_at / session 与 cooldownSec 在 window_sec 脉冲分支之前执行；
+ * - 过期清理：带 expire_at 的规则注册事件时间清理定时器，运行态配置 30 天 TTL；
+ * - 非 Kryo 序列化：RuleMsg 状态使用 ProtoTypeSerializer。
  */
-public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
-        String, Tick, RuleMsg, AlertEvent> {
+public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, RuleMsg, AlertEvent> {
 
     private static final Logger LOG = LoggerFactory.getLogger(RuleMatchFunction.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    public static final MapStateDescriptor<String, RuleMsg> RULES_DESCRIPTOR =
-            new MapStateDescriptor<>("rules", String.class, RuleMsg.class);
+    private static final StateTtlConfig RUNTIME_TTL = StateTtlConfig
+            .newBuilder(Time.days(30))
+            .setUpdateType(StateTtlConfig.UpdateType.OnCreateAndWrite)
+            .setStateVisibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
+            .cleanupInRocksdbCompactFilter(1000)
+            .build();
 
+    private static final StateTtlConfig DELETED_VER_TTL = StateTtlConfig
+            .newBuilder(Time.days(7))
+            .setUpdateType(StateTtlConfig.UpdateType.OnCreateAndWrite)
+            .setStateVisibility(StateTtlConfig.StateVisibility.NeverReturnExpired)
+            .cleanupInRocksdbCompactFilter(1000)
+            .build();
+
+    private static final MapStateDescriptor<String, RuleMsg> RULES_DESC =
+            new MapStateDescriptor<>("rules", Types.STRING,
+                    ProtoTypeSerializer.typeInformation(RuleMsg.class));
+    private static final MapStateDescriptor<String, Long> DELETED_VER_DESC =
+            withTtl(new MapStateDescriptor<>("deletedVer", Types.STRING, Types.LONG), DELETED_VER_TTL);
     private static final MapStateDescriptor<String, Long> LAST_TRIGGER_DESC =
-            new MapStateDescriptor<>("lastTrigger", String.class, Long.class);
+            withTtl(new MapStateDescriptor<>("lastTrigger", Types.STRING, Types.LONG), RUNTIME_TTL);
     private static final MapStateDescriptor<String, Boolean> ONCE_FIRED_DESC =
-            new MapStateDescriptor<>("onceFired", String.class, Boolean.class);
+            withTtl(new MapStateDescriptor<>("onceFired", Types.STRING, Types.BOOLEAN), RUNTIME_TTL);
     private static final MapStateDescriptor<String, Double> SPIKE_PRICE_DESC =
-            new MapStateDescriptor<>("spikeRefPrice", String.class, Double.class);
+            withTtl(new MapStateDescriptor<>("spikeRefPrice", Types.STRING, Types.DOUBLE), RUNTIME_TTL);
     private static final MapStateDescriptor<String, Long> SPIKE_TS_DESC =
-            new MapStateDescriptor<>("spikeRefTs", String.class, Long.class);
+            withTtl(new MapStateDescriptor<>("spikeRefTs", Types.STRING, Types.LONG), RUNTIME_TTL);
 
+    private static <V> MapStateDescriptor<String, V> withTtl(
+            MapStateDescriptor<String, V> desc, StateTtlConfig ttl) {
+        desc.enableTimeToLive(ttl);
+        return desc;
+    }
+
+    /** 当前 key(market:symbol) 的规则表：ruleId -> 最新版本规则。 */
+    private transient MapState<String, RuleMsg> rules;
+    /** 删除版本墓碑：ruleId -> 已删除版本（7 天 TTL 防迟到 UPSERT 复活）。 */
+    private transient MapState<String, Long> deletedVer;
     /** 冷却状态：ruleId -> 上次触发时间（秒）。 */
     private transient MapState<String, Long> lastTrigger;
-    /** 单次触发状态（once=true）：ruleId:version -> 是否已触发过（docs/14 P3-2）。 */
+    /** 单次触发状态（once=true）：ruleId:version -> 是否已触发过。 */
     private transient MapState<String, Boolean> onceFired;
     /** 脉冲窗口基准：ruleId -> 窗口起点价/时间。 */
     private transient MapState<String, Double> spikeRefPrice;
     private transient MapState<String, Long> spikeRefTs;
 
-    /** symbol key -> 预解析规则列表（transient，Task 恢复后按广播状态重建）。 */
-    private transient Map<String, List<IndexedRule>> bySymbol;
-    private transient boolean indexDirty;
-
-    private static final class IndexedRule {
-        final RuleMsg rule;
-        final JsonNode condition;
-        final long expireAt;
-
-        IndexedRule(RuleMsg rule, JsonNode condition, long expireAt) {
-            this.rule = rule;
-            this.condition = condition;
-            this.expireAt = expireAt;
-        }
-    }
+    /** condition JSON 解析缓存（ruleId -> JsonNode，规则更新/删除时失效）。 */
+    private transient Map<String, JsonNode> conditionCache;
 
     @Override
     public void open(Configuration parameters) {
+        rules = getRuntimeContext().getMapState(RULES_DESC);
+        deletedVer = getRuntimeContext().getMapState(DELETED_VER_DESC);
         lastTrigger = getRuntimeContext().getMapState(LAST_TRIGGER_DESC);
         onceFired = getRuntimeContext().getMapState(ONCE_FIRED_DESC);
         spikeRefPrice = getRuntimeContext().getMapState(SPIKE_PRICE_DESC);
         spikeRefTs = getRuntimeContext().getMapState(SPIKE_TS_DESC);
-        bySymbol = new HashMap<>();
-        indexDirty = true;
-    }
-
-    private void ensureIndex(ReadOnlyBroadcastState<String, RuleMsg> rules) throws Exception {
-        if (!indexDirty && bySymbol != null) {
-            return;
-        }
-        Map<String, List<IndexedRule>> next = new HashMap<>();
-        for (Map.Entry<String, RuleMsg> e : rules.immutableEntries()) {
-            RuleMsg rule = e.getValue();
-            if (rule.getOp().equals("DELETE")) {
-                continue;
-            }
-            JsonNode c;
-            try {
-                c = MAPPER.readTree(rule.getCondition());
-            } catch (Exception ex) {
-                LOG.warn("bad rule condition, ruleId={}", rule.getRuleId(), ex);
-                continue;
-            }
-            String symKey = rule.getMarket() + ":" + rule.getSymbol();
-            next.computeIfAbsent(symKey, k -> new ArrayList<>())
-                    .add(new IndexedRule(rule, c, c.path("expire_at").asLong(0L)));
-        }
-        bySymbol = next;
-        indexDirty = false;
+        conditionCache = new HashMap<>();
     }
 
     @Override
-    public void processElement(Tick tick, ReadOnlyContext ctx, Collector<AlertEvent> out) throws Exception {
-        ReadOnlyBroadcastState<String, RuleMsg> rules = ctx.getBroadcastState(RULES_DESCRIPTOR);
-        ensureIndex(rules);
-        String symKey = tick.getMarket() + ":" + tick.getSymbol();
-        List<IndexedRule> candidates = bySymbol.get(symKey);
-        if (candidates == null || candidates.isEmpty()) {
-            return;
-        }
-        for (IndexedRule indexed : candidates) {
-            RuleMsg rule = indexed.rule;
-            JsonNode c = indexed.condition;
-            long ts = tick.getTimestampMs();
-            String traceId = tick.getTraceId() == null ? "" : tick.getTraceId();
+    public void processElement1(Tick tick, Context ctx, Collector<AlertEvent> out) throws Exception {
+        String traceId = tick.getTraceId() == null ? "" : tick.getTraceId();
+        try {
             if (!traceId.isEmpty()) {
                 MDC.put("trace_id", traceId);
             }
-            if (indexed.expireAt > 0 && ts > indexed.expireAt) {
-                continue;
-            }
-            // 脉冲窗口规则（docs/10 §11.2 #7/#8）：窗口基准滚动，期满按方向比较
-            if (rule.getType() == com.hqpush.contract.hqv1.RuleType.PCT_CHANGE
-                    && c.path("window_sec").asInt(0) > 0) {
-                String sk = rule.getRuleId();
-                Double refP = spikeRefPrice.get(sk);
-                Long refT = spikeRefTs.get(sk);
-                if (refP == null) {
+            long ts = tick.getTimestampMs();
+            long nowSec = ts / 1000L;
+            for (Map.Entry<String, RuleMsg> entry : rules.entries()) {
+                RuleMsg rule = entry.getValue();
+                if (rule == null) {
+                    continue;
+                }
+                JsonNode c = condition(rule);
+                if (c == null) {
+                    continue;
+                }
+                long expireAt = c.path("expire_at").asLong(0L);
+                if (expireAt > 0 && ts > expireAt) {
+                    continue;
+                }
+                String onceKey = rule.getRuleId() + ":" + rule.getVersion();
+                boolean firedOnce = Boolean.TRUE.equals(onceFired.get(onceKey));
+                if (!RuleConditions.withinOverlayLifecycle(
+                        c, ts, firedOnce, rule.getMarket().name())) {
+                    continue;
+                }
+                // 冷却检查前置：脉冲规则不可绕过 cooldownSec
+                Long last = lastTrigger.get(rule.getRuleId());
+                if (last != null && nowSec - last < rule.getCooldownSec()) {
+                    continue;
+                }
+                // 脉冲窗口规则：窗口基准滚动，期满按方向比较
+                if (rule.getType() == RuleType.PCT_CHANGE && c.path("window_sec").asInt(0) > 0) {
+                    String sk = rule.getRuleId();
+                    Double refP = spikeRefPrice.get(sk);
+                    Long refT = spikeRefTs.get(sk);
+                    if (refP == null || refT == null) {
+                        spikeRefPrice.put(sk, tick.getLastPrice());
+                        spikeRefTs.put(sk, ts);
+                        continue;
+                    }
+                    long winMs = c.path("window_sec").asLong(60) * 1000L;
+                    if (ts - refT < winMs) {
+                        continue; // 窗口未满
+                    }
+                    String dir = c.path("direction").asText("both");
+                    double th = c.path("threshold").asDouble();
+                    if (RuleConditions.spikeTriggered(dir, th, refP, tick.getLastPrice())) {
+                        lastTrigger.put(rule.getRuleId(), nowSec);
+                        if (c.path("once").asBoolean(false)) {
+                            onceFired.put(onceKey, Boolean.TRUE);
+                        }
+                        double changeRate = refP > 0
+                                ? (tick.getLastPrice() - refP) / refP * 100.0 : 0.0;
+                        String detail = String.format(Locale.ROOT,
+                                "{\"rule_type\":\"PCT_CHANGE\",\"spike\":true,"
+                                        + "\"direction\":\"%s\",\"window_sec\":%d,"
+                                        + "\"window_pct\":%.4f,\"changeRate\":%.4f,"
+                                        + "\"ref\":%.4f,\"last\":%.4f,\"ts\":%d}",
+                                dir, c.path("window_sec").asInt(60),
+                                (tick.getLastPrice() - refP) / refP * 100.0,
+                                changeRate, refP, tick.getLastPrice(), ts);
+                        out.collect(AlertEvent.newBuilder()
+                                .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
+                                        + "-w" + nowSec)
+                                .setRuleId(rule.getRuleId())
+                                .setVersion(rule.getVersion())
+                                .setMarket(rule.getMarket())
+                                .setSymbol(rule.getSymbol())
+                                .setTitle(rule.getSymbol()
+                                        + ("down".equals(dir) ? " 快速跳水" : " 快速拉升"))
+                                .setDetailJson(detail)
+                                .setTriggerTs(ts)
+                                .setTraceId(traceId)
+                                .build());
+                    }
                     spikeRefPrice.put(sk, tick.getLastPrice());
                     spikeRefTs.put(sk, ts);
                     continue;
                 }
-                long winMs = c.path("window_sec").asLong(60) * 1000;
-                if (ts - refT < winMs) {
-                    continue; // 窗口未满
+                if (!matched(rule, c, tick)) {
+                    continue;
                 }
-                String dir = c.path("direction").asText("both");
-                double th = c.path("threshold").asDouble();
-                if (RuleConditions.spikeTriggered(dir, th, refP, tick.getLastPrice())) {
-                    out.collect(AlertEvent.newBuilder()
-                            .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
-                                    + "-w" + ts / 1000)
-                            .setRuleId(rule.getRuleId())
-                            .setVersion(rule.getVersion())
-                            .setMarket(rule.getMarket())
-                            .setSymbol(rule.getSymbol())
-                            .setTitle(rule.getSymbol() + ("down".equals(dir) ? " 快速跳水" : " 快速拉升"))
-                            .setDetailJson(String.format(
-                                    "{\"rule_type\":\"PCT_CHANGE\",\"spike\":true,\"direction\":\"%s\","
-                                            + "\"window_sec\":%d,\"window_pct\":%.4f,\"ref\":%.2f,\"last\":%.2f}",
-                                    dir, c.path("window_sec").asInt(60),
-                                    (tick.getLastPrice() - refP) / refP * 100, refP, tick.getLastPrice()))
-                            .setTriggerTs(ts)
-                            .setTraceId(traceId)
-                            .build());
+                lastTrigger.put(rule.getRuleId(), nowSec);
+                if (c.path("once").asBoolean(false)) {
+                    onceFired.put(onceKey, Boolean.TRUE);
                 }
-                spikeRefPrice.put(sk, tick.getLastPrice());
-                spikeRefTs.put(sk, ts);
-                continue;
+                out.collect(AlertEvent.newBuilder()
+                        .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
+                                + "-w" + nowSec)
+                        .setRuleId(rule.getRuleId())
+                        .setVersion(rule.getVersion())
+                        .setMarket(rule.getMarket())
+                        .setSymbol(rule.getSymbol())
+                        .setTitle(rule.getSymbol() + " 价格预警")
+                        .setDetailJson(detail(rule, tick))
+                        .setTriggerTs(ts)
+                        .setTraceId(traceId)
+                        .build());
             }
-            String onceKey = rule.getRuleId() + ":" + rule.getVersion();
-            boolean firedOnce = Boolean.TRUE.equals(onceFired.get(onceKey));
-            if (!RuleConditions.withinOverlayLifecycle(c, ts, firedOnce)) {
-                continue;
-            }
-            if (!matched(rule, c, tick)) {
-                continue;
-            }
-            long nowSec = ts / 1000;
-            long last = lastTrigger.contains(rule.getRuleId()) ? lastTrigger.get(rule.getRuleId()) : 0L;
-            if (nowSec - last < rule.getCooldownSec()) {
-                continue; // 冷却窗口内防抖
-            }
-            lastTrigger.put(rule.getRuleId(), nowSec);
-            if (c.path("once").asBoolean(false)) {
-                onceFired.put(onceKey, Boolean.TRUE);
-            }
-            out.collect(AlertEvent.newBuilder()
-                    .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
-                            + "-w" + ts / 1000)
-                    .setRuleId(rule.getRuleId())
-                    .setVersion(rule.getVersion())
-                    .setMarket(rule.getMarket())
-                    .setSymbol(rule.getSymbol())
-                    .setTitle(rule.getSymbol() + " 价格预警")
-                    .setDetailJson(detail(rule, tick))
-                    .setTriggerTs(ts)
-                    .setTraceId(traceId)
-                    .build());
+        } finally {
+            MDC.remove("trace_id");
         }
-        MDC.remove("trace_id");
     }
 
     @Override
-    public void processBroadcastElement(RuleMsg rule, Context ctx, Collector<AlertEvent> out) throws Exception {
-        BroadcastState<String, RuleMsg> rules = ctx.getBroadcastState(RULES_DESCRIPTOR);
-        String ruleKey = String.valueOf(rule.getRuleId());
-        if (rule.getOp().equals("DELETE")) {
-            rules.remove(ruleKey);
-            indexDirty = true;
-            clearRuleState(ctx, rule.getRuleId());
+    public void processElement2(RuleMsg rule, Context ctx, Collector<AlertEvent> out) throws Exception {
+        String ruleId = rule.getRuleId();
+        if (ruleId == null || ruleId.isEmpty()) {
             return;
         }
-        // 版本单调递增校验：旧版本/同版本幂等丢弃
-        RuleMsg cur = rules.get(ruleKey);
-        if (cur == null || rule.getVersion() > cur.getVersion()) {
-            rules.put(ruleKey, rule);
-            indexDirty = true;
-            clearRuleState(ctx, rule.getRuleId());
+        boolean delete = "DELETE".equals(rule.getOp());
+        RuleMsg cur = rules.get(ruleId);
+        long existingVer = cur == null ? 0L : cur.getVersion();
+        Long delBox = deletedVer.get(ruleId);
+        long delVer = delBox == null ? 0L : delBox;
+        long maxVer = Math.max(existingVer, delVer);
+        // 旧版本乱序到达直接丢弃
+        if (rule.getVersion() < maxVer) {
+            return;
+        }
+        if (delete) {
+            rules.remove(ruleId);
+            clearRuleState(ruleId);
+            if (rule.getVersion() > delVer) {
+                deletedVer.put(ruleId, rule.getVersion());
+            }
+            return;
+        }
+        // 已删除规则永不被相同/更旧版本的迟到 UPSERT 复活
+        if (delBox != null && rule.getVersion() <= delVer) {
+            return;
+        }
+        // 同版本/旧版本 UPSERT 幂等丢弃
+        if (cur != null && rule.getVersion() <= existingVer) {
+            return;
+        }
+        rules.put(ruleId, rule);
+        conditionCache.remove(ruleId);
+        clearRuleState(ruleId);
+        long expireAt = parseExpireAt(rule.getCondition());
+        if (expireAt > 0) {
+            ctx.timerService().registerEventTimeTimer(expireAt);
         }
     }
 
-    /** 规则删除/版本切换：清理该规则在本 keyed operator 的所有状态（防长期运行状态膨胀）。 */
-    private void clearRuleState(Context ctx, String ruleId) throws Exception {
-        String prefix = ruleId + ":";
-        ctx.applyToKeyedState(LAST_TRIGGER_DESC, (key, state) -> state.remove(ruleId));
-        ctx.applyToKeyedState(SPIKE_PRICE_DESC, (key, state) -> state.remove(ruleId));
-        ctx.applyToKeyedState(SPIKE_TS_DESC, (key, state) -> state.remove(ruleId));
-        ctx.applyToKeyedState(ONCE_FIRED_DESC, (key, state) -> {
-            List<String> stale = new ArrayList<>();
-            for (String k : state.keys()) {
-                if (k.startsWith(prefix)) {
-                    stale.add(k);
+    @Override
+    public void onTimer(long timestamp, OnTimerContext ctx, Collector<AlertEvent> out) throws Exception {
+        List<String> expired = new ArrayList<>();
+        for (Map.Entry<String, RuleMsg> e : rules.entries()) {
+            RuleMsg r = e.getValue();
+            if (r == null) {
+                continue;
+            }
+            long exp = parseExpireAt(r.getCondition());
+            if (exp > 0 && exp <= timestamp) {
+                expired.add(r.getRuleId());
+            }
+        }
+        for (String id : expired) {
+            RuleMsg removed = rules.get(id);
+            rules.remove(id);
+            clearRuleState(id);
+            if (removed != null) {
+                Long delBox = deletedVer.get(id);
+                long delVer = delBox == null ? 0L : delBox;
+                if (removed.getVersion() > delVer) {
+                    deletedVer.put(id, removed.getVersion());
                 }
             }
-            for (String k : stale) {
-                state.remove(k);
-            }
-        });
+        }
     }
 
-    /** 结构化条件匹配（condition JSON 与 docs/04 RuleMsg.condition 一致）；委托纯函数便于单测。 */
+    private JsonNode condition(RuleMsg rule) {
+        JsonNode c = conditionCache.get(rule.getRuleId());
+        if (c != null) {
+            return c;
+        }
+        try {
+            c = MAPPER.readTree(rule.getCondition());
+            conditionCache.put(rule.getRuleId(), c);
+            return c;
+        } catch (Exception ex) {
+            LOG.warn("bad rule condition, ruleId={}", rule.getRuleId(), ex);
+            return null;
+        }
+    }
+
+    private static long parseExpireAt(String condition) {
+        if (condition == null || condition.isEmpty()) {
+            return 0L;
+        }
+        try {
+            return MAPPER.readTree(condition).path("expire_at").asLong(0L);
+        } catch (Exception ex) {
+            return 0L;
+        }
+    }
+
+    /** 规则删除/版本切换/过期清理：清理该规则在当前 key 的运行态（防长期运行状态膨胀）。 */
+    private void clearRuleState(String ruleId) throws Exception {
+        lastTrigger.remove(ruleId);
+        spikeRefPrice.remove(ruleId);
+        spikeRefTs.remove(ruleId);
+        conditionCache.remove(ruleId);
+        String prefix = ruleId + ":";
+        List<String> stale = new ArrayList<>();
+        for (String k : onceFired.keys()) {
+            if (k.startsWith(prefix)) {
+                stale.add(k);
+            }
+        }
+        for (String k : stale) {
+            onceFired.remove(k);
+        }
+    }
+
+    /** 结构化条件匹配；委托纯函数便于单测。 */
     private boolean matched(RuleMsg rule, JsonNode c, Tick tick) {
         try {
             return RuleConditions.match(rule, c, tick);
@@ -254,8 +332,12 @@ public class RuleMatchFunction extends KeyedBroadcastProcessFunction<
     }
 
     private String detail(RuleMsg rule, Tick tick) {
-        return String.format(
-                "{\"rule_type\":\"%s\",\"last\":%f,\"pre_close\":%f,\"ts\":%d}",
-                rule.getType(), tick.getLastPrice(), tick.getPreClose(), tick.getTimestampMs());
+        double preClose = tick.getPreClose();
+        double last = tick.getLastPrice();
+        double changeRate = preClose > 0 ? (last - preClose) / preClose * 100.0 : 0.0;
+        return String.format(Locale.ROOT,
+                "{\"rule_type\":\"%s\",\"last\":%.4f,\"pre_close\":%.4f,"
+                        + "\"changeRate\":%.4f,\"ts\":%d}",
+                rule.getType(), last, preClose, changeRate, tick.getTimestampMs());
     }
 }

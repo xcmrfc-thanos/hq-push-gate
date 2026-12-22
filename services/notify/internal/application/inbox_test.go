@@ -17,10 +17,31 @@ type fakeStore struct {
 	rule       *RuleRow
 	inserted   []*domain.AlertRecord
 	markedSent []string
+	disabled   []string
+	onceCalls  int
+	onceErr    error
+	disableErr error
 	insertRows int64 // 0 表示使用 len(rs)；显式设置 -1 强制 0 条新插入（重复事件）
 }
 
 func (f *fakeStore) RuleByID(context.Context, string) (*RuleRow, error) { return f.rule, nil }
+func (f *fakeStore) RuleOnce(_ context.Context, id string) (bool, error) {
+	f.onceCalls++
+	if f.onceErr != nil {
+		return false, f.onceErr
+	}
+	return f.rule != nil && f.rule.ID == id && f.rule.Once, nil
+}
+func (f *fakeStore) DisableOnceRule(_ context.Context, id string) error {
+	if f.disableErr != nil {
+		return f.disableErr
+	}
+	f.disabled = append(f.disabled, id)
+	if f.rule != nil && f.rule.ID == id {
+		f.rule.Once = false
+	}
+	return nil
+}
 func (f *fakeStore) InsertAlertRecords(_ context.Context, rs []*domain.AlertRecord) (int64, error) {
 	f.inserted = append(f.inserted, rs...)
 	if f.insertRows == -1 {
@@ -166,5 +187,68 @@ func TestInboxPassesRuleEndpointIDsToDeliverHook(t *testing.T) {
 	}
 	if calls != 1 || gotPrefer != "webhook" || gotEndpoints != `["ep-1","ep-2"]` {
 		t.Fatalf("hook got calls=%d prefer=%q endpoints=%q", calls, gotPrefer, gotEndpoints)
+	}
+}
+
+func TestInboxOnceRuleDisabledAfterNewInsert(t *testing.T) {
+	store := &fakeStore{rule: &RuleRow{
+		ID:     "01900000-0000-7000-8000-000000000005",
+		UserID: "01900000-0000-7000-8000-000000000042",
+		Once:   true,
+	}}
+	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
+	pub := &fakePublisher{}
+	svc := newTestInbox(store, route, pub)
+
+	if err := svc.HandleAlertEvent(context.Background(),
+		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.disabled) != 1 || store.disabled[0] != "01900000-0000-7000-8000-000000000005" {
+		t.Fatalf("once rule must be disabled after new alert insert, got %v", store.disabled)
+	}
+	if pow := pub.published; pow != 1 {
+		t.Fatalf("once rule alert should still be delivered, published=%d", pow)
+	}
+}
+
+func TestInboxOnceRuleDuplicateDoesNotDisableAgain(t *testing.T) {
+	store := &fakeStore{
+		rule: &RuleRow{
+			ID:     "01900000-0000-7000-8000-000000000005",
+			UserID: "01900000-0000-7000-8000-000000000042",
+			Once:   true,
+		},
+		insertRows: -1,
+	}
+	svc := newTestInbox(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, &fakePublisher{})
+
+	if err := svc.HandleAlertEvent(context.Background(),
+		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.disabled) != 0 || store.onceCalls != 0 {
+		t.Fatalf("duplicate event must not trigger once disable: disabled=%v onceCalls=%d",
+			store.disabled, store.onceCalls)
+	}
+}
+
+func TestInboxOnceDisableFailurePropagates(t *testing.T) {
+	store := &fakeStore{
+		rule: &RuleRow{
+			ID:     "01900000-0000-7000-8000-000000000005",
+			UserID: "01900000-0000-7000-8000-000000000042",
+			Once:   true,
+		},
+		disableErr: context.DeadlineExceeded,
+	}
+	svc := newTestInbox(store, &fakeRoute{gw: "", slots: nil}, &fakePublisher{})
+
+	if err := svc.HandleAlertEvent(context.Background(),
+		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err == nil {
+		t.Fatal("once disable failure must propagate for retry")
+	}
+	if len(store.disabled) != 0 {
+		t.Fatal("failed disable must not be recorded as success")
 	}
 }

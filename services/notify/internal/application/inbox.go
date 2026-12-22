@@ -19,6 +19,7 @@ import (
 // Store alert-inbox 持久化接口（PostgreSQL 适配实现）。
 type Store interface {
 	RuleByID(ctx context.Context, id string) (*RuleRow, error)
+	DisableOnceRule(ctx context.Context, id string) error
 	InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error)
 	MarkSent(ctx context.Context, deliveryIDs []string) error
 }
@@ -31,6 +32,7 @@ type RuleRow struct {
 	Symbol          string
 	ChannelPrefer   string // sms|email|""（""=继承 user_vip.channel_default，docs/10 §3.3）
 	EndpointIDsJSON string // alert_rule.endpoint_ids_json 文本（空串=未绑定多端点）
+	Once            bool   // condition JSON once=true（W3-A1 once 闭环）
 }
 
 // RouteIndex 投递路由接口（Redis 适配实现）。
@@ -131,6 +133,23 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 	// delivery_id 已存在说明是重试/重放，外部渠道无幂等能力，重复调用会重复发信；
 	// WS 路由仍可安全重试（客户端按 delivery_id 去重）。
 	if inserted > 0 {
+		once := rule.Once
+		// 生产适配器（repository.alertStore）通过同包补充的 RuleOnce 读取 PGStore.RuleByID
+		// 的 condition once 判定；单测 fake 可直接在 RuleRow.Once 上声明。
+		if q, ok := s.store.(interface {
+			RuleOnce(ctx context.Context, id string) (bool, error)
+		}); ok {
+			queried, oerr := q.RuleOnce(ctx, evt.RuleId)
+			if oerr != nil {
+				return fmt.Errorf("query rule once %s: %w", evt.RuleId, oerr)
+			}
+			once = queried
+		}
+		if once {
+			if derr := s.store.DisableOnceRule(ctx, evt.RuleId); derr != nil {
+				return fmt.Errorf("disable once rule %s: %w", evt.RuleId, derr)
+			}
+		}
 		if s.onDeliverWithEndpoints != nil {
 			s.onDeliverWithEndpoints(ctx, delivery, evt.RuleId, rule.ChannelPrefer, rule.EndpointIDsJSON)
 		} else if s.onDeliver != nil {
