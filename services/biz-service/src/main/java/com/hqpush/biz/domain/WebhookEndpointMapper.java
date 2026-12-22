@@ -18,6 +18,11 @@ public interface WebhookEndpointMapper {
     @Select("SELECT " + COLS + " FROM user_webhook_endpoint WHERE id = #{id}")
     WebhookEndpoint findById(@Param("id") String id);
 
+    /** 单次查询校验归属与启用状态（消除逐 ID N+1；ids 为 PostgreSQL uuid[] 字面量）。 */
+    @Select("SELECT " + COLS + " FROM user_webhook_endpoint "
+            + "WHERE user_id = #{userId} AND enabled = 1 AND id = ANY(#{ids})")
+    List<WebhookEndpoint> findOwnedEnabledByIds(@Param("userId") String userId, @Param("ids") String ids);
+
     @Select("SELECT COUNT(*) FROM user_webhook_endpoint WHERE user_id = #{userId}")
     int countByUser(@Param("userId") String userId);
 

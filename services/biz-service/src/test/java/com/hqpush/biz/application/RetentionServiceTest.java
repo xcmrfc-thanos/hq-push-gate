@@ -27,4 +27,16 @@ class RetentionServiceTest {
         svc.cleanupAlertRecords(0, 0);
         verify(jdbc).update(anyString(), eq(1), eq(1));
     }
+
+
+
+    @Test
+    void cleanupRadarTriggerLogsUsesRetentionDaysAndBatchLimit() {
+        JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
+        when(jdbc.update(contains("DELETE FROM radar_trigger_log"), eq(30), eq(500))).thenReturn(12);
+        RetentionService svc = new RetentionService(jdbc);
+        assertEquals(12, svc.cleanupRadarTriggerLogs(30, 500));
+        verify(jdbc).update(argThat(sql -> sql.contains("radar_trigger_log")
+                && sql.contains("triggered_at < NOW() - make_interval(days => ?)")), eq(30), eq(500));
+    }
 }

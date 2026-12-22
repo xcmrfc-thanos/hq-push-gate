@@ -88,4 +88,27 @@ class WebhookEndpointServiceTest {
         assertThrows(SecretStorageUnavailableException.class, svc::backfillPlaintextSecrets);
         verify(mapper, never()).updateSecretIfPlaintext(anyString(), anyString());
     }
+
+
+
+    @Test
+    void resolveOwnedEnabledUsesSingleQueryAndPreservesOrder() {
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        WebhookEndpoint ep1 = new WebhookEndpoint();
+        ep1.setId("ep-1");
+        ep1.setUserId("uid-1");
+        ep1.setEnabled(1);
+        WebhookEndpoint ep2 = new WebhookEndpoint();
+        ep2.setId("ep-2");
+        ep2.setUserId("uid-1");
+        ep2.setEnabled(1);
+        when(mapper.findOwnedEnabledByIds(eq("uid-1"), anyString())).thenReturn(List.of(ep2, ep1));
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+
+        List<WebhookEndpoint> out = svc.resolveOwnedEnabled("uid-1", List.of("ep-1", "ep-2", "ep-1"));
+        assertEquals(List.of("ep-1", "ep-2"), out.stream().map(WebhookEndpoint::getId).toList());
+        verify(mapper).findOwnedEnabledByIds("uid-1", "{\"ep-1\",\"ep-2\"}");
+        verify(mapper, never()).findById(anyString());
+    }
 }

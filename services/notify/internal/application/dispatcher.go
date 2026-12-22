@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +32,19 @@ type DispatchStore interface {
 	PhoneOfUser(ctx context.Context, userID string) (string, error)
 	InsertSendLogs(ctx context.Context, logs []*SendLogRow) error
 	DeveloperByUser(ctx context.Context, userID string) (*DeveloperRow, error)
+	WebhookEndpointsByUser(ctx context.Context, userID string) ([]*WebhookEndpointRow, error)
+}
+
+// WebhookEndpointRow 用户多端点配置（user_webhook_endpoint，secret 已由存储层解密）。
+type WebhookEndpointRow struct {
+	ID               string
+	UserID           string
+	Name             string
+	EndpointType     string // webhook|feishu|dd|wecom
+	URL              string
+	Secret           string
+	TemplateBody     string
+	TradingHoursOnly int
 }
 
 // DeveloperRow 开发者推送配置（api_developer_config，docs/10 §6 L3 开放层）。
@@ -92,10 +106,11 @@ type Dispatcher struct {
 }
 
 type dispatchJob struct {
-	ctx      context.Context
-	delivery *hqv1.AlertDelivery
-	ruleID   string
-	prefer   string
+	ctx             context.Context
+	delivery        *hqv1.AlertDelivery
+	ruleID          string
+	prefer          string
+	endpointIDsJSON string
 }
 
 func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu channel.Sender,
@@ -158,7 +173,7 @@ func (d *Dispatcher) Start(ctx context.Context, workers, queueSize int) {
 				case <-ctx.Done():
 					return
 				case job := <-d.queue:
-					d.Dispatch(job.ctx, job.delivery, job.ruleID, job.prefer)
+					d.DispatchWithEndpoints(job.ctx, job.delivery, job.ruleID, job.prefer, job.endpointIDsJSON)
 				}
 			}
 		}()
@@ -167,15 +182,21 @@ func (d *Dispatcher) Start(ctx context.Context, workers, queueSize int) {
 
 // DispatchAsync 非阻塞提交渠道发送任务；队列满时丢弃并记指标（告警已落库，渠道尽最大努力）。
 func (d *Dispatcher) DispatchAsync(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string, prefer string) {
+	d.DispatchAsyncWithEndpoints(ctx, delivery, ruleID, prefer, "")
+}
+
+// DispatchAsyncWithEndpoints 非阻塞提交渠道发送任务（携带规则绑定端点白名单 JSON）。
+func (d *Dispatcher) DispatchAsyncWithEndpoints(ctx context.Context, delivery *hqv1.AlertDelivery,
+	ruleID string, prefer string, endpointIDsJSON string) {
 	d.mu.Lock()
 	q := d.queue
 	d.mu.Unlock()
 	if q == nil { // 单测/未启动场景：保持原同步语义
-		d.Dispatch(ctx, delivery, ruleID, prefer)
+		d.DispatchWithEndpoints(ctx, delivery, ruleID, prefer, endpointIDsJSON)
 		return
 	}
 	select {
-	case q <- dispatchJob{ctx: ctx, delivery: delivery, ruleID: ruleID, prefer: prefer}:
+	case q <- dispatchJob{ctx: ctx, delivery: delivery, ruleID: ruleID, prefer: prefer, endpointIDsJSON: endpointIDsJSON}:
 	default:
 		d.queueFull.WithLabelValues().Inc()
 		d.log.Warn("dispatch queue full, channel notification dropped", "event_id", delivery.EventId, "user_id", delivery.UserId)
@@ -190,6 +211,12 @@ func (d *Dispatcher) Wait() { d.wg.Wait() }
 // preferOverride：订阅级渠道偏好（alert_rule.channel_prefer，docs/10 §3.3），
 // 空 = 继承 user_vip.channel_default。
 func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string, preferOverride string) {
+	d.DispatchWithEndpoints(ctx, delivery, ruleID, preferOverride, "")
+}
+
+// DispatchWithEndpoints 在 Dispatch 基础上透传规则绑定的多端点白名单（alert_rule.endpoint_ids_json）。
+func (d *Dispatcher) DispatchWithEndpoints(ctx context.Context, delivery *hqv1.AlertDelivery,
+	ruleID string, preferOverride string, endpointIDsJSON string) {
 	vip, err := d.store.VipByID(ctx, delivery.UserId)
 	if err != nil {
 		d.log.Error("dispatch query vip failed", "user_id", delivery.UserId, "err", err)
@@ -200,7 +227,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 	}
 	prefer := vip.ChannelDefault
 	switch preferOverride { // 订阅级偏好覆盖用户默认（仅白名单值）
-	case "sms", "email", "dd", "feishu":
+	case "sms", "email", "dd", "feishu", "webhook", "wecom":
 		prefer = preferOverride
 	}
 	to, err := d.store.EmailOfUser(ctx, delivery.UserId)
@@ -209,9 +236,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 		return
 	}
 
-	// 开发者 webhook 推送（docs/10 §6.3，B16-B 接线）：push_mode=webhook 且 hook_url 非空时
-	// 独立于用户渠道偏好投递（开发者同时保留邮件等用户通道）。
-	d.maybeWebhook(ctx, delivery, ruleID)
+	// 多端点 Hook 推送（推送双轨合一）：优先 user_webhook_endpoint，未配置时回退开发者 hook_url。
+	endpointPushed := d.dispatchMultiEndpoints(ctx, delivery, ruleID, endpointIDsJSON, preferOverride)
 
 	smsAllowed := vip.AllowSMS && d.breaker.Allow(ctx, "sms", delivery.UserId)
 	mailAllowed := d.breaker.Allow(ctx, "mail", delivery.UserId)
@@ -264,6 +290,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 			d.degrad.WithLabelValues(reason).Inc()
 			sendMail() // 自动降级：仅邮件
 		}
+	case "webhook", "wecom": // 多端点推送已在上方执行；未命中可用端点时降级邮件兜底
+		if !endpointPushed {
+			d.degrad.WithLabelValues("endpoint_unbound_or_quota").Inc()
+		}
+		sendMail()
 	case "dd", "feishu": // IM 群机器人（钉钉/飞书）：用户绑定 webhook，未绑定自动降级邮件
 		bind := vip.DingtalkWebhook
 		if prefer == "feishu" {
@@ -308,20 +339,164 @@ func smsTemplateParam(delivery *hqv1.AlertDelivery) string {
 
 // maybeWebhook 开发者 webhook 投递：签名 POST 事件 JSON 到 hook_url（2xx 成功，失败仅落库）。
 // 事件契约（docs/10 §6.2/§6.3）：eventType=alarm_event + eventId/ruleId/userId/market/symbol/title/detail/triggerTs。
-func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string) {
+func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDelivery, ruleID string) bool {
 	if !d.flagEnabled("notify_webhook_dispatch", delivery.UserId) {
 		d.degrad.WithLabelValues("feature_flag").Inc()
-		return
+		return false
 	}
 	dev, err := d.store.DeveloperByUser(ctx, delivery.UserId)
 	if err != nil || dev == nil || dev.PushMode != "webhook" || dev.HookURL == "" {
-		return
+		return false
 	}
 	url, err := secretx.ValidateBaseURL(dev.HookURL) // 出站 URL 结构化 SSRF 校验（docs/11 §7.2）
 	if err != nil {
 		d.log.Warn("developer hook_url rejected", "user_id", delivery.UserId, "err", err)
-		return
+		return false
 	}
+	if !d.breaker.Allow(ctx, "webhook", delivery.UserId) {
+		return false
+	}
+	body := d.alarmEventBody(delivery, ruleID)
+	if body == nil {
+		return false
+	}
+	d.send(ctx, "webhook", channel.NewWebhookSender(channel.WebhookTarget{URL: url, AppSecret: dev.AppSecret}),
+		channel.OutboundMessage{
+			UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
+			Recipient: url, Body: string(body),
+		}, true)
+	return true
+}
+
+// dispatchMultiEndpoints 解析并投递用户多端点（webhook/feishu/dd/wecom），返回是否命中可用端点。
+// 规则指定 endpoint_ids_json 时仅推送白名单内已启用端点；未指定时仅在 preferOverride=webhook/wecom
+// 或开发者模式为 webhook 时推送全部已启用端点；用户未配置任何端点时兼容回退旧 hook_url。
+func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.AlertDelivery,
+	ruleID, endpointIDsJSON, preferOverride string) bool {
+	if !d.flagEnabled("notify_webhook_dispatch", delivery.UserId) {
+		d.degrad.WithLabelValues("feature_flag").Inc()
+		return false
+	}
+	rows, err := d.store.WebhookEndpointsByUser(ctx, delivery.UserId)
+	if err != nil {
+		d.log.Error("query webhook endpoints failed", "user_id", delivery.UserId, "err", err)
+		rows = nil
+	}
+	if len(rows) == 0 {
+		return d.maybeWebhook(ctx, delivery, ruleID)
+	}
+	explicit := strings.TrimSpace(endpointIDsJSON) != ""
+	var allow map[string]bool
+	if explicit {
+		var ids []string
+		if err := json.Unmarshal([]byte(endpointIDsJSON), &ids); err != nil {
+			d.log.Warn("invalid endpoint_ids_json, skip endpoint dispatch", "rule_id", ruleID, "err", err)
+			return false
+		}
+		allow = make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if id = strings.TrimSpace(id); id != "" {
+				allow[id] = true
+			}
+		}
+	} else if preferOverride != "webhook" && preferOverride != "wecom" {
+		dev, derr := d.store.DeveloperByUser(ctx, delivery.UserId)
+		if derr != nil || dev == nil || dev.PushMode != "webhook" {
+			return false
+		}
+	}
+	triggerMs := delivery.TriggerTs
+	if triggerMs <= 0 {
+		triggerMs = time.Now().UnixMilli()
+	}
+	triggerText := time.UnixMilli(triggerMs).Format("2006-01-02 15:04:05")
+	defaultText := fmt.Sprintf("【行情告警】%s %s\n触发时间：%s\n标题：%s\n详情：%s\n",
+		delivery.Market.String(), delivery.Symbol, triggerText, delivery.Title, delivery.DetailJson)
+	vars := map[string]string{
+		"symbol":       delivery.Symbol,
+		"market":       delivery.Market.String(),
+		"title":        delivery.Title,
+		"detail":       delivery.DetailJson,
+		"trigger_time": triggerText,
+	}
+	pushed := false
+	for _, ep := range rows {
+		if ep == nil {
+			continue
+		}
+		if allow != nil && !allow[ep.ID] {
+			continue
+		}
+		if ep.TradingHoursOnly == 1 && !isMarketTradingHours(delivery.Market.String(), time.Now()) {
+			continue
+		}
+		epType := strings.ToLower(strings.TrimSpace(ep.EndpointType))
+		if epType == "" {
+			epType = "webhook"
+		}
+		rendered := defaultText
+		if strings.TrimSpace(ep.TemplateBody) != "" {
+			rendered = channel.RenderTemplate(ep.TemplateBody, vars)
+		}
+		if !d.breaker.Allow(ctx, epType, delivery.UserId) {
+			d.degrad.WithLabelValues("endpoint_quota").Inc()
+			continue
+		}
+		switch epType {
+		case "webhook":
+			safeURL, uerr := secretx.ValidateBaseURL(ep.URL)
+			if uerr != nil {
+				d.log.Warn("endpoint url rejected", "endpoint_id", ep.ID, "err", uerr)
+				continue
+			}
+			body := rendered
+			if !json.Valid([]byte(body)) {
+				raw := d.alarmEventBody(delivery, ruleID)
+				if raw == nil {
+					continue
+				}
+				// 附上模板摘要，便于下游同时消费结构化字段与自定义文本
+				var obj map[string]any
+				if err := json.Unmarshal(raw, &obj); err == nil {
+					obj["summary"] = rendered
+					if b, merr := json.Marshal(obj); merr == nil {
+						body = string(b)
+					} else {
+						body = string(raw)
+					}
+				} else {
+					body = string(raw)
+				}
+			}
+			d.send(ctx, "webhook", channel.NewWebhookSender(channel.WebhookTarget{URL: safeURL, AppSecret: ep.Secret}),
+				channel.OutboundMessage{
+					UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
+					Recipient: safeURL, Body: body,
+				}, true)
+			pushed = true
+		case "feishu", "dd", "wecom":
+			bind := ep.URL
+			if ep.Secret != "" {
+				bind = ep.URL + "|" + ep.Secret
+			}
+			sender := d.imSender(epType, bind)
+			if epType == "wecom" {
+				sender = channel.NewIMSender("wecom")
+			}
+			d.send(ctx, epType, sender, channel.OutboundMessage{
+				UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
+				Recipient: bind, Body: rendered,
+			}, true)
+			pushed = true
+		default:
+			d.log.Warn("unsupported endpoint type, skipped", "endpoint_id", ep.ID, "endpoint_type", epType)
+		}
+	}
+	return pushed
+}
+
+// alarmEventBody 构造开发者/端点 webhook 告警事件 JSON（invalid detail 降级 null）。
+func (d *Dispatcher) alarmEventBody(delivery *hqv1.AlertDelivery, ruleID string) []byte {
 	detail := json.RawMessage(delivery.DetailJson)
 	if !json.Valid(detail) {
 		detail = json.RawMessage("null")
@@ -338,13 +513,44 @@ func (d *Dispatcher) maybeWebhook(ctx context.Context, delivery *hqv1.AlertDeliv
 		"triggerTs": delivery.TriggerTs,
 	})
 	if err != nil {
-		return
+		return nil
 	}
-	d.send(ctx, "webhook", channel.NewWebhookSender(channel.WebhookTarget{URL: url, AppSecret: dev.AppSecret}),
-		channel.OutboundMessage{
-			UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
-			Recipient: url, Body: string(body),
-		}, false)
+	return body
+}
+
+// isMarketTradingHours 按市场时区判定交易时段（多市场门控，避免 A 股时段误杀港/美/加密）。
+func isMarketTradingHours(market string, now time.Time) bool {
+	switch strings.ToUpper(strings.TrimSpace(market)) {
+	case "CRYPTO":
+		return true
+	case "HK":
+		return inWindows(now.In(loadLoc("Asia/Hong_Kong", 8*3600)), [][4]int{{9, 30, 12, 0}, {13, 0, 16, 0}})
+	case "US":
+		return inWindows(now.In(loadLoc("America/New_York", -5*3600)), [][4]int{{9, 30, 16, 0}})
+	default: // A_SHARE
+		return inWindows(now.In(loadLoc("Asia/Shanghai", 8*3600)), [][4]int{{9, 25, 11, 30}, {13, 0, 15, 0}})
+	}
+}
+
+func loadLoc(name string, fallbackOffset int) *time.Location {
+	if loc, err := time.LoadLocation(name); err == nil {
+		return loc
+	}
+	return time.FixedZone(name, fallbackOffset)
+}
+
+func inWindows(t time.Time, windows [][4]int) bool {
+	dow := t.Weekday()
+	if dow == time.Saturday || dow == time.Sunday {
+		return false
+	}
+	mins := t.Hour()*60 + t.Minute()
+	for _, w := range windows {
+		if mins >= w[0]*60+w[1] && mins <= w[2]*60+w[3] {
+			return true
+		}
+	}
+	return false
 }
 
 // imSender 按渠道返回 IM webhook 发送器；bind 为空返回 unavailable（降级路径处理）。

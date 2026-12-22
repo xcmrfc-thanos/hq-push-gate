@@ -48,17 +48,43 @@ public class WebhookEndpointService {
         if (ids == null || ids.isEmpty()) {
             return List.of();
         }
-        List<WebhookEndpoint> out = new ArrayList<>();
-        for (String id : ids) {
-            if (id == null) {
-                continue;
+        List<String> wanted = ids.stream().filter(id -> id != null && !id.isBlank())
+                .map(String::trim).distinct().toList();
+        if (wanted.isEmpty()) {
+            return List.of();
+        }
+        // 单次 WHERE user_id = ? AND enabled = 1 AND id = ANY(?) 查询，消除逐 ID N+1。
+        List<WebhookEndpoint> rows = mapper.findOwnedEnabledByIds(userId, toPgArray(wanted));
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        Map<String, WebhookEndpoint> byId = new HashMap<>();
+        for (WebhookEndpoint row : rows) {
+            if (row != null && row.getId() != null) {
+                byId.put(row.getId(), row);
             }
-            WebhookEndpoint ep = mapper.findById(id);
-            if (ep != null && Objects.equals(ep.getUserId(), userId) && ep.getEnabled() == 1) {
+        }
+        List<WebhookEndpoint> out = new ArrayList<>(wanted.size());
+        for (String id : wanted) {
+            WebhookEndpoint ep = byId.get(id);
+            if (ep != null) {
                 out.add(ep);
             }
         }
         return out;
+    }
+
+    /** 构造 PostgreSQL uuid[] 字面量（仅用于 ANY(#{ids}) 参数绑定；对引号/反斜杠转义）。 */
+    static String toPgArray(List<String> ids) {
+        StringBuilder sb = new StringBuilder("{");
+        for (int i = 0; i < ids.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            String id = ids.get(i).replace("\\", "\\\\").replace("\"", "\\\"");
+            sb.append('"').append(id).append('"');
+        }
+        return sb.append('}').toString();
     }
 
     @org.springframework.transaction.annotation.Transactional

@@ -148,3 +148,23 @@ func TestInboxMissingRuleSkips(t *testing.T) {
 		t.Fatal("missing rule should skip delivery")
 	}
 }
+
+func TestInboxPassesRuleEndpointIDsToDeliverHook(t *testing.T) {
+	store := &fakeStore{rule: &RuleRow{
+		ID: "r-1", UserID: "u-1", ChannelPrefer: "webhook",
+		EndpointIDsJSON: `["ep-1","ep-2"]`,
+	}}
+	svc := newTestInbox(store, &fakeRoute{}, &fakePublisher{})
+	var gotPrefer, gotEndpoints string
+	calls := 0
+	svc.SetDeliverHookWithEndpoints(func(_ context.Context, _ *hqv1.AlertDelivery, _ string, prefer, endpoints string) {
+		calls++
+		gotPrefer, gotEndpoints = prefer, endpoints
+	})
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("evt-ep", "r-1")); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || gotPrefer != "webhook" || gotEndpoints != `["ep-1","ep-2"]` {
+		t.Fatalf("hook got calls=%d prefer=%q endpoints=%q", calls, gotPrefer, gotEndpoints)
+	}
+}

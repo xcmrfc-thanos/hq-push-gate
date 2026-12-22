@@ -35,9 +35,10 @@ class StrategyRadarServiceTest {
     }
 
     @Test
-    void evaluatePushesOnlyNewlyEnteredSymbolsAndLogsDelivery() {
+    void evaluatePushesNewlyEnteredAndExitedSymbolsAndLogsDelivery() {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
         AtomicInteger pushCalls = new AtomicInteger();
+        List<Map<String, Object>> payloads = new java.util.ArrayList<>();
 
         StrategyRadarService svc = new StrategyRadarService(
                 mapper, null,
@@ -47,10 +48,10 @@ class StrategyRadarServiceTest {
                 ),
                 payload -> {
                     pushCalls.incrementAndGet();
+                    payloads.add(payload);
                     @SuppressWarnings("unchecked")
                     List<Map<String, Object>> syms = (List<Map<String, Object>>) payload.get("symbols");
                     assertEquals(1, syms.size());
-                    assertEquals("000858", syms.get(0).get("symbol"));
                     return Map.of("code", 0, "msg", "ok", "data",
                             Map.of("delivered", true, "status_code", 200, "latency_ms", 42));
                 },
@@ -65,12 +66,32 @@ class StrategyRadarServiceTest {
         assertTrue(out.pushed());
         assertTrue(out.delivered());
         assertEquals(200, out.statusCode());
-        assertEquals(1, pushCalls.get());
+        assertEquals(2, pushCalls.get());
+
+        boolean sawEnter = false;
+        boolean sawExit = false;
+        for (Map<String, Object> payload : payloads) {
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> syms = (List<Map<String, Object>>) payload.get("symbols");
+            if ("radar_enter".equals(payload.get("event_type"))) {
+                sawEnter = true;
+                assertEquals("000858", syms.get(0).get("symbol"));
+            } else if ("radar_exit".equals(payload.get("event_type"))) {
+                sawExit = true;
+                assertEquals("000001", syms.get(0).get("symbol"));
+            }
+        }
+        assertTrue(sawEnter, "entered symbol should be pushed as radar_enter");
+        assertTrue(sawExit, "exited symbol should be pushed as radar_exit");
 
         ArgumentCaptor<RadarTriggerLog> cap = ArgumentCaptor.forClass(RadarTriggerLog.class);
-        verify(mapper).insertLog(cap.capture());
-        assertEquals(1, cap.getValue().getDelivered());
-        assertEquals(1, cap.getValue().getHitCount());
+        verify(mapper, times(2)).insertLog(cap.capture());
+        assertEquals(2, cap.getAllValues().size());
+        for (RadarTriggerLog l : cap.getAllValues()) {
+            assertEquals(1, l.getDelivered());
+            assertEquals(1, l.getHitCount());
+        }
+        assertTrue(cap.getAllValues().stream().anyMatch(l -> "radar_exit".equals(l.getEventType())));
         verify(mapper).updateRunState(eq("01900000-0000-7000-8000-000000000010"), eq(2), contains("000858"));
     }
 
@@ -157,5 +178,144 @@ class StrategyRadarServiceTest {
         assertTrue(StrategyRadarService.isChinaTradingHours(ZonedDateTime.of(2026, 12, 15, 10, 30, 0, 0, cst)));
         assertFalse(StrategyRadarService.isChinaTradingHours(ZonedDateTime.of(2026, 12, 15, 20, 0, 0, 0, cst)));
         assertFalse(StrategyRadarService.isChinaTradingHours(ZonedDateTime.of(2026, 12, 19, 10, 30, 0, 0, cst)));
+    }
+
+
+
+    @Test
+    void firstScanOnlyPersistsBaselineWithoutPushing() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        AtomicInteger pushCalls = new AtomicInteger();
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(
+                        Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5),
+                        Map.of("symbol", "000858", "last", 140.0, "pct", 2.8)),
+                payload -> {
+                    pushCalls.incrementAndGet();
+                    return Map.of("code", 0);
+                }, false);
+        StrategyRadar r = sampleRadar(null);
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertEquals(2, out.hitCount());
+        assertEquals(0, out.enteredCount());
+        assertFalse(out.pushed());
+        assertEquals(0, pushCalls.get());
+        verify(mapper).updateRunState(eq(r.getId()), eq(2), contains("600519"));
+        verify(mapper, never()).insertLog(any());
+    }
+
+    @Test
+    void cooldownSkipsSymbolStillInCooldownWindow() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        when(mapper.recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), contains("600519"), eq(60)))
+                .thenReturn(1);
+        AtomicInteger pushCalls = new AtomicInteger();
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5)),
+                payload -> {
+                    pushCalls.incrementAndGet();
+                    return Map.of("code", 0);
+                }, false);
+        StrategyRadar r = sampleRadar("[]");
+        r.setCooldownSec(60);
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertFalse(out.pushed());
+        assertEquals(0, pushCalls.get());
+        verify(mapper, never()).insertLog(any());
+    }
+
+    @Test
+    void explicitBoundEndpointsAllDisabledLogsErrorInsteadOfFallbackChannel() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        WebhookEndpointService epSvc = mock(WebhookEndpointService.class);
+        when(epSvc.resolveOwnedEnabled(anyString(), anyList())).thenReturn(List.of());
+        AtomicInteger pushCalls = new AtomicInteger();
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, epSvc,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5)),
+                payload -> {
+                    pushCalls.incrementAndGet();
+                    return Map.of("code", 0);
+                }, false);
+        StrategyRadar r = sampleRadar("[]");
+        r.setEndpointIdsJson("[\"01900000-0000-7000-8000-000000000001\"]");
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertTrue(out.pushed());
+        assertFalse(out.delivered());
+        assertEquals("bound endpoints disabled or deleted", out.errorMsg());
+        assertEquals(0, pushCalls.get());
+        verify(mapper).insertLog(argThat(l -> l.getDelivered() == 0
+                && "bound endpoints disabled or deleted".equals(l.getErrorMsg())
+                && "radar_enter".equals(l.getEventType())));
+    }
+
+    @Test
+    void perRadarLockAcquiredAndReleasedAroundEvaluate() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        RedisSchedulerLock lock = mock(RedisSchedulerLock.class);
+        when(lock.tryAcquire(eq("lock:radar:01900000-0000-7000-8000-000000000010"), any())).thenReturn(true);
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5)),
+                payload -> Map.of("code", 0), false, lock);
+        StrategyRadar r = sampleRadar("[\"600519\"]");
+        svc.evaluate(r, false);
+        verify(lock).tryAcquire(eq("lock:radar:" + r.getId()), eq(java.time.Duration.ofSeconds(60)));
+        verify(lock).release("lock:radar:" + r.getId());
+    }
+
+    @Test
+    void lockBusySkipsEvaluateWithoutUpdatingState() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        RedisSchedulerLock lock = mock(RedisSchedulerLock.class);
+        when(lock.tryAcquire(anyString(), any())).thenReturn(false);
+        AtomicInteger pushCalls = new AtomicInteger();
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5)),
+                payload -> {
+                    pushCalls.incrementAndGet();
+                    return Map.of("code", 0);
+                }, false, lock);
+        StrategyRadarService.RunOutcome out = svc.evaluate(sampleRadar("[\"600519\"]"), false);
+        assertEquals("radar lock busy", out.errorMsg());
+        assertEquals(0, pushCalls.get());
+        verify(lock, never()).release(anyString());
+        verify(mapper, never()).updateRunState(anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void createRejectsEndpointIdsNotOwnedOrDisabled() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        WebhookEndpointService epSvc = mock(WebhookEndpointService.class);
+        when(mapper.countByUser("u-1")).thenReturn(0);
+        when(epSvc.resolveOwnedEnabled(eq("u-1"), eq(List.of("ep-foreign")))).thenReturn(List.of());
+        StrategyRadarService svc = new StrategyRadarService(mapper, epSvc,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        assertThrows(RuleService.BadRequestException.class, () ->
+                svc.create("u-1", "radar", "A_SHARE", "{}", null, null, 60,
+                        "webhook", List.of("ep-foreign"), false, 300));
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void multiMarketTradingHoursUseLocalExchangeTime() {
+        ZoneId sh = ZoneId.of("Asia/Shanghai");
+        ZoneId ny = ZoneId.of("America/New_York");
+        // 周二 10:30 CST = 周一 21:30 NY：A 股/港股开市，美股休市
+        ZonedDateTime t = ZonedDateTime.of(2026, 12, 15, 10, 30, 0, 0, sh);
+        assertTrue(StrategyRadarService.isTradingHours("A_SHARE", t));
+        assertTrue(StrategyRadarService.isTradingHours("HK", t));
+        assertFalse(StrategyRadarService.isTradingHours("US", t));
+        // 周二 10:30 NY 开市
+        assertTrue(StrategyRadarService.isTradingHours("US", ZonedDateTime.of(2026, 12, 15, 10, 30, 0, 0, ny)));
+        // 周六任何市场仅 CRYPTO 开市
+        ZonedDateTime sat = ZonedDateTime.of(2026, 12, 19, 10, 30, 0, 0, sh);
+        assertFalse(StrategyRadarService.isTradingHours("A_SHARE", sat));
+        assertFalse(StrategyRadarService.isTradingHours("HK", sat));
+        assertFalse(StrategyRadarService.isTradingHours("US", sat));
+        assertTrue(StrategyRadarService.isTradingHours("CRYPTO", sat));
     }
 }

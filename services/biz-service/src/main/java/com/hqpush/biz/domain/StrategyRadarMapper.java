@@ -24,6 +24,19 @@ public interface StrategyRadarMapper {
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE status = 1 ORDER BY id ASC LIMIT 500")
     List<StrategyRadar> listActive();
 
+    /** 按到期时间优先拉取待扫描雷达（每批 limit，避免 >500 饥饿与全局大锁）。 */
+    @Select("SELECT " + COLS + " FROM strategy_radar "
+            + "WHERE status = 1 AND (last_run_at IS NULL OR last_run_at + (interval_sec || ' seconds')::interval <= NOW()) "
+            + "ORDER BY last_run_at ASC NULLS FIRST, id ASC LIMIT #{limit}")
+    List<StrategyRadar> listDueActive(@Param("limit") int limit);
+
+    /** 无 Redis 时按 radar_trigger_log 判定标的冷却（symbols_json 包含该 symbol）。 */
+    @Select("SELECT COUNT(*) FROM radar_trigger_log WHERE radar_id = #{radarId} "
+            + "AND triggered_at > NOW() - make_interval(secs => #{cooldownSec}) "
+            + "AND symbols_json @> CAST(#{symbolJson} AS jsonb)")
+    int recentCooldownCount(@Param("radarId") String radarId, @Param("symbolJson") String symbolJson,
+                            @Param("cooldownSec") int cooldownSec);
+
     @Select("SELECT COUNT(*) FROM strategy_radar WHERE user_id = #{userId}")
     int countByUser(@Param("userId") String userId);
 

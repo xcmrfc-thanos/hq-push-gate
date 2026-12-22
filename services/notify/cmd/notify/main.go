@@ -111,8 +111,8 @@ func main() {
 		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics).
 		WithFeatureFlags(ff)
 	dispatcher.Start(ctx, cfg.DispatchWorkers, cfg.DispatchQueueSize)
-	inbox.SetDeliverHook(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) {
-		dispatcher.DispatchAsync(ctx, d, ruleID, prefer)
+	inbox.SetDeliverHookWithEndpoints(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID, prefer, endpointIDsJSON string) {
+		dispatcher.DispatchAsyncWithEndpoints(ctx, d, ruleID, prefer, endpointIDsJSON)
 	})
 
 	alertsHandled := metrics.Counter("notify_alert_events_total", "处理的 alert_event 数")
@@ -274,7 +274,7 @@ func main() {
 	// 内部 API：补拉/ACK + 服务商回调 + 渠道配置管理 + 投递统计（B28）+ 健康检查 + 指标
 	mux := transport.NewInternalMux(pull, pgStore, cfg.InternalToken)
 	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
-	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken)
+	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken, transport.RadarHookDeps{Breaker: breaker, Log: log})
 	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer).WithBreaker(kafkaBreaker), cfg.InternalToken, cfg.HookSecret, log)
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{
 		DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,

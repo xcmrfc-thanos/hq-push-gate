@@ -8,6 +8,7 @@ import com.hqpush.biz.domain.UserVip;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** 商业化闭环（docs/12 B19）：管理端套餐发放 + 用户面自助绑定。
@@ -70,6 +71,21 @@ public class CommerceController {
     @GetMapping("/api/v1/me/plan")
     public Map<String, Object> plan(@RequestHeader("Authorization") String authorization) {
         String uid = authHelper.currentUid(authorization);
-        return ApiResult.ok(commerce.planOf(uid));
+        UserVip v = commerce.planOf(uid);
+        if (v == null) {
+            return ApiResult.ok(null);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("userId", v.getUserId());
+        out.put("planType", v.getPlanType());
+        out.put("expireTime", v.getExpireTime());
+        out.put("h5MaxSub", v.getH5MaxSub());
+        out.put("apiMaxSub", v.getApiMaxSub());
+        out.put("allowSms", v.isAllowSms());
+        out.put("channelDefault", v.getChannelDefault());
+        Map<String, String> bindings = commerce.maskedWebhookBindings(uid);
+        out.put("dingtalkWebhook", bindings == null ? "" : bindings.getOrDefault("dingtalkWebhook", ""));
+        out.put("feishuWebhook", bindings == null ? "" : bindings.getOrDefault("feishuWebhook", ""));
+        return ApiResult.ok(out);
     }
 }

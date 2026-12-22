@@ -27,7 +27,8 @@ func (a *alertStore) RuleByID(ctx context.Context, id string) (*application.Rule
 	}
 	return &application.RuleRow{
 		ID: r.ID, UserID: r.UserID, Market: r.Market, Symbol: r.Symbol,
-		ChannelPrefer: r.ChannelPrefer, // 订阅级渠道偏好（docs/10 §3.3），丢失会导致降级决策失效
+		ChannelPrefer:   r.ChannelPrefer, // 订阅级渠道偏好（docs/10 §3.3），丢失会导致降级决策失效
+		EndpointIDsJSON: r.EndpointIDsJSON,
 	}, nil
 }
 

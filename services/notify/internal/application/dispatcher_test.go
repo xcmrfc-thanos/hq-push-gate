@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/featureflags"
@@ -27,6 +28,8 @@ type fakeDispatchStore struct {
 	logs      []*SendLogRow
 	logErr    error
 	developer *DeveloperRow
+	endpoints []*WebhookEndpointRow
+	epErr     error
 }
 
 func (f *fakeDispatchStore) VipByID(context.Context, string) (*VipRow, error) {
@@ -45,6 +48,9 @@ func (f *fakeDispatchStore) InsertSendLogs(_ context.Context, logs []*SendLogRow
 }
 func (f *fakeDispatchStore) DeveloperByUser(context.Context, string) (*DeveloperRow, error) {
 	return f.developer, nil
+}
+func (f *fakeDispatchStore) WebhookEndpointsByUser(context.Context, string) ([]*WebhookEndpointRow, error) {
+	return f.endpoints, f.epErr
 }
 
 // fakeChSender 记录发送的通道适配器桩。
@@ -438,5 +444,110 @@ func TestSMSSendsToPhoneWithJSONTemplateParams(t *testing.T) {
 	}
 	if params["symbol"] != "600000" {
 		t.Fatalf("sms params missing symbol: %+v", params)
+	}
+}
+
+func TestMultiEndpointExplicitWhitelistRendersTemplateAndLogs(t *testing.T) {
+	feishu := &fakeChSender{name: "feishu"}
+	mail := &fakeChSender{name: "mail"}
+	store := &fakeDispatchStore{
+		vip:   &VipRow{PlanType: "vip1", ChannelDefault: "email"},
+		email: "u@example.com",
+		endpoints: []*WebhookEndpointRow{
+			{ID: "ep-1", EndpointType: "feishu", URL: "https://open.feishu.cn/hook/a", Secret: "sk", TemplateBody: "{{symbol}}@{{market}} {{title}}"},
+			{ID: "ep-2", EndpointType: "feishu", URL: "https://open.feishu.cn/hook/b"},
+		},
+	}
+	d := NewDispatcher(store, mail, nil, nil, feishu,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	d.DispatchWithEndpoints(context.Background(), delivery(), "rule-1", "", `["ep-1"]`)
+	if feishu.n != 1 {
+		t.Fatalf("explicit whitelist should send only ep-1, got %d", feishu.n)
+	}
+	if got := feishu.msgs[0].Body; got != "600000@A_SHARE 测试告警" {
+		t.Fatalf("template rendered body = %q", got)
+	}
+	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a|sk" {
+		t.Fatalf("recipient = %q", feishu.msgs[0].Recipient)
+	}
+	if mail.n != 1 {
+		t.Fatalf("mail backup expected once, got %d", mail.n)
+	}
+	found := false
+	for _, l := range store.logs {
+		if l.Channel == "feishu" && l.Status == "SENT" && l.RuleID == "rule-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing feishu send log: %+v", store.logs)
+	}
+}
+
+func TestMultiEndpointPreferWebhookPushesAllEnabledEndpoints(t *testing.T) {
+	feishu := &fakeChSender{name: "feishu"}
+	dd := &fakeChSender{name: "dd"}
+	mail := &fakeChSender{name: "mail"}
+	store := &fakeDispatchStore{
+		vip:   &VipRow{PlanType: "vip1", ChannelDefault: "email"},
+		email: "u@example.com",
+		endpoints: []*WebhookEndpointRow{
+			{ID: "ep-1", EndpointType: "feishu", URL: "https://open.feishu.cn/hook/a"},
+			{ID: "ep-2", EndpointType: "dd", URL: "https://oapi.dingtalk.com/robot/send?access_token=x"},
+		},
+	}
+	d := NewDispatcher(store, mail, nil, dd, feishu,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	d.DispatchWithEndpoints(context.Background(), delivery(), "rule-1", "webhook", "")
+	if feishu.n != 1 || dd.n != 1 {
+		t.Fatalf("prefer=webhook should push all endpoints, feishu=%d dd=%d", feishu.n, dd.n)
+	}
+	if mail.n != 1 {
+		t.Fatalf("mail backup expected, got %d", mail.n)
+	}
+}
+
+func TestMultiEndpointNoneConfiguredFallsBackToDeveloperHook(t *testing.T) {
+	mail := &fakeChSender{name: "mail"}
+	store := &fakeDispatchStore{
+		vip:       &VipRow{PlanType: "free", ChannelDefault: "email"},
+		email:     "u@example.com",
+		developer: &DeveloperRow{PushMode: "email", HookURL: "https://dev.example.com/hook", AppSecret: "s"},
+	}
+	d := NewDispatcher(store, mail, nil, nil, nil,
+		channel.NewCircuitBreaker(nil, channel.Limits{}), DispatchConfig{}, obs.NewLogger("test"), obs.NewMetrics())
+	// HookURL is not used because push_mode != webhook; mail still delivered.
+	d.DispatchWithEndpoints(context.Background(), delivery(), "rule-1", "webhook", "")
+	if mail.n != 1 {
+		t.Fatalf("mail expected, got %d", mail.n)
+	}
+	for _, l := range store.logs {
+		if l.Channel == "webhook" {
+			t.Fatalf("developer webhook should not send when push_mode=email: %+v", l)
+		}
+	}
+}
+
+func TestMarketAwareTradingHours(t *testing.T) {
+	cst := time.FixedZone("CST", 8*3600)
+	ny := time.FixedZone("EST", -5*3600)
+	now := time.Date(2026, 12, 15, 10, 30, 0, 0, cst) // Tuesday 10:30 CST = 21:30 prev day NY
+	if !isMarketTradingHours("A_SHARE", now) {
+		t.Fatal("A_SHARE 10:30 CST should be trading")
+	}
+	if isMarketTradingHours("A_SHARE", time.Date(2026, 12, 15, 12, 0, 0, 0, cst)) {
+		t.Fatal("A_SHARE lunch break should not be trading")
+	}
+	if isMarketTradingHours("HK", time.Date(2026, 12, 15, 12, 30, 0, 0, cst)) {
+		t.Fatal("HK lunch break should not be trading")
+	}
+	if !isMarketTradingHours("HK", time.Date(2026, 12, 15, 14, 0, 0, 0, cst)) {
+		t.Fatal("HK 14:00 should be trading")
+	}
+	if !isMarketTradingHours("US", time.Date(2026, 12, 15, 10, 30, 0, 0, ny)) {
+		t.Fatal("US 10:30 EST should be trading")
+	}
+	if !isMarketTradingHours("CRYPTO", time.Date(2026, 12, 19, 3, 0, 0, 0, cst)) {
+		t.Fatal("CRYPTO should be 24x7")
 	}
 }

@@ -3,10 +3,15 @@ package com.hqpush.biz.application;
 import com.hqpush.biz.domain.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /** 商业化闭环（docs/12 B19）：套餐发放/续期（管理端）+ 自助绑定（用户面）。
@@ -63,14 +68,22 @@ public class CommerceService {
     private final AuditMapper audit;
     private final VipCache cache;
     private final RateLimiter rateLimiter;
+    private final JdbcTemplate jdbc;
 
     public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
                            RateLimiter rateLimiter) {
+        this(vip, users, audit, cache, rateLimiter, null);
+    }
+
+    @Autowired
+    public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
+                           RateLimiter rateLimiter, JdbcTemplate jdbc) {
         this.vip = vip;
         this.users = users;
         this.audit = audit;
         this.cache = cache;
         this.rateLimiter = rateLimiter;
+        this.jdbc = jdbc;
     }
 
     /** 管理端发放/变更套餐（操作审计留痕，operator=管理端标识）。 */
@@ -120,13 +133,98 @@ public class CommerceService {
      *  打通 dispatcher 的 dd/feishu 路径（Step1 D10-3 死路径修复）。 */
     public void bindWebhooks(String userId, String dingtalk, String feishu, String channelDefault) {
         rateLimiter.checkAccountAction(userId);
-        dingtalk = safeWebhook(dingtalk);
-        feishu = safeWebhook(feishu);
-        String cd = channelDefault == null || channelDefault.isBlank() ? null : channelDefault.trim();
-        if (cd != null && !java.util.List.of("sms", "email", "dd", "feishu").contains(cd)) {
-            throw new RuleService.BadRequestException("invalid channel_default");
+        // null=保持不变；非 null（含空串 ""）更新字段，空串表示显式清空（channelDefault 空串回落 email）。
+        String dt = dingtalk == null ? null : safeWebhook(dingtalk);
+        String fs = feishu == null ? null : safeWebhook(feishu);
+        String cd = null;
+        if (channelDefault != null) {
+            String trimmed = channelDefault.trim();
+            cd = trimmed.isEmpty() ? "email" : trimmed;
+            if (!List.of("sms", "email", "dd", "feishu").contains(cd)) {
+                throw new RuleService.BadRequestException("invalid channel_default");
+            }
         }
-        vip.updateWebhooks(userId, dingtalk, feishu, cd == null ? "email" : cd);
+        if (dt == null && fs == null && cd == null) {
+            return;
+        }
+        if (jdbc != null) {
+            jdbc.update("UPDATE user_vip SET "
+                            + "dingtalk_webhook = COALESCE(CAST(? AS text), dingtalk_webhook), "
+                            + "feishu_webhook = COALESCE(CAST(? AS text), feishu_webhook), "
+                            + "channel_default = COALESCE(CAST(? AS text), channel_default) "
+                            + "WHERE user_id = ?",
+                    dt, fs, cd, userId);
+            return;
+        }
+        // 兼容无 JdbcTemplate 的单测构造路径
+        vip.updateWebhooks(userId, dt == null ? "" : dt, fs == null ? "" : fs, cd == null ? "email" : cd);
+    }
+
+    /** /api/v1/me/plan 安全回显绑定状态：仅返回 URL 掩码与 "|***" 密钥占位，不泄露加签密钥。 */
+    public Map<String, String> maskedWebhookBindings(String userId) {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("dingtalkWebhook", "");
+        out.put("feishuWebhook", "");
+        if (jdbc == null) {
+            return out;
+        }
+        try {
+            List<String[]> rows = jdbc.query(
+                    "SELECT COALESCE(dingtalk_webhook, ''), COALESCE(feishu_webhook, '') "
+                            + "FROM user_vip WHERE user_id = ?",
+                    (rs, rowNum) -> new String[]{rs.getString(1), rs.getString(2)}, userId);
+            if (!rows.isEmpty()) {
+                out.put("dingtalkWebhook", maskWebhookBinding(rows.get(0)[0]));
+                out.put("feishuWebhook", maskWebhookBinding(rows.get(0)[1]));
+            }
+        } catch (Exception e) {
+            log.warn("query webhook bindings failed userId={}: {}", userId, e.getMessage());
+        }
+        return out;
+    }
+
+    /** 脱敏 IM webhook 绑定：URL query 参数值掩码，|secret 段以 *** 替代（保留关键词段）。 */
+    static String maskWebhookBinding(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String[] parts = raw.trim().split("\\|", -1);
+        StringBuilder sb = new StringBuilder(maskUrlQuery(parts[0].trim()));
+        if (parts.length > 1) {
+            sb.append('|');
+            if (!parts[1].isBlank()) {
+                sb.append("***");
+            }
+        }
+        if (parts.length > 2 && !parts[2].isBlank()) {
+            sb.append('|').append(parts[2].trim());
+        }
+        return sb.toString();
+    }
+
+    private static String maskUrlQuery(String rawUrl) {
+        int q = rawUrl.indexOf('?');
+        if (q < 0 || q == rawUrl.length() - 1) {
+            return rawUrl;
+        }
+        String base = rawUrl.substring(0, q + 1);
+        String query = rawUrl.substring(q + 1);
+        StringBuilder masked = new StringBuilder();
+        for (String pair : query.split("&")) {
+            if (pair.isEmpty()) {
+                continue;
+            }
+            if (masked.length() > 0) {
+                masked.append('&');
+            }
+            int eq = pair.indexOf('=');
+            if (eq >= 0) {
+                masked.append(pair, 0, eq).append("=***");
+            } else {
+                masked.append(pair);
+            }
+        }
+        return base + masked;
     }
 
     private static String safeWebhook(String raw) {

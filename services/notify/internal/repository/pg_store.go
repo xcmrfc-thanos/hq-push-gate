@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -58,26 +59,28 @@ func (s *PGStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx)
 
 // Rule alert_rule 行。
 type Rule struct {
-	ID            string
-	UserID        string
-	Market        string
-	Symbol        string
-	Status        int
-	Version       int64
-	ChannelPrefer string // sms|email|""（""=继承 user_vip，docs/10 §3.3）
-	RuleType      string // PRICE_ABOVE/...（rule_bcast DELETE 重建需要）
-	Condition     string // JSON 条件
-	CooldownSec   int64
+	ID              string
+	UserID          string
+	Market          string
+	Symbol          string
+	Status          int
+	Version         int64
+	ChannelPrefer   string // sms|email|""（""=继承 user_vip，docs/10 §3.3）
+	RuleType        string // PRICE_ABOVE/...（rule_bcast DELETE 重建需要）
+	Condition       string // JSON 条件
+	CooldownSec     int64
+	EndpointIDsJSON string // alert_rule.endpoint_ids_json 文本形式（空串=未绑定）
 }
 
 // RuleByID 查询规则（无论启停，只要存在即可投递；规则删除后触发的事件仍投递其归属用户）。
 func (s *PGStore) RuleByID(ctx context.Context, id string) (*Rule, error) {
-	const q = `SELECT id::text, user_id::text, market, symbol, status, version, COALESCE(channel_prefer, '')
+	const q = `SELECT id::text, user_id::text, market, symbol, status, version, COALESCE(channel_prefer, ''),
+	                  COALESCE(endpoint_ids_json::text, '')
 	           FROM alert_rule WHERE id = $1`
 	r := &Rule{}
 	err := s.do(ctx, func(cctx context.Context) error {
 		err := s.db.QueryRowContext(cctx, q, id).
-			Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer)
+			Scan(&r.ID, &r.UserID, &r.Market, &r.Symbol, &r.Status, &r.Version, &r.ChannelPrefer, &r.EndpointIDsJSON)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -90,6 +93,47 @@ func (s *PGStore) RuleByID(ctx context.Context, id string) (*Rule, error) {
 		return nil, nil
 	}
 	return r, nil
+}
+
+// WebhookEndpointsByUser 查询用户已启用的多端点（user_webhook_endpoint WHERE enabled = 1）。
+// secret 为 v1: 密文时在服务端解密；未配置主密钥环或解密失败时记错并跳过该端点，
+// 绝不带着空密钥继续投递（避免签名绕过/静默失效）。
+func (s *PGStore) WebhookEndpointsByUser(ctx context.Context, userID string) ([]*application.WebhookEndpointRow, error) {
+	var out []*application.WebhookEndpointRow
+	err := s.do(ctx, func(cctx context.Context) error {
+		rows, err := s.db.QueryContext(cctx,
+			`SELECT id::text, user_id::text, name, endpoint_type, url, COALESCE(secret, ''),
+			        COALESCE(template_body, ''), trading_hours_only
+			 FROM user_webhook_endpoint WHERE user_id = $1 AND enabled = 1 ORDER BY id ASC`, userID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			ep := &application.WebhookEndpointRow{}
+			if err := rows.Scan(&ep.ID, &ep.UserID, &ep.Name, &ep.EndpointType, &ep.URL,
+				&ep.Secret, &ep.TemplateBody, &ep.TradingHoursOnly); err != nil {
+				return err
+			}
+			if ep.Secret != "" && strings.HasPrefix(ep.Secret, secretx.Prefix+":") {
+				if s.ring == nil {
+					slog.Error("skip webhook endpoint: secret encrypted but master keys not configured",
+						"endpoint_id", ep.ID, "user_id", userID)
+					continue
+				}
+				plain, derr := s.ring.Decrypt(ep.Secret)
+				if derr != nil {
+					slog.Error("skip webhook endpoint: secret decrypt failed",
+						"endpoint_id", ep.ID, "user_id", userID, "err", derr)
+					continue
+				}
+				ep.Secret = plain
+			}
+			out = append(out, ep)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 // InsertAlertRecords 幂等批量落库：delivery_id 唯一键 + ON CONFLICT DO NOTHING；

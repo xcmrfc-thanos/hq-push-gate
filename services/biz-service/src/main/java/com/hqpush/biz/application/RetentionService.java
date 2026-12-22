@@ -33,4 +33,18 @@ public class RetentionService {
                         + "SELECT id FROM alert_record WHERE trigger_at < NOW() - make_interval(hours => ?) LIMIT ?)",
                 hours, limit);
     }
+
+    /**
+     * 分批清理超过保留期的 radar_trigger_log（V4 idx_radar_log_cleanup 索引，默认 30 天）。
+     */
+    public int cleanupRadarTriggerLogs(int retentionDays, int batchLimit) {
+        int days = Math.max(1, retentionDays);
+        int limit = Math.max(1, batchLimit);
+        return jdbc.update(
+                "DELETE FROM radar_trigger_log WHERE id IN ("
+                        + "SELECT id FROM radar_trigger_log "
+                        + "WHERE triggered_at < NOW() - make_interval(days => ?) "
+                        + "ORDER BY triggered_at LIMIT ?)",
+                days, limit);
+    }
 }

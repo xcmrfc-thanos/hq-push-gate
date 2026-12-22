@@ -25,11 +25,12 @@ type Store interface {
 
 // RuleRow 规则查询结果（避免 repository 类型泄漏进 application 的循环依赖）。
 type RuleRow struct {
-	ID            string
-	UserID        string
-	Market        string
-	Symbol        string
-	ChannelPrefer string // sms|email|""（""=继承 user_vip.channel_default，docs/10 §3.3）
+	ID              string
+	UserID          string
+	Market          string
+	Symbol          string
+	ChannelPrefer   string // sms|email|""（""=继承 user_vip.channel_default，docs/10 §3.3）
+	EndpointIDsJSON string // alert_rule.endpoint_ids_json 文本（空串=未绑定多端点）
 }
 
 // RouteIndex 投递路由接口（Redis 适配实现）。
@@ -45,14 +46,15 @@ type Publisher interface {
 
 // InboxService alert-inbox 用例：落库 → 展开 → 路由投递 → 状态推进。
 type InboxService struct {
-	store     Store
-	route     RouteIndex
-	pub       Publisher
-	log       *slog.Logger
-	window    time.Duration
-	delivered *prometheus.CounterVec
-	offline   *prometheus.CounterVec
-	onDeliver func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) // 渠道通知钩子（Dispatcher，prefer=订阅级偏好）
+	store                  Store
+	route                  RouteIndex
+	pub                    Publisher
+	log                    *slog.Logger
+	window                 time.Duration
+	delivered              *prometheus.CounterVec
+	offline                *prometheus.CounterVec
+	onDeliver              func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) // 渠道通知钩子（Dispatcher，prefer=订阅级偏好）
+	onDeliverWithEndpoints func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer, endpointIDsJSON string)
 }
 
 func NewInboxService(store Store, route RouteIndex, pub Publisher, log *slog.Logger, m *obs.Metrics, window time.Duration) *InboxService {
@@ -67,6 +69,12 @@ func NewInboxService(store Store, route RouteIndex, pub Publisher, log *slog.Log
 // ruleID=关联规则，prefer=订阅级渠道偏好 alert_rule.channel_prefer）。
 func (s *InboxService) SetDeliverHook(fn func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string)) {
 	s.onDeliver = fn
+}
+
+// SetDeliverHookWithEndpoints 注册带规则绑定端点白名单的渠道通知钩子（W2-A 多端点透传）。
+func (s *InboxService) SetDeliverHookWithEndpoints(
+	fn func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer, endpointIDsJSON string)) {
+	s.onDeliverWithEndpoints = fn
 }
 
 // HandleAlertEvent 消费 alert_event：
@@ -122,8 +130,12 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 	// 渠道通知（邮件/IM/短信）仅在本次真正新插入记录时触发：
 	// delivery_id 已存在说明是重试/重放，外部渠道无幂等能力，重复调用会重复发信；
 	// WS 路由仍可安全重试（客户端按 delivery_id 去重）。
-	if inserted > 0 && s.onDeliver != nil {
-		s.onDeliver(ctx, delivery, evt.RuleId, rule.ChannelPrefer)
+	if inserted > 0 {
+		if s.onDeliverWithEndpoints != nil {
+			s.onDeliverWithEndpoints(ctx, delivery, evt.RuleId, rule.ChannelPrefer, rule.EndpointIDsJSON)
+		} else if s.onDeliver != nil {
+			s.onDeliver(ctx, delivery, evt.RuleId, rule.ChannelPrefer)
+		}
 	}
 	delivered, err := s.deliverOne(ctx, delivery)
 	if err != nil {
