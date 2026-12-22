@@ -4,7 +4,7 @@ import { RouteFallback } from "@/shared/ui/route-fallback";
 import { RequireAuth } from "../guards/require-auth";
 import { TabLayout } from "../layout/tab-layout";
 import { ErrorPage } from "../pages/error-page";
-import { DEFAULT_ROUTE, LoginRoute, tabRoutes } from "./route-manifest";
+import { contentRoutes, DEFAULT_ROUTE, LoginRoute } from "./route-manifest";
 
 /** 生产部署在 /h5/ 下（vite base），路由 basename 随之对齐 */
 const basename = import.meta.env.BASE_URL.replace(/\/$/, "") || "/";
@@ -30,7 +30,7 @@ export const router = createBrowserRouter(
               element: <TabLayout />,
               children: [
                 { index: true, element: <Navigate to={DEFAULT_ROUTE} replace /> },
-                ...tabRoutes.map(({ path, component: Page }) => ({
+                ...contentRoutes.map(({ path, component: Page }) => ({
                   path,
                   element: (
                     <Suspense fallback={<RouteFallback />}>
