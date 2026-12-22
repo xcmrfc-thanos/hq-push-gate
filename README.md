@@ -9,8 +9,8 @@
 **AI 智能选股（AIQuery） · 实时行情扇出 · 策略雷达与多端点 Hooks 秒级推送**
 
 [![Go](https://img.shields.io/badge/Go-1.27.4-00ADD8?style=for-the-badge&logo=go&logoColor=white)](https://go.dev)
-[![Java](https://img.shields.io/badge/Java_17%2F21-Flink_1.20.5-E6526F?style=for-the-badge&logo=apacheflink&logoColor=white)](https://flink.apache.org)
-[![Python](https://img.shields.io/badge/Python-3.12_FastAPI-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://fastapi.tiangolo.com)
+[![Java](https://img.shields.io/badge/Java_21-Flink_2.3.1-E6526F?style=for-the-badge&logo=apacheflink&logoColor=white)](https://flink.apache.org)
+[![Python](https://img.shields.io/badge/Python-3.13_FastAPI-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://fastapi.tiangolo.com)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![ClickHouse](https://img.shields.io/badge/ClickHouse-OLAP-FFCC01?style=for-the-badge&logo=clickhouse&logoColor=black)](https://clickhouse.com)
@@ -50,7 +50,7 @@
 ## 快速开始
 
 ### 前置依赖
-Go `1.27.4` · JDK `21`（Flink 目标 17 / biz-service 目标 21）· Node `24.x` · Python `3.12` · Docker Compose
+Go `1.27.4` · JDK `21`（biz-service 与 Flink 统一 Java 21 LTS）· Node `24.x` · Python `3.13` · Docker Compose
 
 ### 模式一：4C8G 单机轻量模式（专注 AI 选股 + 策略雷达 + 多端点 Hooks）
 ```bash

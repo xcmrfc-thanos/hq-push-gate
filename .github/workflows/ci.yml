@@ -42,7 +42,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21" # biz 目标 21；flink 目标 17 可在 JDK 21 下构建
+          java-version: "21" # biz 与 flink 统一 Java 21 LTS
           cache: maven
       - name: biz-service tests
         run: mvn -q test
@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: pip
           cache-dependency-path: services/ai-query/requirements.txt
       - run: pip install -r services/ai-query/requirements.txt pytest pip-audit
@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: 校验 PG/CK/Doris 迁移脚本与版本元数据
         run: |
           python3 scripts/migrate/verify_migrations.py
@@ -113,7 +113,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: 安装 PyYAML
         run: pip install pyyaml
       - name: 校验 securityContext / resources / 成本标签 / LimitRange
@@ -132,11 +132,10 @@ jobs:
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
           kubectl kustomize deploy/k8s/chaos >/dev/null
 
-  # 依赖漏洞扫描（工具版本与 Makefile audit-* 一致）；基线清零前不阻断合并
+  # 依赖漏洞扫描（工具版本与 Makefile audit-* 一致）；四项基线已清零，阻断合并
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -157,7 +156,7 @@ jobs:
       - uses: actions/setup-python@v5
         if: always()
         with:
-          python-version: "3.12"
+          python-version: "3.13"
       - name: Python（pip-audit）
         if: always()
         run: pip install pip-audit && pip-audit -r services/ai-query/requirements.txt

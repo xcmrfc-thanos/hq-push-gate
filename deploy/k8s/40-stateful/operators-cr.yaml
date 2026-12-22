@@ -288,7 +288,7 @@ metadata:
   namespace: ns-realtime
 spec:
   image: ghcr.io/hqpush/flink-jobs:0.1.0
-  flinkVersion: v1_20
+  flinkVersion: v2_3
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"
     # ---- HA：Kubernetes leader election + 独立 S3 HA 目录 ----
@@ -347,7 +347,7 @@ metadata:
   namespace: ns-realtime
 spec:
   image: ghcr.io/hqpush/flink-jobs:0.1.0
-  flinkVersion: v1_20
+  flinkVersion: v2_3
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"
     # ---- HA：Kubernetes leader election + 独立 S3 HA 目录 ----

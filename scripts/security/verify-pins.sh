@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 校验 deploy/docker/*.Dockerfile 的所有外部基础镜像是否钉到不可变 digest（@sha256:<64hex>）。
+# 校验全仓 7 个生产 Dockerfile 的所有外部基础镜像是否钉到不可变 digest（@sha256:<64hex>）。
 # 可选 --update 通过 docker buildx imagetools inspect 联网刷新 digest（需要 Docker + 网络）。
 # 用法：
 #   scripts/security/verify-pins.sh            # 只校验（CI/本地 fail-safe）
@@ -22,11 +22,21 @@ elif [ -n "${1:-}" ]; then
 fi
 
 shopt -s nullglob
-files=(deploy/docker/*.Dockerfile)
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "ERROR: 未找到 deploy/docker/*.Dockerfile" >&2
-  exit 1
-fi
+files=(
+  deploy/docker/ai.Dockerfile
+  deploy/docker/biz.Dockerfile
+  deploy/docker/go.Dockerfile
+  deploy/docker/web.Dockerfile
+  scripts/backup/Dockerfile
+  scripts/migrate/Dockerfile
+  deploy/status-page/Dockerfile
+)
+for file in "${files[@]}"; do
+  if [ ! -f "$file" ]; then
+    echo "ERROR: 缺少 Dockerfile：$file" >&2
+    exit 1
+  fi
+done
 
 failed=0
 for file in "${files[@]}"; do
@@ -58,7 +68,7 @@ for file in "${files[@]}"; do
         echo "ERROR: --update 需要 docker（含 buildx）" >&2
         exit 127
       fi
-      digest="$(docker buildx imagetools inspect "$base" 2>/dev/null | awk '/^Digest:/{print $2; exit}')"
+      digest="$(docker buildx imagetools inspect "$base" 2>/dev/null | awk '/^Digest:/ && !found {print $2; found=1}')"
       if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
         echo "ERROR: 无法解析 $base 的 digest（网络或镜像名错误）" >&2
         exit 1
@@ -87,9 +97,9 @@ PY
 done
 
 if [ "$failed" -ne 0 ]; then
-  echo "基础镜像 digest 校验失败：请执行 scripts/security/verify-pins.sh --update 或手工钉 digest（见 docs/ops/supply-chain.md）" >&2
+  echo "基础镜像 digest 校验失败：请执行 scripts/security/verify-pins.sh --update 或手工钉 digest（见 docs/ops/security/supply-chain.md）" >&2
   exit 1
 fi
 if [ "$MODE" = "check" ]; then
-  echo "所有 deploy/docker/*.Dockerfile 基础镜像均已钉不可变 digest。"
+  echo "所有 7 个生产 Dockerfile 基础镜像均已钉不可变 digest。"
 fi

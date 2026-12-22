@@ -146,7 +146,7 @@ services:
       retries: 20
 
   flink-jobmanager:
-    image: flink:1.20-java21
+    image: flink:2.3-java21
     profiles: ["flink"]
     ports: ["127.0.0.1:23006:8081", "127.0.0.1:23030:9250"] # 23030 -> Flink Prometheus reporter (JM，仅本机绑定)
     extra_hosts: ["host.docker.internal:host-gateway"] # 作业连接 Kafka 广播地址 host.docker.internal:23003
@@ -161,7 +161,7 @@ services:
     command: jobmanager
 
   flink-taskmanager:
-    image: flink:1.20-java21
+    image: flink:2.3-java21
     profiles: ["flink"]
     depends_on: [flink-jobmanager]
     ports: ["23031:9250"] # 23031 -> Flink Prometheus reporter (TM)
