@@ -326,16 +326,16 @@ def to_json(cond: "Condition | ConditionGroup") -> str:
 
 
 def _extract_json(text: str) -> dict:
-    """从 LLM 文本中容错提取第一个 JSON 对象（忽略围栏/解释性前后缀）。"""
-    start = text.find("{")
-    if start < 0:
-        raise ValueError("no json object in llm output")
-    depth = 0
-    for i in range(start, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return json.loads(text[start : i + 1])
-    raise ValueError("unbalanced json in llm output")
+    """从 LLM 文本中容错提取第一个合法 JSON 对象（忽略围栏/解释性前后缀/字符串内大括号）。"""
+    decoder = json.JSONDecoder()
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            obj, _end = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            pos = text.find("{", pos + 1)
+            continue
+        if isinstance(obj, dict):
+            return obj
+        pos = text.find("{", pos + 1)
+    raise ValueError("no json object in llm output")

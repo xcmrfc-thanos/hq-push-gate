@@ -12,6 +12,7 @@ from ..domain.condition import (
 )
 from ..infrastructure.clickhouse import MARKET_WHITELIST, SORT_WHITELIST
 from ..infrastructure.llm import LLMError
+from ..infrastructure.symbol_repo import FilterBackendUnavailableError
 from ..infrastructure.trusted_proxy import TrustedProxyConfig, resolve_client_ip
 from ..infrastructure.tracing import current_client_ip
 
@@ -176,6 +177,8 @@ async def ai_parse(req: ParseReq, request: Request) -> Response:
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    except FilterBackendUnavailableError:
+        return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}
@@ -198,6 +201,8 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    except FilterBackendUnavailableError:
+        return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001 LLM/CK 上游故障降级为 5xxxx
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     # UNKNOWN 结果（explain/off_topic/unsupported）：HTTP 200 code=0，前端展示 explain
@@ -237,6 +242,8 @@ async def ai_chat(req: ChatReq, request: Request) -> Response:
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
+    except FilterBackendUnavailableError:
+        return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}
@@ -273,6 +280,8 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
         )
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
+    except FilterBackendUnavailableError:
+        return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001 CK 上游故障降级为 5xxxx
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}

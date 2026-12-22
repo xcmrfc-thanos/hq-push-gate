@@ -3,7 +3,7 @@
 安全口径：
 - 条件类型来自 domain 白名单枚举 → 分支内固定 SQL 片段（非用户文本拼接）；
 - 数值一律 {name:Type} 参数占位下发（与 /quote/kline、脚本族同口径）；组合树下参数名唯一化；
-- 查询仅读 tick_local。
+- 默认读宽表 stock_snapshot_latest（HQ_AI_SCREEN_SNAPSHOT_TABLE 可回滚 tick_local 白名单）。
 - 排序/命中原因（Branch 15）：结果按 last_price 降序，附命中原因（命中的条件片段描述）。
 - v2（ADR-042）：PctChange 按 direction 分支（up: pct>=t / down: pct<=-t / both: |pct|>=t），
   边界语义与 Flink matchPctChange 对齐；ConditionGroup(all/any) 生成嵌套括号片段。
@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import os
 import time
-import urllib.parse
 from itertools import count
 
 import httpx
@@ -34,7 +33,10 @@ SORT_WHITELIST: dict[str, str] = {
 }
 
 MARKET_WHITELIST = frozenset({"A_SHARE", "HK", "US", "CRYPTO"})
-DEFAULT_LOOKBACK_DAYS = 30
+SNAPSHOT_TABLE_WHITELIST = frozenset({"stock_snapshot_latest", "tick_local"})
+DEFAULT_SNAPSHOT_TABLE = "stock_snapshot_latest"
+DEFAULT_LOOKBACK_DAYS = 7
+INDICATOR_LOOKBACK_DAYS = 30
 
 
 def _cond_fragment(cond: ConditionNode, params: dict[str, str], seq: count) -> str:
@@ -135,16 +137,21 @@ def _hit_reason(cond: ConditionNode, row: dict) -> str:
 
 
 class ClickHouseReader:
-    def __init__(self, base_url: str | None = None, user: str = "hqpush",
-                 password: str = "hqpush", timeout: float = 8.0,
-                 lookback_days: int | None = None) -> None:
+    def __init__(self, base_url: str | None = None, user: str | None = None,
+                 password: str | None = None, timeout: float = 8.0,
+                 lookback_days: int | None = None,
+                 snapshot_table: str | None = None) -> None:
         self.base = (base_url or os.environ.get("HQ_CLICKHOUSE_URL", "http://127.0.0.1:23004")).rstrip("/")
-        self.user = user or os.environ.get("HQ_CLICKHOUSE_USER", "hqpush")
-        self.password = password or os.environ.get("HQ_CLICKHOUSE_PASSWORD", "hqpush")
+        self.user = user if user is not None else os.environ.get("HQ_CLICKHOUSE_USER", "hqpush")
+        self.password = password if password is not None else os.environ.get("HQ_CLICKHOUSE_PASSWORD", "hqpush")
         if lookback_days is None:
             raw = os.environ.get("HQ_AI_SCREEN_LOOKBACK_DAYS", str(DEFAULT_LOOKBACK_DAYS)).strip()
             lookback_days = int(raw) if raw.isdigit() else DEFAULT_LOOKBACK_DAYS
         self.lookback_days = max(0, lookback_days)
+        table = snapshot_table if snapshot_table is not None else os.environ.get(
+            "HQ_AI_SCREEN_SNAPSHOT_TABLE", DEFAULT_SNAPSHOT_TABLE)
+        table = (table or "").strip()
+        self.snapshot_table = table if table in SNAPSHOT_TABLE_WHITELIST else DEFAULT_SNAPSHOT_TABLE
         self._http = httpx.Client(timeout=timeout)
 
     def build_sql(self, cond: ConditionNode, market: str = "A_SHARE", limit: int = 50,
@@ -152,8 +159,8 @@ class ClickHouseReader:
                   allowed_symbols: list[str] | None = None) -> tuple[str, dict[str, str]]:
         """生成参数化选股 SQL（固定白名单片段 + 参数占位，绝不拼接用户文本）。
 
-        - 纯行情条件仅查 tick_local（近 lookback_days 天分区裁剪）；
-        - 含日频技术指标条件时自动 LEFT JOIN 最新一日 stock_daily_indicator；
+        - 纯行情条件查配置的快照表（默认 stock_snapshot_latest，可回滚 tick_local），近 lookback_days 天分区裁剪；
+        - 含日频技术指标条件时自动 LEFT JOIN 近 30 天 stock_daily_indicator（按 (date, ingest_version) 取 argMax）；
         - 若存在静态/基本面过滤器产出的候选集 allowed_symbols，则用参数数组下推裁剪。
         """
         if market not in MARKET_WHITELIST:
@@ -176,17 +183,19 @@ class ClickHouseReader:
             where_parts.append("symbol IN {syms:Array(String)}")
 
         having = _cond_fragment(cond, params, count())
+        table = self.snapshot_table
         if not has_indicator_condition(cond):
             sql = f"""
 SELECT symbol,
-       argMax(last_price, ts_ms) AS last_price,
-       argMax(pre_close, ts_ms)  AS pre_close,
-       if(argMax(pre_close, ts_ms) > 0,
-          (argMax(last_price, ts_ms) - argMax(pre_close, ts_ms)) / argMax(pre_close, ts_ms) * 100.0,
+       argMax(last_price, (ts_ms, ingest_version)) AS last_price,
+       argMax(pre_close, (ts_ms, ingest_version))  AS pre_close,
+       if(argMax(pre_close, (ts_ms, ingest_version)) > 0,
+          (argMax(last_price, (ts_ms, ingest_version)) - argMax(pre_close, (ts_ms, ingest_version)))
+          / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
           0.0) AS pct,
-       argMax(volume, ts_ms)     AS volume,
-       argMax(amount, ts_ms)     AS amount
-FROM tick_local
+       argMax(volume, (ts_ms, ingest_version))     AS volume,
+       argMax(amount, (ts_ms, ingest_version))     AS amount
+FROM {table}
 WHERE {' AND '.join(where_parts)}
 GROUP BY symbol
 HAVING {having}
@@ -196,6 +205,7 @@ FORMAT JSON
 """
             return sql, params
 
+        params["ind_days"] = str(INDICATOR_LOOKBACK_DAYS)
         sql = f"""
 SELECT s.symbol AS symbol,
        s.last_price AS last_price,
@@ -211,27 +221,29 @@ SELECT s.symbol AS symbol,
        coalesce(i.ind_consec_up, 0) AS ind_consec_up
 FROM (
   SELECT symbol,
-         argMax(last_price, ts_ms) AS last_price,
-         argMax(pre_close, ts_ms)  AS pre_close,
-         if(argMax(pre_close, ts_ms) > 0,
-            (argMax(last_price, ts_ms) - argMax(pre_close, ts_ms)) / argMax(pre_close, ts_ms) * 100.0,
+         argMax(last_price, (ts_ms, ingest_version)) AS last_price,
+         argMax(pre_close, (ts_ms, ingest_version))  AS pre_close,
+         if(argMax(pre_close, (ts_ms, ingest_version)) > 0,
+            (argMax(last_price, (ts_ms, ingest_version)) - argMax(pre_close, (ts_ms, ingest_version)))
+            / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
             0.0) AS pct,
-         argMax(volume, ts_ms)     AS volume,
-         argMax(amount, ts_ms)     AS amount
-  FROM tick_local
+         argMax(volume, (ts_ms, ingest_version))     AS volume,
+         argMax(amount, (ts_ms, ingest_version))     AS amount
+  FROM {table}
   WHERE {' AND '.join(where_parts)}
   GROUP BY symbol
 ) AS s
 LEFT JOIN (
   SELECT symbol,
-         argMax(ma_bull, date) AS ind_ma_bull,
-         argMax(macd_cross, date) AS ind_macd_cross,
-         argMax(rsi14, date) AS ind_rsi14,
-         argMax(is_new_high_20d, date) AS ind_new_high_20d,
-         argMax(is_new_high_60d, date) AS ind_new_high_60d,
-         argMax(consec_up_days, date) AS ind_consec_up
+         argMax(ma_bull, (date, ingest_version)) AS ind_ma_bull,
+         argMax(macd_cross, (date, ingest_version)) AS ind_macd_cross,
+         argMax(rsi14, (date, ingest_version)) AS ind_rsi14,
+         argMax(is_new_high_20d, (date, ingest_version)) AS ind_new_high_20d,
+         argMax(is_new_high_60d, (date, ingest_version)) AS ind_new_high_60d,
+         argMax(consec_up_days, (date, ingest_version)) AS ind_consec_up
   FROM stock_daily_indicator
   WHERE market = {{mkt:String}}
+    AND date >= today() - {{ind_days:UInt16}}
   GROUP BY symbol
 ) AS i ON s.symbol = i.symbol
 WHERE {having}
@@ -248,11 +260,12 @@ FORMAT JSON
         sql, params = self.build_sql(
             cond, market=market, limit=limit, sort_by=sort_by, allowed_symbols=allowed_symbols,
         )
-        qs = "query=" + urllib.parse.quote(sql)
-        for k, v in params.items():
-            qs += f"&param_{k}=" + urllib.parse.quote(v)
-        resp = self._http.get(
-            self.base + "/?" + qs,
+        # ClickHouse 应用场景：POST / + application/x-www-form-urlencoded 表单体
+        # （query 与 param_* 全在 body 中传输，避免 6000 标的参数触发 414 URI Too Long）
+        form = {"query": sql, **{f"param_{k}": v for k, v in params.items()}}
+        resp = self._http.post(
+            self.base + "/",
+            data=form,
             headers={"Authorization": _basic(self.user, self.password)},
         )
         if resp.status_code != 200:
@@ -272,6 +285,13 @@ FORMAT JSON
             row["hit_reason"] = _hit_reason(cond, row)
             out.append(row)
         return out
+
+    def close(self) -> None:
+        """释放底层 HTTP 连接池（lifespan 退出时调用）。"""
+        try:
+            self._http.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _basic(user: str, password: str) -> str:

@@ -292,7 +292,7 @@ def test_query_happy_path_and_cache():
     assert out["cached"] is False
     assert out["condition"]["type"] == "PRICE_ABOVE"
     assert out["symbols"][0]["symbol"] == "600519"
-    # 二次同问命中缓存，不再调用 LLM/CK
+    # 二次同问命中条件缓存，不再调用 LLM；行情仍实时重查 CK
     out2 = _run(svc.query("价格超过100元的股票", 10))
     assert out2["cached"] is True and out2["symbols"] == out["symbols"]
     assert len(llm.prompts) == 1

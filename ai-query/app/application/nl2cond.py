@@ -1,7 +1,8 @@
-"""NL2Condition 用例（application 层）：LLM 解析 → 白名单校验 → 缓存 → CK 筛选。B16-A2 async 化。
+"""NL2Condition 用例（application 层）：LLM 解析 → 白名单校验 → 条件解析缓存 → CK 实时筛选。B16-A2 async 化。
 
-B27 数据飞轮：检索 top-3 相似样本注入 prompt；解析成功回写正样本（ACTIVE）、UNKNOWN 回流待标注。
+B27 数据飞轮：检索 top-3 相似样本注入 prompt；解析成功回写待审核样本（PENDING）、UNKNOWN 回流待标注。
 飞轮全链路 best-effort（repo 内部吞异常），不可用时行为与 B25 完全一致。
+缓存仅存 NL -> 规范化条件 / UnknownResult，行情结果永远实时查询。
 """
 from __future__ import annotations
 
@@ -97,16 +98,18 @@ class AIQueryService:
         q = question.strip()
         if not q or len(q) > 500:
             raise ValueError("question required (1..500 chars)")
-        result = await self._parse(q, client_ip)
+        result, cached = await self._parse_cached(q, client_ip)
         if isinstance(result, UnknownResult):
             return {
                 "condition": {"type": "UNKNOWN", "mode": result.mode},
                 "explain": result.explain,
                 "condition_version": 2,
+                "cached": cached,
             }
         return {
             "condition": json.loads(to_json(result)),
             "condition_version": 2,
+            "cached": cached,
         }
 
     async def screen(self, cond: "Condition | ConditionGroup", market: str = "A_SHARE",
@@ -138,13 +141,25 @@ class AIQueryService:
             raise ValueError(f"unsupported market: {market}")
         base_sort = prev_sort_by if prev_sort_by in SORT_WHITELIST else "pct_desc"
 
+        # 上一轮状态不可信：强制过白名单规范化，仅序列化安全对象，杜绝 prompt 注入/超大 JSON
+        safe_prev_condition: dict | None = None
+        if prev_condition is not None:
+            parsed_prev = parse_condition(prev_condition)
+            if not isinstance(parsed_prev, UnknownResult):
+                safe_prev_condition = json.loads(to_json(parsed_prev))
+        safe_prev_filters: dict = {}
+        if prev_filters is not None:
+            parsed_prev_filters = parse_filters(prev_filters)
+            if parsed_prev_filters is not None:
+                safe_prev_filters = parsed_prev_filters.model_dump(exclude_none=True)
+
         ctx_state = {
-            "prev_condition": prev_condition,
-            "prev_filters": prev_filters or {},
+            "prev_condition": safe_prev_condition,
+            "prev_filters": safe_prev_filters,
             "prev_sort_by": base_sort,
         }
         user_msg = f"上一轮状态：{json.dumps(ctx_state, ensure_ascii=False)}\n用户当前输入：{q}"
-        text, _channel = await self.llm.complete(CHAT_SYSTEM_PROMPT, user_msg, max_tokens=500, client_ip=client_ip)
+        text, _channel = await self.llm.complete(CHAT_SYSTEM_PROMPT, user_msg, max_tokens=800, client_ip=client_ip)
         try:
             obj = _extract_json(text)
         except ValueError as exc:
@@ -156,15 +171,15 @@ class AIQueryService:
             return {
                 "condition": {"type": "UNKNOWN", "mode": unk.mode},
                 "explain": unk.explain,
-                "filters": prev_filters or {},
+                "filters": safe_prev_filters,
                 "sort_by": base_sort,
                 "symbols": [],
                 "condition_version": 2,
             }
 
         raw_cond = obj.get("condition") if "condition" in obj else obj
-        if raw_cond is None and prev_condition is not None:
-            raw_cond = prev_condition
+        if raw_cond is None and safe_prev_condition is not None:
+            raw_cond = safe_prev_condition
         try:
             cond = parse_condition(raw_cond)
         except ValueError as exc:
@@ -173,13 +188,13 @@ class AIQueryService:
             return {
                 "condition": {"type": "UNKNOWN", "mode": cond.mode},
                 "explain": cond.explain,
-                "filters": prev_filters or {},
+                "filters": safe_prev_filters,
                 "sort_by": base_sort,
                 "symbols": [],
                 "condition_version": 2,
             }
 
-        raw_filters = obj.get("filters") if "filters" in obj else prev_filters
+        raw_filters = obj.get("filters") if "filters" in obj else safe_prev_filters
         try:
             filters = parse_filters(raw_filters)
         except ValueError as exc:
@@ -209,13 +224,7 @@ class AIQueryService:
         if sort_by not in SORT_WHITELIST:
             raise ValueError(f"unsupported sort_by: {sort_by}")
 
-        key = cache_key(q)
-        if market != "A_SHARE" or sort_by != "pct_desc":
-            key = f"{key}:{market}:{sort_by}"
-        if (hit := await self.cache.get(key)) is not None:
-            return {**hit, "cached": True}
-
-        result = await self._parse(q, client_ip)
+        result, cached = await self._parse_cached(q, client_ip)
 
         # UnknownResult：不进 CK 查询，直接返回解释（HTTP 200，前端展示）
         if isinstance(result, UnknownResult):
@@ -225,9 +234,9 @@ class AIQueryService:
                 "symbols": [],
                 "condition_version": 2,
             }
-            await self.cache.put(key, payload)
-            return {**payload, "cached": False}
+            return {**payload, "cached": cached}
 
+        # 条件解析可缓存，行情结果永远实时执行（limit/sort_by/market 永远生效）
         rows = await self._screen_rows(result, market=market, limit=limit, sort_by=sort_by)
         payload = {
             "condition": json.loads(to_json(result)),
@@ -236,8 +245,39 @@ class AIQueryService:
             "market": market,
             "condition_version": 2,  # ADR-042：schema 规范形版本（B26 前端订阅映射依据）
         }
-        await self.cache.put(key, payload)
-        return {**payload, "cached": False}
+        return {**payload, "cached": cached}
+
+    async def _parse_cached(self, q: str, client_ip: str | None = None
+                            ) -> tuple["Condition | ConditionGroup | UnknownResult", bool]:
+        """NL -> 解析结果缓存（仅缓存条件对象/UnknownResult，不含行情快照）。
+
+        命中缓存跳过 LLM 调用返回 cached=True；UnknownResult 直接复用，有效条件仍实时查 CK。
+        """
+        key = cache_key(q)
+        hit = await self.cache.get(key)
+        if hit is not None and isinstance(hit.get("condition"), dict):
+            raw = hit["condition"]
+            if raw.get("type") == "UNKNOWN":
+                mode = raw.get("mode", "unsupported")
+                if mode not in ("explain", "off_topic", "unsupported"):
+                    mode = "unsupported"
+                return UnknownResult(mode=mode, explain=hit.get("explain")), True
+            try:
+                cond = parse_condition(raw)
+            except ValueError:
+                cond = None
+            if cond is not None and not isinstance(cond, UnknownResult):
+                return cond, True
+
+        result = await self._parse(q, client_ip)
+        if isinstance(result, UnknownResult):
+            await self.cache.put(key, {
+                "condition": {"type": "UNKNOWN", "mode": result.mode},
+                "explain": result.explain,
+            })
+        else:
+            await self.cache.put(key, {"condition": json.loads(to_json(result))})
+        return result, False
 
     async def _screen_rows(self, cond: "Condition | ConditionGroup", market: str,
                            limit: int, sort_by: str,

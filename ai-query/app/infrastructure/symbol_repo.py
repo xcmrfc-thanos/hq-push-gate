@@ -16,6 +16,10 @@ from ..domain.condition import ScreenFilters
 log = logging.getLogger("ai-query.symbol")
 
 
+class FilterBackendUnavailableError(RuntimeError):
+    """显式 filters 需要 PG symbol_meta，但后端不可用/查询失败（禁止静默降级为未过滤）。"""
+
+
 class SymbolMetaRepo:
     def __init__(self, pool) -> None:
         self._pool = pool
@@ -85,9 +89,15 @@ class SymbolMetaRepo:
             return {}
 
     async def filter_symbols(self, market: str, filters: ScreenFilters | None) -> list[str] | None:
-        """按静态/基本面过滤条件查询候选标的列表；无过滤或 DB 不可用返回 None（不裁剪）。"""
-        if self._pool is None or filters is None or filters.is_empty():
+        """按静态/基本面过滤条件查询候选标的列表；无过滤返回 None（不裁剪）。
+
+        显式非空 filters 时若 PG 未配置或查询失败，必须抛出 FilterBackendUnavailableError，
+        禁止静默返回全市场未过滤结果。
+        """
+        if filters is None or filters.is_empty():
             return None
+        if self._pool is None:
+            raise FilterBackendUnavailableError("symbol filter store unavailable")
         clauses = ["market=%s", "status=1"]
         args: list[Any] = [market]
         if filters.exclude_st:
@@ -147,6 +157,6 @@ class SymbolMetaRepo:
                 await cur.execute(sql, tuple(args))
                 rows = await cur.fetchall()
             return [str(r[0]) for r in rows]
-        except Exception as exc:  # noqa: BLE001 V12 尚未应用或 DB 故障时降级不过滤
-            log.warning("symbol_meta filter_symbols degraded: %s", exc)
-            return None
+        except Exception as exc:  # noqa: BLE001 V12 尚未应用或 DB 故障：fail-closed
+            log.warning("symbol_meta filter_symbols unavailable: %s", exc)
+            raise FilterBackendUnavailableError("symbol filter store unavailable") from exc

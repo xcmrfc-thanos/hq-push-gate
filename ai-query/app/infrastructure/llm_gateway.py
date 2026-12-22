@@ -108,11 +108,28 @@ class ChannelState:
             self._mem.pop(key, None)
 
 
+_QUOTA_CHECK_AND_INCR_LUA = """
+local ttl = tonumber(ARGV[1])
+for i = 1, #KEYS do
+  local limit = tonumber(ARGV[i + 1])
+  local cur = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if limit > 0 and cur >= limit then
+    return {0, i}
+  end
+end
+for i = 1, #KEYS do
+  redis.call('INCR', KEYS[i])
+  redis.call('EXPIRE', KEYS[i], ttl)
+end
+return {1, 0}
+"""
+
+
 class Quota:
     """日配额计数（0=不限）：先到先得，超限抛 LLMError(status=429, retry_after=距 CST 午夜秒)。
 
-    维度：全局 daily_global、可信客户端 IP daily_per_ip、可信用户 daily_per_user
-    （user_id 来自可信代理转发的 X-User-Id 或已验签/可信来源 JWT uid claim，见 trusted_proxy.py）。
+    维度顺序：per_user -> per_ip -> global；任一维度超限时不扣减任何维度配额（Redis 原子 Lua /
+    内存模式先全量检查再统一 +1）。user_id 来自可信代理转发的 X-User-Id 或已验签/可信来源 JWT uid claim。
     """
 
     def __init__(self, rdb=None, daily_global: int = 0, daily_per_ip: int = 0,
@@ -126,29 +143,40 @@ class Quota:
     async def check_and_incr(self, client_ip: str | None = None, user_id: str | None = None) -> None:
         date = _dt.datetime.now(CST).strftime("%Y%m%d")
         ttl = _cst_midnight_ttl()
-        if self.daily_global > 0:
-            n = await self._incr(f"llm:quota:global:{date}", ttl)
-            if n > self.daily_global:
-                raise LLMError("llm daily quota exceeded", status=429, retry_after=ttl)
+        dims: list[tuple[str, int, str]] = []
         if self.daily_per_user > 0 and user_id:
-            n = await self._incr(f"llm:quota:user:{user_id}:{date}", ttl)
-            if n > self.daily_per_user:
-                raise LLMError("llm user daily quota exceeded", status=429, retry_after=ttl)
+            dims.append((f"llm:quota:user:{user_id}:{date}", self.daily_per_user,
+                         "llm user daily quota exceeded"))
         if self.daily_per_ip > 0 and client_ip:
-            n = await self._incr(f"llm:quota:ip:{client_ip}:{date}", ttl)
-            if n > self.daily_per_ip:
-                raise LLMError("llm ip daily quota exceeded", status=429, retry_after=ttl)
+            dims.append((f"llm:quota:ip:{client_ip}:{date}", self.daily_per_ip,
+                         "llm ip daily quota exceeded"))
+        if self.daily_global > 0:
+            dims.append((f"llm:quota:global:{date}", self.daily_global,
+                         "llm daily quota exceeded"))
+        if not dims:
+            return
 
-    async def _incr(self, key: str, ttl: int) -> int:
         if self._rdb is not None:
             try:
-                n = int(await self._rdb.incr(key))
-                await self._rdb.expire(key, ttl)
-                return n
-            except Exception:  # noqa: BLE001 Redis 降级
+                keys = [d[0] for d in dims]
+                limits = [str(d[1]) for d in dims]
+                res = await self._rdb.eval(_QUOTA_CHECK_AND_INCR_LUA, len(keys),
+                                           *keys, str(ttl), *limits)
+                ok = int(res[0]) if isinstance(res, (list, tuple)) else int(res)
+                if not ok:
+                    idx = int(res[1]) if isinstance(res, (list, tuple)) and len(res) > 1 else 1
+                    raise LLMError(dims[idx - 1][2], status=429, retry_after=ttl)
+                return
+            except LLMError:
+                raise
+            except Exception:  # noqa: BLE001 Redis 降级到进程内
                 pass
-        self._mem[key] = self._mem.get(key, 0) + 1
-        return self._mem[key]
+
+        for key, limit, msg in dims:
+            if self._mem.get(key, 0) >= limit:
+                raise LLMError(msg, status=429, retry_after=ttl)
+        for key, _, _ in dims:
+            self._mem[key] = self._mem.get(key, 0) + 1
 
 
 class LLMGateway:

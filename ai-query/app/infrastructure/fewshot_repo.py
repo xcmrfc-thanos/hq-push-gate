@@ -80,8 +80,8 @@ class FewshotRepo:
         return select_top(question, await self.list_active(), k)
 
     async def record_resolved(self, question: str, condition_json: str) -> None:
-        """解析成功（护栏已验证的正样本）：去重 +1；新样本直接 ACTIVE 入语料。"""
-        await self._upsert(question, condition_json, "online_hit", "ACTIVE")
+        """解析成功（护栏已验证）：去重 +1；新样本以 PENDING 入库，管理员审核置 ACTIVE 后才进 prompt。"""
+        await self._upsert(question, condition_json, "online_hit", "PENDING")
 
     async def record_unknown(self, question: str) -> None:
         """UNKNOWN 拒答回流：新样本 PENDING 待人工标注（condition 为空）。"""

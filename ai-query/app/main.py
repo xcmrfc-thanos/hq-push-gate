@@ -45,6 +45,7 @@ from .infrastructure.tracing import (
     trace_id_from_headers,
 )
 from .infrastructure.trusted_proxy import (
+    DEFAULT_TRUSTED_PROXIES,
     TrustedProxyConfig,
     resolve_client_ip,
     resolve_user_id,
@@ -87,6 +88,19 @@ def _trace_id_from_headers(headers) -> str:
     return trace_id_from_headers(headers)
 
 
+_TRUSTED_PROXY_CACHE: tuple[str, TrustedProxyConfig] | None = None
+
+
+def _trusted_proxy_config() -> TrustedProxyConfig:
+    """按 HQ_TRUSTED_PROXIES 环境变量值缓存解析结果（monkeypatch 环境变量即时生效）。"""
+    global _TRUSTED_PROXY_CACHE
+    raw = os.environ.get("HQ_TRUSTED_PROXIES")
+    key = raw if raw is not None else DEFAULT_TRUSTED_PROXIES
+    if _TRUSTED_PROXY_CACHE is None or _TRUSTED_PROXY_CACHE[0] != key:
+        _TRUSTED_PROXY_CACHE = (key, TrustedProxyConfig.from_env(raw))
+    return _TRUSTED_PROXY_CACHE[1]
+
+
 @app.middleware("http")
 async def trace_middleware(request: Request, call_next):
     """trace_id 贯穿 + 可信代理 IP/用户身份解析 + OpenTelemetry 兼容 span/JSON 日志上下文。"""
@@ -94,7 +108,7 @@ async def trace_middleware(request: Request, call_next):
     incoming = parse_traceparent(request.headers.get("traceparent"))
     parent_span = incoming[1] if incoming else None
 
-    trust = TrustedProxyConfig.from_env()
+    trust = _trusted_proxy_config()
     peer = request.client.host if request.client else ""
     client_ip = resolve_client_ip(peer, request.headers.get("x-forwarded-for"), trust)
     user_id = resolve_user_id(request.headers, peer, trust)
@@ -148,17 +162,34 @@ def _pg_conninfo() -> str | None:
     )
 
 
+def _prod_gate() -> None:
+    """prod 凭据与安全门禁（docs/12 §1.1 #18）：弱/缺凭据 fail-fast 拒绝启动。"""
+    if _env("HQ_PROFILE") != "prod":
+        return
+    missing = []
+    if not (_env("HQ_MASTER_KEYS") or _env("HQ_MASTER_KEY")) and not _env("LLM_API_KEY"):
+        missing.append("HQ_MASTER_KEYS（DB 渠道解密）或 LLM_API_KEY（env 回退渠道）")
+    if not _env("INTERNAL_TOKEN"):
+        missing.append("INTERNAL_TOKEN（渠道 admin 鉴权）")
+    if not _env("HQ_JWT_SECRET"):
+        if _env("AI_REQUIRE_JWT_SIG") == "1":
+            missing.append("HQ_JWT_SECRET（AI_REQUIRE_JWT_SIG=1 要求 JWT 验签）")
+        else:
+            log.warning(
+                "SECURITY: HQ_PROFILE=prod without HQ_JWT_SECRET; "
+                "JWT signature verification disabled (set AI_REQUIRE_JWT_SIG=1 to fail-fast)")
+    if _env("HQ_CLICKHOUSE_URL"):
+        ck_password = os.environ.get("HQ_CLICKHOUSE_PASSWORD", "")
+        if not ck_password or ck_password == "hqpush":
+            missing.append("HQ_CLICKHOUSE_PASSWORD（默认/空密码禁用）")
+    if missing:
+        raise RuntimeError(f"prod profile missing credentials: {'; '.join(missing)}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # prod 凭据门禁（docs/12 §1.1 #18）：弱/缺凭据 fail-fast 拒绝启动
-    if _env("HQ_PROFILE") == "prod":
-        missing = []
-        if not (_env("HQ_MASTER_KEYS") or _env("HQ_MASTER_KEY")) and not _env("LLM_API_KEY"):
-            missing.append("HQ_MASTER_KEYS（DB 渠道解密）或 LLM_API_KEY（env 回退渠道）")
-        if not _env("INTERNAL_TOKEN"):
-            missing.append("INTERNAL_TOKEN（渠道 admin 鉴权）")
-        if missing:
-            raise RuntimeError(f"prod profile missing credentials: {'; '.join(missing)}")
+    _prod_gate()
 
     pool = None
     conninfo = _pg_conninfo()
@@ -206,17 +237,23 @@ async def lifespan(app: FastAPI):
     prewarm_task = asyncio.create_task(gw.prewarm_loop())
     fewshots = FewshotRepo(pool)
     symbol_meta = SymbolMetaRepo(pool)
+    ck = ClickHouseReader()
+    cache = CondCache(rdb=rdb) if rdb is not None else CondCache()
     app.state.svc = AIQueryService(
-        llm=gw, ck=ClickHouseReader(), cache=CondCache(), fewshots=fewshots, symbol_meta=symbol_meta,
+        llm=gw, ck=ck, cache=cache, fewshots=fewshots, symbol_meta=symbol_meta,
     )
     app.state.gw = gw
     app.state.pool = pool
     app.state.repo = repo
     app.state.fewshots = fewshots
+    app.state.ck = ck
+    app.state.cache = cache
     try:
         yield
     finally:
         prewarm_task.cancel()
+        ck.close()
+        await cache.aclose()
         await http.aclose()
         if pool is not None:
             await pool.close()

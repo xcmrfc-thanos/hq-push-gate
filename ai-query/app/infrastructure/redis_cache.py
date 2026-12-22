@@ -1,6 +1,7 @@
-"""Redis 适配器：aicond:{hash} 条件/结果缓存 30min（docs/04 §5）。redis.asyncio（B16-A2 async 化）。
+"""Redis 适配器：aicond:{hash} 条件解析缓存 30min（docs/04 §5）。redis.asyncio（B16-A2 async 化）。
 
-注意：写入值只含已通过白名单校验的结构化数据，不含用户原文（避免缓存注入面）。
+安全口径：缓存仅存 NL -> 规范化条件对象 / UnknownResult（不含行情快照与用户原文），
+保证行情价格实时、limit/sort_by/market 永远生效；写入值只含已通过白名单校验的结构化数据。
 """
 from __future__ import annotations
 
@@ -13,9 +14,14 @@ TTL_SECONDS = 1800
 
 
 class CondCache:
-    def __init__(self, url: str | None = None) -> None:
-        url = url or os.environ.get("HQ_REDIS_URL", "redis://127.0.0.1:23002/0")
-        self.r = aioredis.from_url(url, socket_timeout=2, decode_responses=True)
+    def __init__(self, url: str | None = None, rdb=None) -> None:
+        if rdb is not None:
+            self.r = rdb
+            self._owns_rdb = False
+        else:
+            url = url or os.environ.get("HQ_REDIS_URL", "redis://127.0.0.1:23002/0")
+            self.r = aioredis.from_url(url, socket_timeout=2, decode_responses=True)
+            self._owns_rdb = True
 
     async def get(self, key: str) -> dict | None:
         try:
@@ -36,6 +42,9 @@ class CondCache:
             pass  # 缓存失败不影响主流程
 
     async def aclose(self) -> None:
+        """仅关闭本实例自建的连接池；复用 lifespan rdb 时为空操作。"""
+        if not self._owns_rdb:
+            return
         try:
             await self.r.aclose()
         except aioredis.RedisError:
