@@ -19,6 +19,8 @@ import java.time.ZonedDateTime;
  * - PCT_CHANGE 增加 direction（up/down/both，默认 both）与 limit（涨跌停预警，
  *   板块幅度按代码段推导：主板 10 / 创业板科创板 20 / 北交所 30，触发阈值默认 板块幅度-0.2）；
  * - INDICATOR 实时子集：VOLUME（> / <）、AMOUNT（>）、PCT_RANGE（low_pct~high_pct）、
+ *   AMPLITUDE（基于 tick 高低价振幅，缺失高低价时回退昨收价振幅）、
+ *   LIMIT_UP（显式涨停判定，复用板块幅度：主板 10% / 创业板科创板 20% / 北交所 30% / ST 5%）、
  *   COMPOSITE（all/any 递归组合树，最大深度 2）；
  * - INDICATOR 其余日频子类型（MA/新高/连涨/RSI 等）属 T1/P2 日频评估引擎，实时路径显式返回 false。
  */
@@ -133,11 +135,68 @@ public final class RuleConditions {
                 return ">".equals(c.path("op").asText("")) && tick.getAmount() > c.path("value").asDouble();
             case "PCT_RANGE":
                 return matchPctRange(c, tick);
+            case "AMPLITUDE":
+                return matchAmplitude(c, tick);
+            case "LIMIT_UP":
+                return matchLimitUp(c, tick);
             case "COMPOSITE":
                 return matchComposite(c, tick, 1);
             default:
                 return false;
         }
+    }
+
+    /**
+     * 价格振幅（%）：优先使用 tick.high/low 计算 (high-low)/preClose*100；
+     * 若高低价缺失（<=0 或 high<low）则回退 |last-preClose|/preClose*100。
+     * 支持 op 为 > / >= / < / <=（默认 >），阈值取 value（兼容 threshold）。
+     */
+    static boolean matchAmplitude(JsonNode c, Tick tick) {
+        if (tick.getPreClose() <= 0) {
+            return false;
+        }
+        double high = tick.getHigh();
+        double low = tick.getLow();
+        double amplitude;
+        if (high > 0 && low > 0 && high >= low) {
+            amplitude = (high - low) / tick.getPreClose() * 100.0;
+        } else {
+            amplitude = Math.abs(tick.getLastPrice() - tick.getPreClose())
+                    / tick.getPreClose() * 100.0;
+        }
+        double value = c.has("value") && c.get("value").isNumber()
+                ? c.get("value").asDouble() : c.path("threshold").asDouble();
+        switch (c.path("op").asText(">")) {
+            case ">":
+                return amplitude > value;
+            case ">=":
+                return amplitude >= value;
+            case "<":
+                return amplitude < value;
+            case "<=":
+                return amplitude <= value;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * 显式涨停判定：仅 A 股生效，复用板块涨跌停幅度（主板 10% / 创业板科创板 20% /
+     * 北交所 30% / ST 5%），默认阈值=板块幅度-0.2，并按 0.01 元最小报价单位容差。
+     */
+    static boolean matchLimitUp(JsonNode c, Tick tick) {
+        if (tick.getPreClose() <= 0) {
+            return false;
+        }
+        double limitPct = boardLimitPct(tick.getMarket(), tick.getSymbol(),
+                c.path("st").asBoolean(false));
+        if (limitPct <= 0) {
+            return false;
+        }
+        double defaultTh = limitPct - 0.2;
+        double th = c.has("threshold") && c.get("threshold").isNumber()
+                ? c.get("threshold").asDouble() : defaultTh;
+        return tick.getLastPrice() + 0.01 >= tick.getPreClose() * (1 + th / 100.0);
     }
 
     /** 涨跌幅区间：preClose > 0，low_pct <= pct <= high_pct，可选 direction 约束。 */
@@ -210,6 +269,10 @@ public final class RuleConditions {
                 return tick.getAmount() > leaf.path("threshold").asDouble();
             case "PCT_RANGE":
                 return matchPctRange(leaf, tick);
+            case "AMPLITUDE":
+                return matchAmplitude(leaf, tick);
+            case "LIMIT_UP":
+                return matchLimitUp(leaf, tick);
             default:
                 return false;
         }

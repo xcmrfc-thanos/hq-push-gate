@@ -12,6 +12,9 @@ import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.state.StateTtlConfig;
 import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.Gauge;
+import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;
 import org.apache.flink.util.Collector;
 import org.slf4j.Logger;
@@ -24,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 价格规则匹配（Wave 3 W3-A1）：ticks/rules 统一 keyBy(market:symbol) 后
@@ -91,6 +95,13 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
     /** condition JSON 解析缓存（ruleId -> JsonNode，规则更新/删除时失效）。 */
     private transient Map<String, JsonNode> conditionCache;
 
+    /** 当前算子活跃规则数（Gauge 指标源，所有状态变更后同步更新）。 */
+    private transient AtomicInteger activeRuleCount;
+    /** 规则命中总数 Counter（每次输出 AlertEvent 递增）。 */
+    private transient Counter hitTotalCounter;
+    /** 过期规则清理总数 Counter（onTimer 清理一条过期规则递增）。 */
+    private transient Counter expiredCleanupTotalCounter;
+
     @Override
     public void open(OpenContext openContext) {
         rules = getRuntimeContext().getMapState(RULES_DESC);
@@ -100,6 +111,50 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
         spikeRefPrice = getRuntimeContext().getMapState(SPIKE_PRICE_DESC);
         spikeRefTs = getRuntimeContext().getMapState(SPIKE_TS_DESC);
         conditionCache = new HashMap<>();
+        activeRuleCount = new AtomicInteger(countActiveRules());
+        MetricGroup metricGroup = getRuntimeContext().getMetricGroup();
+        if (metricGroup != null) {
+            metricGroup.gauge("ruleActiveRules", new Gauge<Integer>() {
+                @Override
+                public Integer getValue() {
+                    return activeRuleCount.get();
+                }
+            });
+            hitTotalCounter = metricGroup.counter("ruleHitTotal");
+            expiredCleanupTotalCounter = metricGroup.counter("ruleExpiredCleanupTotal");
+        }
+    }
+
+    private int countActiveRules() {
+        int count = 0;
+        try {
+            for (String ignored : rules.keys()) {
+                count++;
+            }
+        } catch (Exception ex) {
+            LOG.debug("count active rules failed", ex);
+        }
+        return count;
+    }
+
+    private void recordHit() {
+        if (hitTotalCounter != null) {
+            hitTotalCounter.inc();
+        }
+    }
+
+    private void recordExpiredCleanup() {
+        if (expiredCleanupTotalCounter != null) {
+            expiredCleanupTotalCounter.inc();
+        }
+    }
+
+    private void adjustActiveRuleCount(int delta) {
+        if (activeRuleCount == null) {
+            activeRuleCount = new AtomicInteger(countActiveRules());
+            return;
+        }
+        activeRuleCount.updateAndGet(v -> Math.max(0, v + delta));
     }
 
     @Override
@@ -172,6 +227,7 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
                                 dir, c.path("window_sec").asInt(60),
                                 windowPct, windowPct, refP, tick.getLastPrice(), ts);
                         boolean falling = windowPct < 0 && !"up".equals(dir);
+                        recordHit();
                         out.collect(AlertEvent.newBuilder()
                                 .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
                                         + "-w" + nowSec)
@@ -197,6 +253,7 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
                 if (c.path("once").asBoolean(false)) {
                     onceFired.put(onceKey, Boolean.TRUE);
                 }
+                recordHit();
                 out.collect(AlertEvent.newBuilder()
                         .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
                                 + "-w" + nowSec)
@@ -233,6 +290,9 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
         }
         if (delete) {
             rules.remove(ruleId);
+            if (cur != null) {
+                adjustActiveRuleCount(-1);
+            }
             clearRuleState(ruleId);
             if (rule.getVersion() > delVer) {
                 deletedVer.put(ruleId, rule.getVersion());
@@ -248,6 +308,9 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
             return;
         }
         rules.put(ruleId, rule);
+        if (cur == null) {
+            adjustActiveRuleCount(1);
+        }
         conditionCache.remove(ruleId);
         clearRuleState(ruleId);
         long expireAt = parseExpireAt(rule.getCondition());
@@ -274,6 +337,8 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
             rules.remove(id);
             clearRuleState(id);
             if (removed != null) {
+                adjustActiveRuleCount(-1);
+                recordExpiredCleanup();
                 Long delBox = deletedVer.get(id);
                 long delVer = delBox == null ? 0L : delBox;
                 if (removed.getVersion() > delVer) {

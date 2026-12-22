@@ -290,4 +290,88 @@ class RuleConditionsTest {
         assertEquals(0, RuleConditions.boardLimitPct(Market.HK, "00700", false), 0.001);
         assertEquals(10, RuleConditions.boardLimitPct(Market.A_SHARE, "600519", false), 0.001);
     }
+
+    private static Tick tickHl(String symbol, Market market, double pre, double last,
+                               double high, double low) {
+        return Tick.newBuilder()
+                .setMarket(market).setSymbol(symbol).setExchange("SSE")
+                .setTimestampMs(1788600000000L)
+                .setLastPrice(last).setPreClose(pre).setHigh(high).setLow(low)
+                .setVolume(1000).setAmount(10000)
+                .build();
+    }
+
+    @Test
+    void amplitudeIndicatorFromHighLowAndFallback() throws Exception {
+        // high-low 振幅：(10.5-9.6)/10*100 = 9%
+        String amp = "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":8}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", amp), cond(amp),
+                tickHl("600000", Market.A_SHARE, 10, 10.2, 10.5, 9.6)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", amp), cond(amp),
+                tickHl("600000", Market.A_SHARE, 10, 10.2, 10.3, 9.9)));
+        // op < / <= / >= 支持
+        String ampLt = "{\"indicator\":\"AMPLITUDE\",\"op\":\"<\",\"value\":5}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", ampLt), cond(ampLt),
+                tickHl("600000", Market.A_SHARE, 10, 10.2, 10.3, 9.9)));
+        String ampGe = "{\"indicator\":\"AMPLITUDE\",\"op\":\">=\",\"value\":9}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", ampGe), cond(ampGe),
+                tickHl("600000", Market.A_SHARE, 10, 10.2, 10.5, 9.6)));
+        // 高低价缺失（0）时回退 |last-pre|/pre*100：|10.4-10|/10=4%
+        String fallback = "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":3}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", fallback), cond(fallback),
+                tick("600000", 10, 10.4, 500)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", "{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":5}"),
+                cond("{\"indicator\":\"AMPLITUDE\",\"op\":\">\",\"value\":5}"),
+                tick("600000", 10, 10.4, 500)));
+        // preClose<=0 不计算振幅
+        assertFalse(RuleConditions.match(rule("INDICATOR", fallback), cond(fallback),
+                tick("600000", 0, 10.4, 500)));
+        // COMPOSITE 叶子同样支持 AMPLITUDE
+        String comp = "{\"indicator\":\"COMPOSITE\",\"all\":["
+                + "{\"type\":\"AMPLITUDE\",\"op\":\">\",\"value\":8},"
+                + "{\"type\":\"PRICE_ABOVE\",\"threshold\":10}]}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", comp), cond(comp),
+                tickHl("600000", Market.A_SHARE, 10, 10.2, 10.5, 9.6)));
+    }
+
+    @Test
+    void explicitLimitUpByBoardAndMarket() throws Exception {
+        String limitUp = "{\"indicator\":\"LIMIT_UP\"}";
+        // 主板 10%：默认阈值 9.8%，+9.9% 命中，+5% 不命中
+        assertTrue(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("600519", 10, 10.99, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("600519", 10, 10.5, 0)));
+        // 创业板/科创板 20%
+        assertTrue(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("300750", 10, 11.99, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("300750", 10, 11.5, 0)));
+        assertTrue(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("688981", 10, 11.99, 0)));
+        // 北交所 30%
+        assertTrue(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("830799", 10, 12.99, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("830799", 10, 12.5, 0)));
+        // ST 5%
+        String stLimitUp = "{\"indicator\":\"LIMIT_UP\",\"st\":true}";
+        assertTrue(RuleConditions.match(rule("INDICATOR", stLimitUp), cond(stLimitUp),
+                tick("600000", 10, 10.49, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", stLimitUp), cond(stLimitUp),
+                tick("600000", 10, 10.2, 0)));
+        // 低价股 0.01 元最小报价单位容差
+        assertTrue(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("600519", 1.94, 2.13, 0)));
+        // 非 A 股市场无涨跌停机制
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("00700", Market.HK, 10, 11.5, 0, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("AAPL", Market.US, 10, 11.5, 0, 0)));
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("BTC-USDT", Market.CRYPTO, 10, 11.5, 0, 0)));
+        // preClose<=0 不命中
+        assertFalse(RuleConditions.match(rule("INDICATOR", limitUp), cond(limitUp),
+                tick("600519", 0, 10.99, 0)));
+    }
 }

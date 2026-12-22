@@ -14,6 +14,10 @@ import org.apache.flink.api.common.functions.RuntimeContext;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.metrics.Counter;
+import org.apache.flink.metrics.Gauge;
+import org.apache.flink.metrics.MetricGroup;
+import org.apache.flink.metrics.groups.OperatorMetricGroup;
 import org.apache.flink.streaming.api.TimerService;
 import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -471,5 +475,131 @@ class RuleMatchFunctionTest {
         // 过期清理后的规则不再触发
         fn.processElement1(tick(expireAt + 1_000L, 12.0, 10.0), null, collector);
         assertEquals(1, collected.size());
+    }
+
+    /** 简单计数 Counter，用于断言算子指标。 */
+    private static final class SimpleCounter implements Counter {
+        private final AtomicLong count = new AtomicLong();
+
+        @Override public void inc() { count.incrementAndGet(); }
+        @Override public void inc(long n) { count.addAndGet(n); }
+        @Override public void dec() { count.decrementAndGet(); }
+        @Override public void dec(long n) { count.addAndGet(-n); }
+        @Override public long getCount() { return count.get(); }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void registersPrometheusGaugeAndCounters() throws Exception {
+        RuleMatchFunction fn = new RuleMatchFunction();
+        Map<String, MapState<?, ?>> states = new ConcurrentHashMap<>();
+        Map<String, Counter> counters = new ConcurrentHashMap<>();
+        Map<String, Gauge<?>> gauges = new ConcurrentHashMap<>();
+        MetricGroup metricGroup = (MetricGroup) Proxy.newProxyInstance(
+                RuleMatchFunctionTest.class.getClassLoader(),
+                new Class<?>[]{OperatorMetricGroup.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "counter":
+                            if (args.length == 1) {
+                                return counters.computeIfAbsent((String) args[0],
+                                        k -> new SimpleCounter());
+                            }
+                            return args[1];
+                        case "gauge":
+                            gauges.put((String) args[0], (Gauge<?>) args[1]);
+                            return args[1];
+                        case "toString":
+                            return "fake-metric-group";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return null;
+                    }
+                });
+        RuntimeContext runtimeContext = (RuntimeContext) Proxy.newProxyInstance(
+                RuleMatchFunctionTest.class.getClassLoader(),
+                new Class<?>[]{RuntimeContext.class},
+                (proxy, method, args) -> {
+                    if ("getMapState".equals(method.getName())) {
+                        MapStateDescriptor<?, ?> desc = (MapStateDescriptor<?, ?>) args[0];
+                        return states.computeIfAbsent(desc.getName(),
+                                k -> new InMemoryMapState());
+                    }
+                    if ("getMetricGroup".equals(method.getName())) {
+                        return metricGroup;
+                    }
+                    if ("toString".equals(method.getName())) {
+                        return "fake-runtime-context-metrics";
+                    }
+                    if ("hashCode".equals(method.getName())) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if ("equals".equals(method.getName())) {
+                        return proxy == args[0];
+                    }
+                    return null;
+                });
+        fn.setRuntimeContext(runtimeContext);
+        fn.open(new OpenContext() {});
+
+        Gauge<Integer> activeGauge = (Gauge<Integer>) gauges.get("ruleActiveRules");
+        Counter hitCounter = counters.get("ruleHitTotal");
+        Counter expiredCounter = counters.get("ruleExpiredCleanupTotal");
+        assertNotNull(activeGauge, "必须注册活跃规则数 Gauge");
+        assertNotNull(hitCounter, "必须注册命中总数 Counter");
+        assertNotNull(expiredCounter, "必须注册过期清理总数 Counter");
+        assertEquals(0, activeGauge.getValue());
+
+        AtomicLong registeredTimer = new AtomicLong(-1L);
+        TimerService timerService = new TimerService() {
+            @Override public long currentProcessingTime() { return 0; }
+            @Override public long currentWatermark() { return T0; }
+            @Override public void registerProcessingTimeTimer(long time) { }
+            @Override public void registerEventTimeTimer(long time) { registeredTimer.set(time); }
+            @Override public void deleteProcessingTimeTimer(long time) { }
+            @Override public void deleteEventTimeTimer(long time) { }
+        };
+        KeyedCoProcessFunction<String, Tick, RuleMsg, AlertEvent>.Context ctx = fn.new Context() {
+            @Override public Long timestamp() { return T0; }
+            @Override public TimerService timerService() { return timerService; }
+            @Override public <X> void output(org.apache.flink.util.OutputTag<X> outputTag, X value) { }
+            @Override public String getCurrentKey() { return "A_SHARE:600519"; }
+        };
+        List<AlertEvent> collected = new ArrayList<>();
+        Collector<AlertEvent> collector = new Collector<>() {
+            @Override public void collect(AlertEvent record) { collected.add(record); }
+            @Override public void close() { }
+        };
+
+        long expireAt = T0 + 5_000L;
+        String cond = "{\"threshold\":10,\"expire_at\":" + expireAt + "}";
+        fn.processElement2(rule("r-m1", 1, "UPSERT", RuleType.PRICE_ABOVE, cond, 0),
+                ctx, collector);
+        assertEquals(1, activeGauge.getValue());
+        // 同规则版本更新不重复计数活跃规则
+        fn.processElement2(rule("r-m1", 2, "UPSERT", RuleType.PRICE_ABOVE, cond, 0),
+                ctx, collector);
+        assertEquals(1, activeGauge.getValue());
+        fn.processElement2(rule("r-m2", 1, "UPSERT", RuleType.PRICE_ABOVE,
+                "{\"threshold\":10}", 0), ctx, collector);
+        assertEquals(2, activeGauge.getValue());
+
+        // 两规则同时命中：命中 Counter +2
+        fn.processElement1(tick(T0, 11.0, 10.0), null, collector);
+        assertEquals(2, collected.size());
+        assertEquals(2, hitCounter.getCount());
+
+        // 删除规则：活跃数回落
+        fn.processElement2(rule("r-m2", 2, "DELETE", RuleType.PRICE_ABOVE,
+                "{\"threshold\":10}", 0), ctx, collector);
+        assertEquals(1, activeGauge.getValue());
+
+        // 过期清理：活跃数归零，过期清理 Counter +1
+        fn.onTimer(expireAt, null, collector);
+        assertEquals(0, activeGauge.getValue());
+        assertEquals(1, expiredCounter.getCount());
     }
 }
