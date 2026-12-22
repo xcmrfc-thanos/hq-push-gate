@@ -1,6 +1,6 @@
 # Web 镜像（pc-web + h5，同一个 Caddy 托管；admin 仅内网 dev 运行，不进镜像）
 # 构建上下文 = 仓库根：docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
-FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS deps
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS deps
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./
 COPY web/packages/shared/package.json packages/shared/
