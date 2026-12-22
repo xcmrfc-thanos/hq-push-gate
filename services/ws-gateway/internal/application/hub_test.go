@@ -1,6 +1,8 @@
 package application
 
 import (
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/hqpush/gate/packages/contract/wsproto"
@@ -12,7 +14,7 @@ func newDispatchConn(uid string) *Conn {
 	c := newTestConn(uid, domain.PlanFree)
 	c.Subs = domain.NewSubs(200)
 	c.Quotes = domain.NewQuoteBuffer()
-	c.KlineCh = make(chan wsproto.KlinePush, 4)
+	c.KlineCh = make(chan []byte, 4)
 	c.AlertCh = make(chan wsproto.AlertPush, 16)
 	c.SysCh = make(chan wsproto.SysData, 8)
 	c.Done = make(chan struct{})
@@ -180,6 +182,60 @@ func TestSubsLimitPartialThenStop(t *testing.T) {
 	}
 	if n := h.DispatchQuote("m:3", wsproto.QuotePush{Symbol: "m:3"}); n != 0 {
 		t.Fatalf("expect over-limit symbol not dispatched, got %d", n)
+	}
+}
+
+func TestDispatchKlineDeliversPreencodedFrame(t *testing.T) {
+	h := newTestHub()
+	a, b := newDispatchConn("01900000-0000-7000-8000-000000000041"), newDispatchConn("01900000-0000-7000-8000-000000000042")
+	h.Register(a)
+	h.Register(b)
+	link(h, a, "m:600000")
+	link(h, b, "m:600000")
+	a.KlineSubs.Add("1")
+	b.KlineSubs.Add("1")
+
+	frame := []byte(`{"type":"kline","data":{"symbol":"m:600000","period":1}}`)
+	if n := h.DispatchKlineFrame("m:600000", 1, frame); n != 2 {
+		t.Fatalf("expect 2 kline hits, got %d", n)
+	}
+	for i, c := range []*Conn{a, b} {
+		select {
+		case got := <-c.KlineCh:
+			if string(got) != string(frame) {
+				t.Fatalf("conn %d frame=%s, want %s", i, got, frame)
+			}
+		default:
+			t.Fatalf("conn %d did not receive preencoded kline frame", i)
+		}
+	}
+}
+
+func TestHubCountAndShardsUnderConcurrency(t *testing.T) {
+	h := newTestHub()
+	const n = 256
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			uid := "u-" + strconv.Itoa(i%37)
+			c := newDispatchConn(uid)
+			h.Register(c)
+			link(h, c, "m:600000", "m:000001")
+			h.DispatchQuote("m:600000", wsproto.QuotePush{Symbol: "m:600000", Last: float64(i)})
+			_ = h.UserIDs()
+			_ = h.Symbols()
+			_ = h.UserConns(uid)
+			h.Unregister(c)
+		}(i)
+	}
+	wg.Wait()
+	if got := h.Count(); got != 0 {
+		t.Fatalf("count after concurrent register/unregister=%d, want 0", got)
+	}
+	if got := len(h.Symbols()); got != 0 {
+		t.Fatalf("symbols after concurrent cleanup=%d, want 0", got)
 	}
 }
 

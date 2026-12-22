@@ -23,6 +23,7 @@ type SlotSink interface {
 	DispatchQuote(symKey string, q wsproto.QuotePush) int
 	DeliverAlert(userID string, a wsproto.AlertPush) bool
 	DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush) int
+	DispatchKlineFrame(symKey string, periodMin int32, frame []byte) int
 }
 
 // SlotConsumer 手动消费本实例租约持有的 ws_push 分区；
@@ -270,7 +271,13 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 			Volume:  p.Kline.Volume,
 			Amount:  p.Kline.Amount,
 		}
-		if n := c.sink.DispatchKline(k.Symbol, p.Kline.PeriodMin, k); n > 0 && c.klinesSent != nil {
+		// 广播前预编码一次 JSON 帧，各订阅连接直接发送同一 []byte（避免 per-conn 重复 Marshal）。
+		frame, err := wsproto.Encode(wsproto.TypeKline, k)
+		if err != nil {
+			c.log.Error("encode kline frame failed", "slot", c.slot, "err", err)
+			return false
+		}
+		if n := c.sink.DispatchKlineFrame(k.Symbol, p.Kline.PeriodMin, frame); n > 0 && c.klinesSent != nil {
 			c.klinesSent(n)
 		}
 		return false

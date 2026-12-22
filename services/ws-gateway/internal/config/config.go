@@ -23,14 +23,15 @@ type Config struct {
 	// AllowedOrigins Origin 白名单（WS_GATEWAY_ALLOWED_ORIGINS，逗号分隔；空=默认同源检查）
 	AllowedOrigins []string
 
-	LeaseTTL     time.Duration // 槽位租约 TTL
-	LeaseRenew   time.Duration // 租约续期周期
-	MaxSubs      int           // 单连接订阅上限（冻结契约：200）
-	FrameRate    int           // 单连接帧速率上限（冻结契约：20/s）
-	MaxConns     int           // 单实例最大在线连接数（0=不限；默认 200000）
-	PingInterval time.Duration // 服务端主动 ping 周期（默认 30s；<=0 关闭）
-	ReadTimeout  time.Duration // 连接读超时（pong 续期；默认 90s）
-	DrainGrace   time.Duration // drain 优雅退出等待
+	LeaseTTL        time.Duration // 槽位租约 TTL
+	LeaseRenew      time.Duration // 租约续期周期
+	MaxSubs         int           // 单连接订阅上限（冻结契约：200）
+	FrameRate       int           // 单连接帧速率上限（冻结契约：20/s）
+	MaxConns        int           // 单实例最大在线连接数（0=不限；默认 200000）
+	MaxConnsPerUser int           // 单用户最大在线连接数（0=不限；默认 10）
+	PingInterval    time.Duration // 服务端主动 ping 周期（默认 30s；<=0 关闭）
+	ReadTimeout     time.Duration // 连接读超时（pong 续期；默认 90s）
+	DrainGrace      time.Duration // drain 优雅退出等待
 
 	EntitleRecheck time.Duration // B22 套餐复核周期（ADR-040：5min）
 }
@@ -51,26 +52,27 @@ func Load() Config {
 		gwID = "ws-" + strings.ToLower(h)
 	}
 	return Config{
-		HTTPAddr:       e.Str("HTTP_ADDR", ":23024"),
-		KafkaBrokers:   e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
-		RedisAddr:      e.Str("REDIS_ADDR", "127.0.0.1:23002"),
-		RedisPass:      e.Str("REDIS_PASSWORD", ""),
-		GatewayID:      gwID,
-		Slots:          e.Uint32List("SLOTS", allSlots()),
-		MaxSlots:       e.Int("MAX_SLOTS", 4),
-		JWTSecret:      e.Str("JWT_SECRET", "dev-jwt-secret"),
-		NotifyURL:      e.Str("NOTIFY_URL", "http://127.0.0.1:23023"),
-		InternalToken:  e.Str("INTERNAL_TOKEN", "dev-internal-token"),
-		AllowedOrigins: splitCSV(e.Str("ALLOWED_ORIGINS", "")),
-		LeaseTTL:       e.Duration("LEASE_TTL", 15*time.Second),
-		LeaseRenew:     e.Duration("LEASE_RENEW", 5*time.Second),
-		MaxSubs:        e.Int("MAX_SUBS", 200),
-		FrameRate:      e.Int("FRAME_RATE", 20),
-		MaxConns:       e.Int("MAX_CONNS", 200000),
-		PingInterval:   e.Duration("PING_INTERVAL", 30*time.Second),
-		ReadTimeout:    e.Duration("READ_TIMEOUT", 90*time.Second),
-		DrainGrace:     e.Duration("DRAIN_GRACE", 10*time.Second),
-		EntitleRecheck: e.Duration("ENTITLE_RECHECK", 5*time.Minute),
+		HTTPAddr:        e.Str("HTTP_ADDR", ":23024"),
+		KafkaBrokers:    e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
+		RedisAddr:       e.Str("REDIS_ADDR", "127.0.0.1:23002"),
+		RedisPass:       e.Str("REDIS_PASSWORD", ""),
+		GatewayID:       gwID,
+		Slots:           e.Uint32List("SLOTS", allSlots()),
+		MaxSlots:        e.Int("MAX_SLOTS", 4),
+		JWTSecret:       e.Str("JWT_SECRET", "dev-jwt-secret"),
+		NotifyURL:       e.Str("NOTIFY_URL", "http://127.0.0.1:23023"),
+		InternalToken:   e.Str("INTERNAL_TOKEN", "dev-internal-token"),
+		AllowedOrigins:  splitCSV(e.Str("ALLOWED_ORIGINS", "")),
+		LeaseTTL:        e.Duration("LEASE_TTL", 15*time.Second),
+		LeaseRenew:      e.Duration("LEASE_RENEW", 5*time.Second),
+		MaxSubs:         e.Int("MAX_SUBS", 200),
+		FrameRate:       e.Int("FRAME_RATE", 20),
+		MaxConns:        e.Int("MAX_CONNS", 200000),
+		MaxConnsPerUser: e.Int("MAX_CONNS_PER_USER", 10),
+		PingInterval:    e.Duration("PING_INTERVAL", 30*time.Second),
+		ReadTimeout:     e.Duration("READ_TIMEOUT", 90*time.Second),
+		DrainGrace:      e.Duration("DRAIN_GRACE", 10*time.Second),
+		EntitleRecheck:  e.Duration("ENTITLE_RECHECK", 5*time.Minute),
 	}
 }
 

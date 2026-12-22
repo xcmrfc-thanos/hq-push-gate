@@ -9,14 +9,15 @@ import java.util.Date;
 /**
  * user_vip Redis 缓存（B22：套餐复核器数据源 + 销 docs/12 §2.6 U2 项）。
  * 键 {@code user_vip:{id}}，值格式 {@code planType|expireEpochSec}（expire 空/0 = 无期限）；
- * 写路径（grant / expireOverdue / planOf 回填）维护，TTL 5min（ADR-040 复核周期）。
+ * 写路径（grant / expireOverdue / planOf 回填）维护，TTL 24h（消除 5min 过期与复核周期
+ * 的 TTL 逻辑悖论；降级/注销走显式 free|0 墓碑覆盖）。
  * ws-gateway 复核器按同一格式读取（repository.RedisUserVipStore）。
  */
 @Component
 public class VipCache {
 
     public static final String PREFIX = "user_vip:";
-    private static final Duration TTL = Duration.ofMinutes(5);
+    private static final Duration TTL = Duration.ofHours(24);
 
     private final StringRedisTemplate redis;
 
@@ -59,9 +60,9 @@ public class VipCache {
         redis.opsForValue().set(PREFIX + userId, planType + "|" + (exp == 0 ? "" : exp), TTL);
     }
 
-    /** 清除用户套餐缓存（账号注销/数据删除时调用）。 */
+    /** 清除用户套餐缓存（账号注销/降级/数据删除时调用）：写入降级墓碑 free|0（TTL 24h）。 */
     public void evict(String userId) {
-        redis.delete(PREFIX + userId);
+        redis.opsForValue().set(PREFIX + userId, "free|0", TTL);
     }
 
     /** 由套餐档位物化 UserVip（配额按 docs/10 §3.1 硬编码档位推导；expire 不落对象，到期判定在 planType 已处理）。 */

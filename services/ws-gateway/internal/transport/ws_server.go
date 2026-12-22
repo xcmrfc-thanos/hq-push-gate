@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -130,22 +131,25 @@ type WSServer struct {
 	frameRate int
 	userVip   repository.UserVipStore // B22 权益读取（建连初始化；复核器独立于本结构）
 
-	maxConns       int           // 单实例最大在线连接数（<=0 不限）
-	pingInterval   time.Duration // 服务端主动 ping 周期（<=0 关闭）
-	readTimeout    time.Duration // 连接读超时
-	active         atomic.Int64  // 当前占用连接名额数（握手/在线）
-	draining       atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
-	onReject       func()        // 超限/摘流拒绝连接回调（指标）
-	onPing         func()        // 服务端 ping 发送成功回调（指标）
-	allowedOrigins map[string]struct{}
+	maxConns        int           // 单实例最大在线连接数（<=0 不限）
+	maxConnsPerUser int           // 单用户最大在线连接数（<=0 不限；默认 10）
+	pingInterval    time.Duration // 服务端主动 ping 周期（<=0 关闭）
+	readTimeout     time.Duration // 连接读超时
+	active          atomic.Int64  // 当前占用连接名额数（握手/在线）
+	draining        atomic.Bool   // SIGTERM 后进入 drain：拒绝新连接
+	onReject        func()        // 超限/摘流拒绝连接回调（指标）
+	onPing          func()        // 服务端 ping 发送成功回调（指标）
+	allowedOrigins  map[string]struct{}
 }
 
 func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub, acker Acker, log *slog.Logger, maxSubs, frameRate int, userVip repository.UserVipStore) *WSServer {
 	return &WSServer{
-		upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096},
+		// WriteBufferPool 复用写缓冲，百万连接下避免每连接常驻 4KB 写缓冲。
+		upgrader: websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, WriteBufferPool: &sync.Pool{}},
 		auth:     auth, subs: subs, hub: hub, acker: acker, log: log,
 		maxSubs: maxSubs, frameRate: frameRate, userVip: userVip,
-		readTimeout: 90 * time.Second,
+		maxConnsPerUser: 10,
+		readTimeout:     90 * time.Second,
 	}
 }
 
@@ -153,6 +157,12 @@ func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub,
 func (s *WSServer) WithConnectionLimit(maxConns int, onReject func()) *WSServer {
 	s.maxConns = maxConns
 	s.onReject = onReject
+	return s
+}
+
+// WithMaxConnsPerUser 设置单用户最大在线连接数（<=0 不限；超限握手返回 HTTP 429）。
+func (s *WSServer) WithMaxConnsPerUser(n int) *WSServer {
+	s.maxConnsPerUser = n
 	return s
 }
 
@@ -219,11 +229,15 @@ func (s *WSServer) reserve() bool {
 }
 
 func (s *WSServer) reject(w http.ResponseWriter, reason string) {
+	s.rejectStatus(w, http.StatusServiceUnavailable, reason)
+}
+
+func (s *WSServer) rejectStatus(w http.ResponseWriter, status int, reason string) {
 	if s.onReject != nil {
 		s.onReject()
 	}
 	w.Header().Set("Retry-After", "5")
-	http.Error(w, reason, http.StatusServiceUnavailable)
+	http.Error(w, reason, status)
 }
 
 // ServeHTTP 处理 /ws 升级。
@@ -259,6 +273,11 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	// 单用户最大连接数限制（WS_GATEWAY_MAX_CONNS_PER_USER，默认 10），超限返回 429。
+	if s.maxConnsPerUser > 0 && len(s.hub.UserConns(userID)) >= s.maxConnsPerUser {
+		s.rejectStatus(w, http.StatusTooManyRequests, "user connection limit reached")
+		return
+	}
 	var respHeader http.Header
 	if chosenProto != "" {
 		respHeader = http.Header{"Sec-WebSocket-Protocol": []string{chosenProto}}
@@ -283,9 +302,9 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 		UserID:    userID,
 		Subs:      domain.NewSubs(s.maxSubs),
 		Quotes:    domain.NewQuoteBuffer(),
-		KlineCh:   make(chan wsproto.KlinePush, 4),
+		KlineCh:   make(chan []byte, 4),
 		KlineSubs: domain.NewKlinePeriods(),
-		AlertCh:   make(chan wsproto.AlertPush, 256),
+		AlertCh:   make(chan wsproto.AlertPush, 32),
 		SysCh:     make(chan wsproto.SysData, 8),
 		ErrCh:     make(chan wsproto.ErrorData, 16),
 		PongCh:    make(chan struct{}, 1),
@@ -293,6 +312,16 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 	}
 	c.Ent.Store(domain.NewEntitlement(planType))
 	s.hub.Register(c)
+	// 建连注册 Hub 后立即异步写 conn:{uid} -> gatewayId，消除 0–5s 告警路由盲窗。
+	if marker, ok := s.subs.(interface {
+		MarkConn(ctx context.Context, userID string) error
+	}); ok {
+		go func() {
+			mctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = marker.MarkConn(mctx, userID)
+		}()
+	}
 
 	writeDone := make(chan struct{})
 	go s.writeLoop(conn, c, writeDone)
@@ -383,6 +412,11 @@ func (s *WSServer) serveConn(ctx context.Context, conn *websocket.Conn, userID s
 						continue // 超档周期（free 的 kline@3m+）拒绝并通知客户端
 					}
 					c.KlineSubs.Add(period)
+					// TOCTOU 二次检查：Add 期间复核器可能已将权益降级为 free，此时立刻回滚。
+					if n, err := strconv.Atoi(period); err == nil && !c.Ent.Load().KlineAllowed(int32(n)) {
+						c.KlineSubs.Remove(period)
+						sendWSError(c, 40310, "kline period denied by plan: "+ch)
+					}
 				}
 			}
 		case wsproto.TypeUnsub:
@@ -454,8 +488,8 @@ func (s *WSServer) writeLoop(conn *websocket.Conn, c *application.Conn, done cha
 			if !s.write(conn, wsproto.TypeAlert, a) {
 				return
 			}
-		case k := <-c.KlineCh: // 周期闭合 K 线（B21：低频，直接发）
-			if !s.write(conn, wsproto.TypeKline, k) {
+		case frame := <-c.KlineCh: // 周期闭合 K 线（预编码 JSON 帧，直接发送）
+			if !s.writePreencoded(conn, wsproto.TypeKline, frame) {
 				return
 			}
 		case <-timer.C:
@@ -487,6 +521,10 @@ func (s *WSServer) write(conn *websocket.Conn, typ string, data any) bool {
 	if err != nil {
 		return true
 	}
+	return s.writePreencoded(conn, typ, payload)
+}
+
+func (s *WSServer) writePreencoded(conn *websocket.Conn, typ string, payload []byte) bool {
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	ok := conn.WriteMessage(websocket.TextMessage, payload) == nil
 	if typ == wsproto.TypeAlert {

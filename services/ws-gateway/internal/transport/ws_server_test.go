@@ -76,6 +76,78 @@ func TestWSServerRejectsAboveMaxConnections(t *testing.T) {
 	}
 }
 
+func TestWSServerRejectsPerUserConnectionLimitWith429(t *testing.T) {
+	var rejected atomic.Int32
+	hub := newWSHub()
+	s := NewWSServer(testAuth{uid: "01900000-0000-7000-8000-000000000004"}, testSubs{}, hub, testAcker{}, nil, 200, 20, nil).
+		WithConnectionLimit(10, func() { rejected.Add(1) }).
+		WithMaxConnsPerUser(1)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	first, resp, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("first dial failed: %v (resp=%v)", err, resp)
+	}
+	defer first.Close()
+
+	second, resp2, err2 := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err2 == nil {
+		second.Close()
+		t.Fatal("second dial for same user should be rejected by per-user cap")
+	}
+	if resp2 == nil || resp2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("second dial response=%v err=%v, want HTTP 429", resp2, err2)
+	}
+	if rejected.Load() != 1 {
+		t.Fatalf("rejected callback=%d, want 1", rejected.Load())
+	}
+}
+
+type markingSubs struct {
+	testSubs
+	mu    sync.Mutex
+	conns map[string]int
+}
+
+func (m *markingSubs) MarkConn(_ context.Context, userID string) error {
+	m.mu.Lock()
+	m.conns[userID]++
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *markingSubs) connMarkCount(userID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.conns[userID]
+}
+
+func TestWSServerMarksConnOnRegister(t *testing.T) {
+	hub := newWSHub()
+	uid := "01900000-0000-7000-8000-000000000005"
+	subs := &markingSubs{conns: make(map[string]int)}
+	s := NewWSServer(testAuth{uid: uid}, subs, hub, testAcker{}, discardLogger(), 200, 20, nil).
+		WithConnectionLimit(10, nil)
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(srv), nil)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if subs.connMarkCount(uid) == 1 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("MarkConn not called on connect: count=%d", subs.connMarkCount(uid))
+}
+
 func TestWSServerRejectsWhenDraining(t *testing.T) {
 	var rejected atomic.Int32
 	hub := newWSHub()
@@ -407,7 +479,7 @@ func TestWSServerQuoteNotStarvedByAlertAndKline(t *testing.T) {
 			default:
 			}
 			select {
-			case c.KlineCh <- wsproto.KlinePush{Symbol: sym, Period: 1}:
+			case c.KlineCh <- []byte(`{"type":"kline"}`):
 			default:
 			}
 			time.Sleep(5 * time.Millisecond)

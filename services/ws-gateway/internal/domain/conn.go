@@ -94,7 +94,7 @@ func (b *QuoteBuffer) Push(q wsproto.QuotePush) {
 	b.data[q.Symbol] = q
 }
 
-// Drain 取走全部待发送行情。
+// Drain 取走全部待发送行情（clear 复用底层 map，避免每轮发送周期分配新 map）。
 func (b *QuoteBuffer) Drain() []wsproto.QuotePush {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -102,7 +102,7 @@ func (b *QuoteBuffer) Drain() []wsproto.QuotePush {
 	for _, q := range b.data {
 		out = append(out, q)
 	}
-	b.data = make(map[string]wsproto.QuotePush)
+	clear(b.data)
 	return out
 }
 

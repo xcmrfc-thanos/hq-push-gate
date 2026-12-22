@@ -42,6 +42,9 @@ class VipCacheTest {
 
         when(valueOps.get("user_vip:01900000-0000-7000-8000-000000000003")).thenReturn("vip2");
         assertEquals("vip2", cache.planType("01900000-0000-7000-8000-000000000003"));
+
+        when(valueOps.get("user_vip:01900000-0000-7000-8000-000000000004")).thenReturn("free|0");
+        assertEquals("free", cache.planType("01900000-0000-7000-8000-000000000004"));
     }
 
     @Test
@@ -67,10 +70,16 @@ class VipCacheTest {
     void writesPlanTypeBarExpireFormat() {
         long future = (System.currentTimeMillis() + 3_600_000) / 1000;
         cache.set("01900000-0000-7000-8000-000000000007", "vip1", new Date(future * 1000));
-        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000007", "vip1|" + future, Duration.ofMinutes(5));
+        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000007", "vip1|" + future, Duration.ofHours(24));
 
         cache.set("01900000-0000-7000-8000-000000000008", "free", null);
-        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000008", "free|", Duration.ofMinutes(5));
+        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000008", "free|", Duration.ofHours(24));
+    }
+
+    @Test
+    void evictWritesFreeTombstoneWithLongTtl() {
+        cache.evict("01900000-0000-7000-8000-000000000009");
+        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000009", "free|0", Duration.ofHours(24));
     }
 
     @Test

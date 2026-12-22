@@ -18,6 +18,16 @@ func (f *fakeVip) PlanType(_ context.Context, uid string) (string, bool) {
 	return p, ok
 }
 
+func (f *fakeVip) PlanTypesBatch(_ context.Context, uids []string) (map[string]string, error) {
+	out := make(map[string]string, len(uids))
+	for _, uid := range uids {
+		if p, ok := f.plan[uid]; ok {
+			out[uid] = p
+		}
+	}
+	return out, nil
+}
+
 // newTestHub 构造带 gauge 的 Hub（TotalGauge.Add 会 Set，须真实 gauge）。
 func newTestHub() *Hub {
 	return NewHub(NewTotalGauge(prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_total"})))
@@ -60,6 +70,23 @@ func TestReconcilerDowngradeDropsOvertierKline(t *testing.T) {
 	// 用户 2 保持 free：不动
 	if free.Ent.Load().PlanType != "free" {
 		t.Errorf("uid2 不应被改动")
+	}
+}
+
+func TestReconcilerSelfHealsOvertierKlineForNonVipEvenOnCacheMiss(t *testing.T) {
+	hub := newTestHub()
+	// 套餐已是 free 但遗留越权周期（模拟 TOCTOU 竞态），且缓存未命中。
+	free := newTestConn("01900000-0000-7000-8000-000000000003", "free", "1", "5", "60")
+	hub.Register(free)
+
+	r := NewEntitlementReconciler(&fakeVip{plan: map[string]string{}}, hub, time.Minute, nil)
+	r.reconcile(context.Background())
+
+	if free.Ent.Load().PlanType != "free" {
+		t.Fatalf("cache miss must keep current plan, got %q", free.Ent.Load().PlanType)
+	}
+	if !free.KlineSubs.Has("1") || free.KlineSubs.Has("5") || free.KlineSubs.Has("60") {
+		t.Fatalf("non-vip conn over-tier periods not self-healed: %v", free.KlineSubs.Periods())
 	}
 }
 

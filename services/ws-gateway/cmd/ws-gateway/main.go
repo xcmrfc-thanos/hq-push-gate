@@ -140,6 +140,7 @@ func main() {
 	userVip := repository.NewRedisUserVipStore(rdb).WithBreaker(redisBreaker)
 	wsSrv := transport.NewWSServer(auth, subIndex, hub, acker, log, cfg.MaxSubs, cfg.FrameRate, userVip).
 		WithConnectionLimit(cfg.MaxConns, func() { connsRejected.WithLabelValues().Inc() }).
+		WithMaxConnsPerUser(cfg.MaxConnsPerUser).
 		WithKeepalive(cfg.PingInterval, cfg.ReadTimeout, func() { pingsSent.WithLabelValues().Inc() }).
 		WithAllowedOrigins(cfg.AllowedOrigins)
 	// B22 套餐复核器（ADR-040）：按在线 user_id 周期复核权益（走 Redis user_vip 缓存，免打库）
