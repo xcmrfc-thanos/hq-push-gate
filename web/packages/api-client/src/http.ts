@@ -8,6 +8,7 @@ import type {
   DeveloperConfigView,
   HookTestResp,
   KlineBar,
+  QuoteSearchItem,
   QuoteSnapshot,
   RadarRunOutcome,
   RadarTriggerLog,
@@ -44,6 +45,20 @@ export interface AuthSession {
   user_id: string;
   access_token: string;
   refresh_token: string;
+}
+
+/** POST /api/v1/auth/logout 响应 */
+export interface LogoutResp {
+  logged_out: boolean;
+}
+
+/** GET /api/v1/me/export 响应（个人数据导出，结构随服务端演进） */
+export type MyDataExport = Record<string, unknown>;
+
+/** DELETE /api/v1/me/account 响应 */
+export interface DeleteAccountResp {
+  deleted: boolean;
+  deleted_rows?: Record<string, number>;
 }
 
 /** GET /api/v1/me/plan 回显（保留 UserVip 全字段；webhook 已由服务端脱敏） */
@@ -151,18 +166,56 @@ export class ApiClient {
   }
 
   // ---- auth ----
-  register(username: string, password: string) {
-    return this.call<AuthSession>("POST", "/api/v1/auth/register", { body: { username, password }, anonymous: true });
+  register(username: string, password: string, captchaToken?: string) {
+    return this.call<AuthSession>("POST", "/api/v1/auth/register", {
+      body: { username, password, ...(captchaToken ? { captcha_token: captchaToken } : {}) },
+      anonymous: true,
+    });
   }
 
-  login(username: string, password: string) {
-    return this.call<AuthSession>("POST", "/api/v1/auth/login", { body: { username, password }, anonymous: true });
+  login(username: string, password: string, captchaToken?: string) {
+    return this.call<AuthSession>("POST", "/api/v1/auth/login", {
+      body: { username, password, ...(captchaToken ? { captcha_token: captchaToken } : {}) },
+      anonymous: true,
+    });
+  }
+
+  /** 登出：带当前 Bearer + refreshToken，服务端吊销 access jti 黑名单与 refresh 白名单。 */
+  logout() {
+    const refreshToken = this.auth?.getRefreshToken();
+    return this.call<LogoutResp>("POST", "/api/v1/auth/logout", {
+      body: { ...(refreshToken ? { refresh_token: refreshToken } : {}) },
+    });
+  }
+
+  // ---- 个人中心 / 隐私（GET /api/v1/me/*） ----
+  bindEmail(email: string) {
+    return this.call<void>("PUT", "/api/v1/me/bindings/email", { body: { email } });
+  }
+
+  bindPhone(phone: string) {
+    return this.call<void>("PUT", "/api/v1/me/bindings/phone", { body: { phone } });
+  }
+
+  exportMyData(opts?: RequestOptions) {
+    return this.call<MyDataExport>("GET", "/api/v1/me/export", opts);
+  }
+
+  deleteAccount(password: string) {
+    return this.call<DeleteAccountResp>("DELETE", "/api/v1/me/account", { body: { password } });
   }
 
   // ---- quote ----
   snapshot(market: string, symbols: readonly string[], opts?: RequestOptions) {
     const q = new URLSearchParams({ market, symbols: symbols.join(",") });
     return this.call<QuoteSnapshot[]>("GET", `/api/v1/quote/snapshot?${q}`, opts);
+  }
+
+  /** 标的搜索（GET /api/v1/quote/search?keyword=，按代码/名称模糊匹配，可选市场过滤）。 */
+  searchQuotes(q: string, market?: string, opts?: RequestOptions) {
+    const params = new URLSearchParams({ keyword: q });
+    if (market) params.set("market", market);
+    return this.call<QuoteSearchItem[]>("GET", `/api/v1/quote/search?${params}`, opts);
   }
 
   /** 历史K线（docs/04 §6）：period 1/5 基期，15/30/60/1440 服务端由 1m 滚动。 */
@@ -263,6 +316,10 @@ export class ApiClient {
     return this.call<StrategyRadar>("POST", "/api/v1/radars", { body: input });
   }
 
+  updateRadar(id: string, body: CreateRadarInput) {
+    return this.call<StrategyRadar>("PUT", `/api/v1/radars/${id}`, { body });
+  }
+
   updateRadarStatus(id: string, status: number) {
     return this.call<StrategyRadar>("PATCH", `/api/v1/radars/${id}/status`, { body: { status } });
   }
@@ -298,6 +355,11 @@ export class ApiClient {
 
   updateHookEndpoint(id: string, input: WebhookEndpointInput) {
     return this.call<WebhookEndpointView>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
+  }
+
+  /** 兼容别名（与 updateHookEndpoint 等价）。 */
+  updateWebhookEndpoint(id: string, input: WebhookEndpointInput) {
+    return this.updateHookEndpoint(id, input);
   }
 
   deleteHookEndpoint(id: string) {

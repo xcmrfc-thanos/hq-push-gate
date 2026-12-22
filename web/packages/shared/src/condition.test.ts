@@ -159,4 +159,24 @@ describe("snapshotRowsToQuotes", () => {
     expect(snapshotRowsToQuotes("A_SHARE", ["600000", "600001"], [row(undefined, 2)])).toEqual([]);
     expect(snapshotRowsToQuotes("A_SHARE", ["600000"], [row(undefined, 2)])[0]?.symbol).toBe("A_SHARE:600000");
   });
+
+  it("含 symbol 的行优先按 symbol 匹配，兼容已带市场前缀与空白", () => {
+    const quotes = snapshotRowsToQuotes(
+      "A_SHARE",
+      ["600000", "600001"],
+      [row(" A_SHARE:600001 ", 3), { symbol: "600000", last: 1, pct: 2, vol: 3, ts: 4 }],
+    );
+    expect(quotes).toEqual([
+      { symbol: "A_SHARE:600001", last: 3, pct: 0, vol: 0, ts: 1 },
+      { symbol: "A_SHARE:600000", last: 1, pct: 2, vol: 3, ts: 4 },
+    ]);
+  });
+
+  it("空 symbol 回落下标对齐；已被显式 symbol 占用的标的不再错配", () => {
+    const emptyFallback = snapshotRowsToQuotes("A_SHARE", ["600000"], [row("", 2)]);
+    expect(emptyFallback).toEqual([{ symbol: "A_SHARE:600000", last: 2, pct: 0, vol: 0, ts: 1 }]);
+
+    const mixed = snapshotRowsToQuotes("A_SHARE", ["600000", "600001"], [row("600001", 2), row(undefined, 3)]);
+    expect(mixed).toEqual([{ symbol: "A_SHARE:600001", last: 2, pct: 0, vol: 0, ts: 1 }]);
+  });
 });

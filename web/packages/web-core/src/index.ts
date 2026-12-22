@@ -23,5 +23,7 @@ export {
   useRealtimeConnection,
   useUnreadAlertCount,
 } from "./realtime";
+export type { RumAppName, RumEvent, RumEventType, RumOptions } from "./rum";
+export { initRum } from "./rum";
 export type { SessionState, SessionStore } from "./session";
 export { createSessionStore } from "./session";

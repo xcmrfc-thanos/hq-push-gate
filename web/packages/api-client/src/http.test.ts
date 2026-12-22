@@ -128,4 +128,131 @@ describe("ApiClient", () => {
     await expect(api.getPlan()).resolves.toEqual(plan);
     expect(fetchMock.mock.calls[0][0].url).toBe(`${BASE}/api/v1/me/plan`);
   });
+
+  it("login / register 可选 captchaToken 序列化为 captcha_token", async () => {
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      const text = await req.text();
+      bodies.push(text ? JSON.parse(text) : undefined);
+      return json({ code: 0, msg: "ok", data: { user_id: "u1", access_token: "a1", refresh_token: "r1" } });
+    });
+    const api = new ApiClient({ baseUrl: BASE, fetch: fetchMock as typeof fetch });
+
+    await api.login("u", "p", "cap-login");
+    await api.register("u2", "p2", "cap-register");
+    await api.login("u3", "p3");
+
+    const [loginReq, registerReq] = fetchMock.mock.calls.map((c) => c[0]);
+    expect(loginReq.url).toBe(`${BASE}/api/v1/auth/login`);
+    expect(registerReq.url).toBe(`${BASE}/api/v1/auth/register`);
+    expect(bodies).toEqual([
+      { username: "u", password: "p", captcha_token: "cap-login" },
+      { username: "u2", password: "p2", captcha_token: "cap-register" },
+      { username: "u3", password: "p3" },
+    ]);
+  });
+
+  it("logout 携带当前 Bearer 与 refresh_token", async () => {
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      bodies.push(await req.json());
+      return json({ code: 0, msg: "ok", data: { logged_out: true } });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await expect(api.logout()).resolves.toEqual({ logged_out: true });
+    const req = fetchMock.mock.calls[0][0];
+    expect(req.method).toBe("POST");
+    expect(req.url).toBe(`${BASE}/api/v1/auth/logout`);
+    expect(req.headers.get("Authorization")).toBe("Bearer a1");
+    expect(bodies).toEqual([{ refresh_token: "r1" }]);
+  });
+
+  it("个人中心 API：bindEmail / bindPhone / exportMyData / deleteAccount", async () => {
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      const text = await req.text();
+      bodies.push(text ? JSON.parse(text) : undefined);
+      return json({ code: 0, msg: "ok", data: { deleted: true } });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await api.bindEmail("a@b.com");
+    await api.bindPhone("13800138000");
+    await api.exportMyData();
+    await api.deleteAccount("pw");
+
+    const [emailReq, phoneReq, exportReq, deleteReq] = fetchMock.mock.calls.map((c) => c[0]);
+    expect(emailReq.method).toBe("PUT");
+    expect(emailReq.url).toBe(`${BASE}/api/v1/me/bindings/email`);
+    expect(phoneReq.method).toBe("PUT");
+    expect(phoneReq.url).toBe(`${BASE}/api/v1/me/bindings/phone`);
+    expect(exportReq.method).toBe("GET");
+    expect(exportReq.url).toBe(`${BASE}/api/v1/me/export`);
+    expect(deleteReq.method).toBe("DELETE");
+    expect(deleteReq.url).toBe(`${BASE}/api/v1/me/account`);
+    expect(deleteReq.headers.get("Authorization")).toBe("Bearer a1");
+    expect(bodies).toEqual([{ email: "a@b.com" }, { phone: "13800138000" }, undefined, { password: "pw" }]);
+  });
+
+  it("updateRadar 走 PUT /api/v1/radars/{id}", async () => {
+    const radar = { id: "r1", name: "n" };
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      bodies.push(await req.json());
+      return json({ code: 0, msg: "ok", data: radar });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+    const body = { name: "n", market: "A_SHARE", condition: { type: "PCT_CHANGE", threshold: 5 } };
+
+    await expect(api.updateRadar("r1", body)).resolves.toEqual(radar);
+    const req = fetchMock.mock.calls[0][0];
+    expect(req.method).toBe("PUT");
+    expect(req.url).toBe(`${BASE}/api/v1/radars/r1`);
+    expect(bodies).toEqual([body]);
+  });
+
+  it("searchQuotes 走 GET /api/v1/quote/search 并可选带 market", async () => {
+    const items = [{ market: "A_SHARE", symbol: "600519", name: "贵州茅台" }];
+    const fetchMock = vi.fn(async (_req: Request) => json({ code: 0, msg: "ok", data: items }));
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await expect(api.searchQuotes("茅台")).resolves.toEqual(items);
+    await api.searchQuotes("600519", "A_SHARE");
+
+    const first = fetchMock.mock.calls[0][0].url;
+    expect(first).toBe(`${BASE}/api/v1/quote/search?keyword=${encodeURIComponent("茅台")}`);
+    const second = fetchMock.mock.calls[1][0].url;
+    expect(second).toBe(`${BASE}/api/v1/quote/search?keyword=600519&market=A_SHARE`);
+  });
+
+  it("updateHookEndpoint / updateWebhookEndpoint 透传 clearSecret", async () => {
+    const view = {
+      id: "e1",
+      name: "n",
+      endpointType: "webhook",
+      url: "https://x",
+      secretMasked: "",
+      templateBody: "",
+      tradingHoursOnly: true,
+      enabled: true,
+    };
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      bodies.push(await req.json());
+      return json({ code: 0, msg: "ok", data: view });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+    const input = { name: "n", endpointType: "webhook" as const, url: "https://x", clearSecret: true };
+
+    await expect(api.updateHookEndpoint("e1", input)).resolves.toEqual(view);
+    await expect(api.updateWebhookEndpoint("e1", input)).resolves.toEqual(view);
+
+    for (const call of fetchMock.mock.calls) {
+      const req = call[0];
+      expect(req.method).toBe("PUT");
+      expect(req.url).toBe(`${BASE}/api/v1/hooks/endpoints/e1`);
+    }
+    expect(bodies).toEqual([input, input]);
+  });
 });

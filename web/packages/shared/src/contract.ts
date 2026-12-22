@@ -19,6 +19,14 @@ export interface QuoteSnapshot {
   ts: string | number;
 }
 
+/** 标的搜索结果（GET /api/v1/quote/search） */
+export interface QuoteSearchItem {
+  market?: string;
+  symbol: string;
+  code?: string;
+  name?: string;
+}
+
 /** WS 推送条目（docs/04 §7：{symbol,last,pct,vol,ts}） */
 export interface QuotePush {
   symbol: string; // "A_SHARE:600000"
@@ -99,23 +107,53 @@ export function alertRecordToPush(r: AlertRecord): AlertPush {
   };
 }
 
+/** 解析服务端回填的 symbol：兼容裸代码（600000）与已带市场前缀（A_SHARE:600000）。 */
+function normalizeRowSymbol(market: string, raw: unknown): { code: string; key: string } | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const sep = trimmed.indexOf(":");
+  if (sep <= 0) return { code: trimmed, key: joinSymbol(market, trimmed) };
+  const prefix = trimmed.slice(0, sep);
+  const code = trimmed.slice(sep + 1).trim();
+  if (!code) return undefined;
+  if (prefix === market) return { code, key: joinSymbol(market, code) };
+  return { code, key: trimmed };
+}
+
 /**
- * 快照行 -> 推送条目。优先用服务端回填的 symbol；旧版服务端不回填时，
- * 仅当返回条数与请求一致才按下标对齐（缺失标的会被服务端跳过，条数不等时下标必然错位，宁可丢弃）。
+ * 快照行 -> 推送条目。含 symbol 字段的行优先按 symbol 匹配（兼容裸代码与带市场前缀）；
+ * 旧版服务端不回填 symbol 时，仅当返回条数与请求一致才按下标对齐
+ * （缺失标的会被服务端跳过，条数不等时下标必然错位，宁可丢弃）；
+ * 若下标位置已被其它行的显式 symbol 占用，则丢弃该无 symbol 行，避免重复错配。
  */
 export function snapshotRowsToQuotes(market: string, requested: readonly string[], rows: QuoteSnapshot[]): QuotePush[] {
   const aligned = rows.length === requested.length;
+  const explicit = rows.map((r) => normalizeRowSymbol(market, r.symbol));
+  const explicitCodes = new Set<string>();
+  for (const item of explicit) {
+    if (item) explicitCodes.add(item.code);
+  }
+
+  const toPush = (r: QuoteSnapshot, symbol: string): QuotePush => ({
+    symbol,
+    last: Number(r.last),
+    pct: Number(r.pct),
+    vol: Number(r.vol),
+    ts: Number(r.ts),
+  });
+
   const out: QuotePush[] = [];
   rows.forEach((r, i) => {
-    const code = r.symbol ?? (aligned ? requested[i] : undefined);
-    if (!code) return;
-    out.push({
-      symbol: joinSymbol(market, code),
-      last: Number(r.last),
-      pct: Number(r.pct),
-      vol: Number(r.vol),
-      ts: Number(r.ts),
-    });
+    const matched = explicit[i];
+    if (matched) {
+      out.push(toPush(r, matched.key));
+      return;
+    }
+    if (!aligned) return;
+    const code = requested[i]?.trim();
+    if (!code || explicitCodes.has(code)) return;
+    out.push(toPush(r, joinSymbol(market, code)));
   });
   return out;
 }
@@ -297,6 +335,8 @@ export interface WebhookEndpointInput {
   endpointType: "webhook" | "feishu" | "dd" | "wecom";
   url: string;
   secret?: string;
+  /** 显式清除已保存密钥（编辑端点时不再提交新 secret） */
+  clearSecret?: boolean;
   templateBody?: string;
   tradingHoursOnly?: boolean;
   enabled?: boolean;
