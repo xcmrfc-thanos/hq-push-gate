@@ -118,7 +118,7 @@ jobs:
         run: pip install pyyaml
       - name: 校验 securityContext / resources / 成本标签 / LimitRange
         run: python3 scripts/security/check-k8s-hardening.py
-      - uses: azure/setup-kubectl@v4
+      - uses: azure/setup-kubectl@v5
         with:
           version: v1.33.9
       - name: kustomize 渲染校验（base + jobs + overlays + chaos）
