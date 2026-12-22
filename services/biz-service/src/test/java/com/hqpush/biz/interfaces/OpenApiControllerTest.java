@@ -1,5 +1,6 @@
 package com.hqpush.biz.interfaces;
 
+import com.hqpush.biz.application.OpenApiException;
 import com.hqpush.biz.application.OpenApiVerifier;
 import com.hqpush.biz.application.SubscribeService;
 import com.hqpush.biz.domain.AlertRule;
@@ -11,6 +12,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 import java.io.ByteArrayInputStream;
@@ -120,5 +122,49 @@ class OpenApiControllerTest {
         assertThrows(SubscribeService.QuotaExceededException.class,
                 () -> controller.subscribe(request(new OneShotServletInputStream(BODY))));
         verify(verifier).recordUsage(eq("ak_test"), eq("/open/v1/alarm/subscribe"), eq(429), anyLong());
+    }
+
+    @Test
+    void openApi429ReturnsRetryAfterHeaderWithoutImmutableHeadersFailure() throws Exception {
+        OpenApiVerifier verifier = mock(OpenApiVerifier.class);
+        AlertRuleMapper mapper = mock(AlertRuleMapper.class);
+        SubscribeService subscribe = mock(SubscribeService.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        OpenApiController controller = new OpenApiController(verifier, mapper, subscribe, redis);
+
+        when(verifier.verify(anyString(), anyString(), nullable(String.class), eq(BODY),
+                anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new OpenApiException(42901, 429, "too many requests", 7));
+
+        ResponseEntity<Map<String, Object>> resp = controller.subscribe(
+                request(new OneShotServletInputStream(BODY)));
+
+        assertEquals(429, resp.getStatusCode().value());
+        assertEquals("7", resp.getHeaders().getFirst("Retry-After"));
+        assertEquals(MediaType.APPLICATION_JSON, resp.getHeaders().getContentType());
+        assertNotNull(resp.getBody());
+        assertEquals(42901, resp.getBody().get("code"));
+        assertEquals("too many requests", resp.getBody().get("msg"));
+        verify(verifier).recordUsage(eq("ak_test"), eq("/open/v1/alarm/subscribe"), eq(429), anyLong());
+    }
+
+    @Test
+    void openApiErrorWithoutRetryAfterOmitsHeader() throws Exception {
+        OpenApiVerifier verifier = mock(OpenApiVerifier.class);
+        AlertRuleMapper mapper = mock(AlertRuleMapper.class);
+        SubscribeService subscribe = mock(SubscribeService.class);
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        OpenApiController controller = new OpenApiController(verifier, mapper, subscribe, redis);
+
+        when(verifier.verify(anyString(), anyString(), nullable(String.class), eq(BODY),
+                anyString(), anyString(), anyString(), anyString()))
+                .thenThrow(new OpenApiException(40104, 401, "invalid signature"));
+
+        ResponseEntity<Map<String, Object>> resp = controller.subscribe(
+                request(new OneShotServletInputStream(BODY)));
+
+        assertEquals(401, resp.getStatusCode().value());
+        assertNull(resp.getHeaders().getFirst("Retry-After"));
+        assertEquals(40104, resp.getBody().get("code"));
     }
 }

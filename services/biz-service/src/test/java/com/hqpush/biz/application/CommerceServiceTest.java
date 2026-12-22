@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -81,6 +82,56 @@ class CommerceServiceTest {
         assertTrue(masked.contains("access_token=***"));
         assertTrue(masked.contains("|***|关键词"));
         assertTrue(CommerceService.maskWebhookBinding("").isEmpty());
+    }
+
+    @Test
+    void maskWebhookBindingHidesFeishuPathToken() {
+        String masked = CommerceService.maskWebhookBinding(
+                "https://open.feishu.cn/open-apis/bot/v2/hook/real-feishu-path-token|real-secret|关键词");
+        assertFalse(masked.contains("real-feishu-path-token"));
+        assertFalse(masked.contains("real-secret"));
+        assertTrue(masked.contains("https://open.feishu.cn/open-apis/bot/v2/hook/***|***|关键词"));
+    }
+
+    @Test
+    void maskedWebhookEchoDoesNotOverwriteExistingBindings() {
+        UserVipMapper vip = Mockito.mock(UserVipMapper.class);
+        JdbcTemplate jdbc = Mockito.mock(JdbcTemplate.class);
+        when(jdbc.update(anyString(), any(), any(), any(), any())).thenReturn(1);
+        CommerceService svc = new CommerceService(vip, Mockito.mock(UserMapper.class),
+                Mockito.mock(AuditMapper.class), Mockito.mock(VipCache.class),
+                Mockito.mock(RateLimiter.class), jdbc);
+
+        svc.bindWebhooks("uid-1",
+                "https://oapi.dingtalk.com/robot/send?access_token=***|***|关键词",
+                "https://open.feishu.cn/open-apis/bot/v2/hook/***|***", null);
+
+        verify(jdbc).update(contains("dingtalk_webhook"), isNull(), isNull(), isNull(), eq("uid-1"));
+        verify(jdbc, never()).update(anyString(), contains("***"), any(), any(), any());
+    }
+
+    @Test
+    void cacheHitPlanEchoesSavedChannelAndExpireTime() {
+        UserVipMapper vip = Mockito.mock(UserVipMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        when(cache.planType("uid-1")).thenReturn("vip2");
+        Date expire = new Date((System.currentTimeMillis() + 86_400_000L) / 1000 * 1000);
+        com.hqpush.biz.domain.UserVip stored = new com.hqpush.biz.domain.UserVip();
+        stored.setUserId("uid-1");
+        stored.setPlanType("vip2");
+        stored.setExpireTime(expire);
+        stored.setChannelDefault("feishu");
+        when(vip.findByUserId("uid-1")).thenReturn(stored);
+        CommerceService svc = new CommerceService(vip, Mockito.mock(UserMapper.class),
+                Mockito.mock(AuditMapper.class), cache, Mockito.mock(RateLimiter.class));
+
+        com.hqpush.biz.domain.UserVip p = svc.planOf("uid-1");
+        assertEquals("vip2", p.getPlanType());
+        assertEquals("feishu", p.getChannelDefault());
+        assertEquals(expire, p.getExpireTime());
+        assertEquals(20, p.getH5MaxSub());
+        assertEquals(100, p.getApiMaxSub());
+        assertTrue(p.isAllowSms());
     }
 
     @Test

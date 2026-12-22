@@ -94,5 +94,12 @@ class VipCacheTest {
         assertEquals(5, f.getH5MaxSub());
         assertEquals(20, f.getApiMaxSub());
         assertFalse(f.isAllowSms());
+
+        Date expire = new Date(1_800_000_000_000L);
+        var full = VipCache.materialize("01900000-0000-7000-8000-000000000003", "vip2", "feishu", expire);
+        assertEquals("feishu", full.getChannelDefault());
+        assertEquals(expire, full.getExpireTime());
+        assertEquals("email", VipCache.materialize("01900000-0000-7000-8000-000000000004", "free", "", null)
+                .getChannelDefault());
     }
 }

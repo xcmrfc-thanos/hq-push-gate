@@ -65,8 +65,14 @@ public class VipCache {
         redis.opsForValue().set(PREFIX + userId, "free|0", TTL);
     }
 
-    /** 由套餐档位物化 UserVip（配额按 docs/10 §3.1 硬编码档位推导；expire 不落对象，到期判定在 planType 已处理）。 */
+    /** 由套餐档位物化 UserVip（配额按 docs/10 §3.1 硬编码档位推导；到期判定在 planType 已处理）。 */
     public static com.hqpush.biz.domain.UserVip materialize(String userId, String planType) {
+        return materialize(userId, planType, "email", null);
+    }
+
+    /** 缓存命中时以库中真实 channelDefault/expireTime 回填，避免脱敏/展示被默认值覆盖。 */
+    public static com.hqpush.biz.domain.UserVip materialize(String userId, String planType,
+                                                            String channelDefault, Date expireTime) {
         CommerceService.Tier t = CommerceService.tier(planType);
         com.hqpush.biz.domain.UserVip v = new com.hqpush.biz.domain.UserVip();
         v.setUserId(userId);
@@ -74,7 +80,8 @@ public class VipCache {
         v.setH5MaxSub(t.h5());
         v.setApiMaxSub(t.api());
         v.setAllowSms(t.sms());
-        v.setChannelDefault("email");
+        v.setChannelDefault(channelDefault == null || channelDefault.isBlank() ? "email" : channelDefault);
+        v.setExpireTime(expireTime);
         return v;
     }
 }

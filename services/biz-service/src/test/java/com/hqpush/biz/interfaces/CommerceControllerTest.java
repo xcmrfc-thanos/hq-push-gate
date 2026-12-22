@@ -66,6 +66,8 @@ class CommerceControllerTest {
         vip.setApiMaxSub(100);
         vip.setAllowSms(true);
         vip.setChannelDefault("feishu");
+        java.util.Date expire = new java.util.Date(1_900_000_000_000L);
+        vip.setExpireTime(expire);
         when(commerce.planOf("uid-1")).thenReturn(vip);
         when(commerce.maskedWebhookBindings("uid-1")).thenReturn(
                 Map.of("dingtalkWebhook", "https://oapi.dingtalk.com/robot?access_token=***|***",
@@ -80,7 +82,7 @@ class CommerceControllerTest {
         assertEquals(100, data.get("apiMaxSub"));
         assertEquals(true, data.get("allowSms"));
         assertEquals("feishu", data.get("channelDefault"));
-        assertTrue(data.containsKey("expireTime"));
+        assertEquals(expire, data.get("expireTime"));
         assertFalse(String.valueOf(data.get("dingtalkWebhook")).contains("real-secret"));
         assertFalse(String.valueOf(data.get("feishuWebhook")).contains("real-secret"));
     }

@@ -41,6 +41,12 @@ public class CommerceService {
     public UserVip planOf(String userId) {
         String pt = cache.planType(userId);
         if (pt != null) {
+            // 缓存仅存 planType|expireEpochSec；channelDefault/expireTime 以库中真实绑定为准，
+            // 避免 24h TTL 命中时 materialize() 回显 email/null 覆盖刚保存的通道与到期时间。
+            UserVip stored = vip.findByUserId(userId);
+            if (stored != null) {
+                return VipCache.materialize(userId, pt, stored.getChannelDefault(), stored.getExpireTime());
+            }
             return VipCache.materialize(userId, pt);
         }
         UserVip v = vip.findByUserId(userId);
@@ -134,6 +140,8 @@ public class CommerceService {
     public void bindWebhooks(String userId, String dingtalk, String feishu, String channelDefault) {
         rateLimiter.checkAccountAction(userId);
         // null=保持不变；非 null（含空串 ""）更新字段，空串表示显式清空（channelDefault 空串回落 email）。
+        // 含 *** 的值为脱敏回显占位，必须保留库中真实 webhook 不被覆盖（映射为 null 走 COALESCE）。
+        boolean masked = isMaskedWebhook(dingtalk) || isMaskedWebhook(feishu);
         String dt = dingtalk == null ? null : safeWebhook(dingtalk);
         String fs = feishu == null ? null : safeWebhook(feishu);
         String cd = null;
@@ -144,7 +152,7 @@ public class CommerceService {
                 throw new RuleService.BadRequestException("invalid channel_default");
             }
         }
-        if (dt == null && fs == null && cd == null) {
+        if (dt == null && fs == null && cd == null && !masked) {
             return;
         }
         if (jdbc != null) {
@@ -156,8 +164,16 @@ public class CommerceService {
                     dt, fs, cd, userId);
             return;
         }
+        if (masked) {
+            // 无 JdbcTemplate 的兼容路径无法按列局部保留，跳过整条覆盖写避免破坏真实 token。
+            return;
+        }
         // 兼容无 JdbcTemplate 的单测构造路径
         vip.updateWebhooks(userId, dt == null ? "" : dt, fs == null ? "" : fs, cd == null ? "email" : cd);
+    }
+
+    private static boolean isMaskedWebhook(String raw) {
+        return raw != null && raw.contains("***");
     }
 
     /** /api/v1/me/plan 安全回显绑定状态：仅返回 URL 掩码与 "|***" 密钥占位，不泄露加签密钥。 */
@@ -189,7 +205,7 @@ public class CommerceService {
             return "";
         }
         String[] parts = raw.trim().split("\\|", -1);
-        StringBuilder sb = new StringBuilder(maskUrlQuery(parts[0].trim()));
+        StringBuilder sb = new StringBuilder(maskUrlQuery(maskUrlPath(parts[0].trim())));
         if (parts.length > 1) {
             sb.append('|');
             if (!parts[1].isBlank()) {
@@ -200,6 +216,28 @@ public class CommerceService {
             sb.append('|').append(parts[2].trim());
         }
         return sb.toString();
+    }
+
+    /** 飞书等 path 型 webhook token（/hook/<token>）同样脱敏，防止明文下发前端。 */
+    private static String maskUrlPath(String rawUrl) {
+        int q = rawUrl.indexOf('?');
+        String base = q >= 0 ? rawUrl.substring(0, q) : rawUrl;
+        String query = q >= 0 ? rawUrl.substring(q) : "";
+        int scheme = base.indexOf("://");
+        int pathStart = base.indexOf('/', scheme >= 0 ? scheme + 3 : 0);
+        if (pathStart < 0) {
+            return rawUrl;
+        }
+        String[] segs = base.substring(pathStart).split("/", -1);
+        for (int i = 0; i < segs.length - 1; i++) {
+            if ("hook".equalsIgnoreCase(segs[i]) || "webhook".equalsIgnoreCase(segs[i])) {
+                if (!segs[i + 1].isEmpty()) {
+                    segs[i + 1] = "***";
+                }
+                break;
+            }
+        }
+        return base.substring(0, pathStart) + String.join("/", segs) + query;
     }
 
     private static String maskUrlQuery(String rawUrl) {
@@ -232,6 +270,9 @@ public class CommerceService {
             return "";
         }
         String url = raw.trim();
+        if (url.contains("***")) {
+            return null; // 掩码回显占位：保留原值不覆盖
+        }
         if (url.length() > 512) {
             throw new RuleService.BadRequestException("webhook too long");
         }

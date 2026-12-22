@@ -144,12 +144,12 @@ public class OpenApiController {
             return ResponseEntity.ok(ApiResult.ok(data));
         } catch (OpenApiException e) {
             record(ak, http, e.getHttpStatus(), t0);
-            ResponseEntity<Map<String, Object>> resp = ResponseEntity.status(e.getHttpStatus())
-                    .body(ApiResult.err(e.getCode(), e.getMessage()));
+            ResponseEntity.BodyBuilder builder = ResponseEntity.status(e.getHttpStatus())
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON);
             if (e.getRetryAfter() > 0) { // docs/11 §3：429 必带 Retry-After
-                resp.getHeaders().add("Retry-After", String.valueOf(e.getRetryAfter()));
+                builder.header("Retry-After", String.valueOf(e.getRetryAfter()));
             }
-            return resp;
+            return builder.body(ApiResult.err(e.getCode(), e.getMessage()));
         } catch (RuleService.NotFoundException e) {
             record(ak, http, 404, t0);
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResult.err(40401, e.getMessage()));
