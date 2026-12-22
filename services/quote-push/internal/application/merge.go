@@ -32,17 +32,23 @@ func NewMerger() *Merger {
 }
 
 // Add 加入一个 tick；旧于当前缓存的 tick 被丢弃。traceID 为该消息链路的追踪 ID。
-func (m *Merger) Add(t *hqv1.Tick, traceID string) {
+// 返回 true 表示本次写入发生了合并（同 symbol 已有条目，旧/重复 tick 被合并省流）。
+func (m *Merger) Add(t *hqv1.Tick, traceID string) bool {
 	if t == nil || t.Symbol == "" {
-		return
+		return false
 	}
 	key := domain.SymbolKey(t.Market, t.Symbol)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if cur, ok := m.latest[key]; ok && cur.tick.TimestampMs >= t.TimestampMs {
-		return
+	if cur, ok := m.latest[key]; ok {
+		if cur.tick.TimestampMs >= t.TimestampMs {
+			return true // 旧/重复 tick 被合并丢弃
+		}
+		m.latest[key] = &item{tick: t, traceID: traceID}
+		return true // 旧 tick 被新 tick 覆盖，合并省流
 	}
 	m.latest[key] = &item{tick: t, traceID: traceID}
+	return false
 }
 
 // Flush 取走当前合并结果（窗口 flush 时调用）。

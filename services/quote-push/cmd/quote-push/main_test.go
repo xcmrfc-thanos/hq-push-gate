@@ -182,3 +182,116 @@ func TestFlushRouteErrorIncrementsMetric(t *testing.T) {
 		t.Fatalf("expect route error metric incremented to 1, got %v", got)
 	}
 }
+
+func TestTickE2ELatencyClampsFutureClock(t *testing.T) {
+	if got := tickE2ELatencyMs(1000, 1500); got != 0 {
+		t.Fatalf("expect future clock clamped to 0, got %v", got)
+	}
+	if got := tickE2ELatencyMs(1000, 1000); got != 0 {
+		t.Fatalf("expect zero latency, got %v", got)
+	}
+	if got := tickE2ELatencyMs(1000, 750); got != 250 {
+		t.Fatalf("expect 250ms latency, got %v", got)
+	}
+}
+
+func TestMergerAddSignalsMergedTicks(t *testing.T) {
+	m := application.NewMerger()
+	if m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 100}, "") {
+		t.Fatal("first add for a symbol must not count as merged")
+	}
+	// 更新为同一 symbol 的更新 tick：合并旧 tick，计一次省流。
+	if !m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 200}, "") {
+		t.Fatal("newer tick replacing existing symbol must count as merged")
+	}
+	// 旧/重复 tick 被丢弃：同样属于合并省流。
+	if !m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 150}, "") {
+		t.Fatal("stale tick dropped by existing symbol must count as merged")
+	}
+	// 不同 symbol 首次写入不计合并。
+	if m.Add(&hqv1.Tick{Market: hqv1.Market_HK, Symbol: "00700", TimestampMs: 100}, "") {
+		t.Fatal("first add for another symbol must not count as merged")
+	}
+}
+
+func TestFlushObservesTickE2ELatencyHistogram(t *testing.T) {
+	hist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "test_quote_push_tick_e2e_latency_ms",
+		Buckets: tickE2ELatencyBuckets,
+	}, []string{})
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(hist); err != nil {
+		t.Fatal(err)
+	}
+
+	merger := application.NewMerger()
+	now := time.Now()
+	merger.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: now.Add(-150 * time.Millisecond).UnixMilli()}, "")
+	// 未来时钟：必须 clamp 为 0 而非负值/异常大偏移。
+	merger.Add(&hqv1.Tick{Market: hqv1.Market_HK, Symbol: "00700", TimestampMs: now.Add(time.Hour).UnixMilli()}, "")
+	idx := &fakeRouteIndex{gws: map[string][]string{
+		"A_SHARE:600000": {"gw-a"},
+		"HK:00700":       {"gw-b"},
+	}}
+	router := application.NewRouter(idx, time.Minute)
+	pub := &fakePublisher{}
+	breaker := resilience.NewBreaker("test_quote_push_latency", resilience.DefaultConfig(), nil)
+	published := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_latency_published_total"}, []string{"slot"})
+	snapErrs := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_latency_snap_errs_total"}, []string{})
+	routeErrs := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_quote_push_latency_route_errs_total"}, []string{})
+
+	flush(context.Background(), merger, router, fakeSnapshotStore{}, pub, breaker, published, snapErrs, routeErrs, slog.Default(), flushMetrics{e2eLatency: hist})
+
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mfs) != 1 || len(mfs[0].GetMetric()) != 1 {
+		t.Fatalf("expect one histogram series, got %+v", mfs)
+	}
+	h := mfs[0].GetMetric()[0].GetHistogram()
+	if h.GetSampleCount() != 2 {
+		t.Fatalf("expect 2 latency samples, got %d", h.GetSampleCount())
+	}
+	wantBuckets := []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2000}
+	if len(h.GetBucket()) != len(wantBuckets) {
+		t.Fatalf("expect %d buckets, got %d", len(wantBuckets), len(h.GetBucket()))
+	}
+	for i, ub := range wantBuckets {
+		if h.GetBucket()[i].GetUpperBound() != ub {
+			t.Fatalf("bucket[%d] upper bound = %v, want %v", i, h.GetBucket()[i].GetUpperBound(), ub)
+		}
+	}
+	// 仅过去 tick 贡献延迟（~150ms），未来 tick clamp 为 0。
+	if sum := h.GetSampleSum(); sum < 150 || sum > 5000 {
+		t.Fatalf("expect clamped sample sum near 150ms, got %v", sum)
+	}
+}
+
+func TestSetQueueDepthGaugeSamples(t *testing.T) {
+	queueDepth := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_quote_push_queue_depth"}, nil)
+	legacy := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_quote_push_push_queue_depth"}, nil)
+	setQueueDepth(queueDepth, legacy, 7)
+	reg := prometheus.NewRegistry()
+	if err := reg.Register(queueDepth); err != nil {
+		t.Fatal(err)
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mfs[0].GetMetric()[0].GetGauge().GetValue(); got != 7 {
+		t.Fatalf("expect queue depth gauge 7, got %v", got)
+	}
+	legacyReg := prometheus.NewRegistry()
+	if err := legacyReg.Register(legacy); err != nil {
+		t.Fatal(err)
+	}
+	lmfs, err := legacyReg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lmfs[0].GetMetric()[0].GetGauge().GetValue(); got != 7 {
+		t.Fatalf("expect legacy queue depth gauge 7, got %v", got)
+	}
+}

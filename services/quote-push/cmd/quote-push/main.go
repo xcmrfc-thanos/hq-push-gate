@@ -43,6 +43,35 @@ func incKlinePublished(m *prometheus.CounterVec, key string) {
 	m.WithLabelValues(key).Inc()
 }
 
+// tickE2ELatencyBuckets quote_push_tick_e2e_latency_ms 直方图桶（毫秒）。
+var tickE2ELatencyBuckets = []float64{5, 10, 25, 50, 100, 250, 500, 1000, 2000}
+
+// tickE2ELatencyMs 端到端延迟：now_ms - tick.TimestampMs。
+// 未来时钟偏移/异常负延迟 clamp 为 0，避免 histogram 负值污染分位与告警。
+func tickE2ELatencyMs(nowMs, tickTimestampMs int64) float64 {
+	d := nowMs - tickTimestampMs
+	if d < 0 {
+		return 0
+	}
+	return float64(d)
+}
+
+// setQueueDepth 同步待刷/待扇出缓冲深度指标（保留旧指标名兼容存量看板）。
+func setQueueDepth(queueDepth, legacy *prometheus.GaugeVec, n int) {
+	d := float64(n)
+	if queueDepth != nil {
+		queueDepth.WithLabelValues().Set(d)
+	}
+	if legacy != nil {
+		legacy.WithLabelValues().Set(d)
+	}
+}
+
+// flushMetrics 可选指标注入，保持 flush 旧签名向后兼容（单测可不传）。
+type flushMetrics struct {
+	e2eLatency *prometheus.HistogramVec
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -78,6 +107,10 @@ func main() {
 	klinePublished := metrics.Counter("quote_push_kline_ws_push_total", "K 线写入 ws_push 条数", "slot")
 	klineCurErrs := metrics.Counter("quote_push_kline_cur_write_errors_total", "Redis kline:cur 写失败次数")
 	pushQueueDepth := metrics.Gauge("quote_push_push_queue_depth", "待推送行情队列深度（合并窗口待 flush 标的数）")
+	queueDepth := metrics.Gauge("quote_push_queue_depth", "待刷/待扇出缓冲深度（合并窗口待 flush 标的数）")
+	tickE2ELatency := metrics.Histogram("quote_push_tick_e2e_latency_ms", "tick 端到端延迟（now_ms - tick.TimestampMs，毫秒）", tickE2ELatencyBuckets)
+	mergedTicks := metrics.Counter("quote_push_merged_ticks_total", "行情合并省流 tick 数（同 symbol 合并/丢弃的 tick）")
+	flushObs := flushMetrics{e2eLatency: tickE2ELatency}
 
 	// 行情合并窗口 flush
 	flushDone := make(chan struct{})
@@ -90,8 +123,9 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				pushQueueDepth.WithLabelValues().Set(float64(merger.Len()))
-				flush(ctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log)
+				setQueueDepth(queueDepth, pushQueueDepth, merger.Len())
+				flush(ctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log, flushObs)
+				setQueueDepth(queueDepth, pushQueueDepth, merger.Len())
 			}
 		}
 	}()
@@ -138,7 +172,9 @@ func main() {
 			}
 			// trace 提取：x-trace-id 消息头 -> merger 随 tick 保留，flush 时尽力传播
 			msgCtx := kafkax.ContextWithTrace(ctx, m)
-			merger.Add(&t, obs.TraceFromCtx(msgCtx))
+			if merger.Add(&t, obs.TraceFromCtx(msgCtx)) {
+				mergedTicks.WithLabelValues().Inc()
+			}
 			consumed.WithLabelValues().Inc()
 			pending.Mark(m)
 		}
@@ -286,7 +322,7 @@ func main() {
 	}
 	<-flushDone
 	fctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	flush(fctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log)
+	flush(fctx, merger, router, store, writer, kafkaBreaker, published, snapErrs, routeErrs, log, flushObs)
 	cancel()
 	if msgs := pending.Take(); len(msgs) > 0 {
 		commitWithTimeout(reader, msgs, log)
@@ -377,6 +413,7 @@ func flush(
 	published *prometheus.CounterVec,
 	snapErrs, routeErrs *prometheus.CounterVec,
 	log *slog.Logger,
+	obsOpts ...flushMetrics,
 ) {
 	items := merger.Flush()
 	if len(items) == 0 {
@@ -384,9 +421,17 @@ func flush(
 	}
 	ticks := make([]*hqv1.Tick, len(items))
 	traceByTick := make(map[*hqv1.Tick]string, len(items))
+	var fm flushMetrics
+	if len(obsOpts) > 0 {
+		fm = obsOpts[0]
+	}
+	nowMs := time.Now().UnixMilli()
 	for i, it := range items {
 		ticks[i] = it.Tick()
 		traceByTick[it.Tick()] = it.TraceID()
+		if fm.e2eLatency != nil {
+			fm.e2eLatency.WithLabelValues().Observe(tickE2ELatencyMs(nowMs, it.Tick().TimestampMs))
+		}
 	}
 	if err := store.WriteSnapshots(ctx, ticks); err != nil {
 		snapErrs.WithLabelValues().Inc()
