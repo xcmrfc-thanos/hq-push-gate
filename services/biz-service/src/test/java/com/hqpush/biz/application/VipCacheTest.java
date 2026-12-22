@@ -102,4 +102,44 @@ class VipCacheTest {
         assertEquals("email", VipCache.materialize("01900000-0000-7000-8000-000000000004", "free", "", null)
                 .getChannelDefault());
     }
+
+    @Test
+    void fullSnapshotReadsCompleteChannelAndMillisecondExpireFromMetaKey() {
+        long expireMs = System.currentTimeMillis() + 3_600_000L;
+        long expireSec = expireMs / 1000;
+        when(valueOps.get("user_vip:01900000-0000-7000-8000-000000000011")).thenReturn("vip2|" + expireSec);
+        when(valueOps.get("user_vip:meta:01900000-0000-7000-8000-000000000011"))
+                .thenReturn("feishu|" + expireMs);
+        VipCache.CachedVip c = cache.get("01900000-0000-7000-8000-000000000011");
+        assertNotNull(c);
+        assertEquals("vip2", c.planType());
+        assertEquals("feishu", c.channelDefault());
+        assertEquals(new Date(expireMs), c.expireTime());
+    }
+
+    @Test
+    void fullSnapshotExpiredPlanResolvesFreeAndMissingMetaFallsBack() {
+        long past = (System.currentTimeMillis() - 60_000) / 1000;
+        when(valueOps.get("user_vip:01900000-0000-7000-8000-000000000012")).thenReturn("vip3|" + past);
+        when(valueOps.get("user_vip:meta:01900000-0000-7000-8000-000000000012"))
+                .thenReturn("dd|" + (past * 1000));
+        VipCache.CachedVip expired = cache.get("01900000-0000-7000-8000-000000000012");
+        assertNotNull(expired);
+        assertEquals("free", expired.planType());
+        assertEquals("dd", expired.channelDefault());
+
+        when(valueOps.get("user_vip:01900000-0000-7000-8000-000000000013")).thenReturn("vip1|" + past);
+        when(valueOps.get("user_vip:meta:01900000-0000-7000-8000-000000000013")).thenReturn(null);
+        assertNull(cache.get("01900000-0000-7000-8000-000000000013"));
+    }
+
+    @Test
+    void fullSetWritesBaseAndMetadataWithMillisecondExpire() {
+        long expireMs = 1_900_000_123_456L;
+        cache.set("01900000-0000-7000-8000-000000000014", "vip1", new Date(expireMs), "dd");
+        verify(valueOps).set("user_vip:01900000-0000-7000-8000-000000000014",
+                "vip1|" + (expireMs / 1000), Duration.ofHours(24));
+        verify(valueOps).set("user_vip:meta:01900000-0000-7000-8000-000000000014",
+                "dd|" + expireMs, Duration.ofHours(24));
+    }
 }

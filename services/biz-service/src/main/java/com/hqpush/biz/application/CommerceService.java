@@ -4,9 +4,14 @@ import com.hqpush.biz.domain.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -39,21 +44,28 @@ public class CommerceService {
     /** 套餐读取（无记录按 free 默认值，docs/10 §3.1）。B22：优先 Redis 缓存（VipCache），
      *  未命中回源 PostgreSQL 并回填（配额按 tier() 推导，与落库值一致——档位硬编码于业务层）。 */
     public UserVip planOf(String userId) {
+        // 完整快照命中（planType/channelDefault/expireTime）：直接物化，不再回查 PostgreSQL。
+        VipCache.CachedVip cached = cache.get(userId);
+        if (cached != null) {
+            return VipCache.materialize(userId, cached.planType(), cached.channelDefault(), cached.expireTime());
+        }
         String pt = cache.planType(userId);
         if (pt != null) {
-            // 缓存仅存 planType|expireEpochSec；channelDefault/expireTime 以库中真实绑定为准，
-            // 避免 24h TTL 命中时 materialize() 回显 email/null 覆盖刚保存的通道与到期时间。
+            // 兼容存量旧缓存（缺元数据）：回源一次补齐 channelDefault/expireTime 并回填完整快照。
             UserVip stored = vip.findByUserId(userId);
             if (stored != null) {
+                cache.set(userId, pt, stored.getExpireTime(), stored.getChannelDefault());
                 return VipCache.materialize(userId, pt, stored.getChannelDefault(), stored.getExpireTime());
             }
-            return VipCache.materialize(userId, pt);
+            UserVip materialized = VipCache.materialize(userId, pt);
+            cache.set(userId, pt, null, materialized.getChannelDefault());
+            return materialized;
         }
         UserVip v = vip.findByUserId(userId);
         if (v == null) {
             v = freeUserVip(userId);
         } else {
-            cache.set(userId, v.getPlanType(), v.getExpireTime()); // 回填缓存（TTL 5min）
+            cache.set(userId, v.getPlanType(), v.getExpireTime(), v.getChannelDefault()); // 回填缓存
         }
         return v;
     }
@@ -75,21 +87,32 @@ public class CommerceService {
     private final VipCache cache;
     private final RateLimiter rateLimiter;
     private final JdbcTemplate jdbc;
+    private final boolean prod;
+    private final TransactionTemplate txTemplate;
 
     public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
                            RateLimiter rateLimiter) {
-        this(vip, users, audit, cache, rateLimiter, null);
+        this(vip, users, audit, cache, rateLimiter, null, "dev", null);
+    }
+
+    public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
+                           RateLimiter rateLimiter, JdbcTemplate jdbc) {
+        this(vip, users, audit, cache, rateLimiter, jdbc, "dev", null);
     }
 
     @Autowired
     public CommerceService(UserVipMapper vip, UserMapper users, AuditMapper audit, VipCache cache,
-                           RateLimiter rateLimiter, JdbcTemplate jdbc) {
+                           RateLimiter rateLimiter, JdbcTemplate jdbc,
+                           @Value("${hq.profile:dev}") String profile,
+                           PlatformTransactionManager txManager) {
         this.vip = vip;
         this.users = users;
         this.audit = audit;
         this.cache = cache;
         this.rateLimiter = rateLimiter;
         this.jdbc = jdbc;
+        this.prod = "prod".equals(profile);
+        this.txTemplate = txManager == null ? null : new TransactionTemplate(txManager);
     }
 
     /** 管理端发放/变更套餐（操作审计留痕，operator=管理端标识）。 */
@@ -98,6 +121,11 @@ public class CommerceService {
         if (!tierSupported(planType)) {
             throw new RuleService.BadRequestException("plan_type must be free|vip1|vip2|vip3");
         }
+        // upsert 保留已有非空 channel_default，仅在缺失/空白时回落 email。
+        UserVip existing = vip.findByUserId(userId);
+        String channel = existing != null && existing.getChannelDefault() != null
+                && !existing.getChannelDefault().isBlank()
+                ? existing.getChannelDefault().trim() : "email";
         Tier t = tier(planType);
         UserVip v = new UserVip();
         v.setUserId(userId);
@@ -106,12 +134,26 @@ public class CommerceService {
         v.setH5MaxSub(t.h5());
         v.setApiMaxSub(t.api());
         v.setAllowSms(t.sms());
-        v.setChannelDefault("email");
+        v.setChannelDefault(channel);
         vip.upsert(v);
-        cache.set(userId, planType, expire); // B22：套餐变更即时写入缓存（复核器 5min 内生效）
+        // B22：事务提交后再写缓存，防事务回滚写脏缓存。
+        runAfterCommit(() -> cache.set(userId, planType, expire, channel));
         audit.insert(operator == null || operator.isBlank() ? "admin" : operator, "grant_plan", "user",
                 userId, "plan=" + planType + " expire=" + (expire == null ? "-" : expire));
         return v;
+    }
+
+    private static void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     /** 自助绑定（用户面，JWT）：email/phone 严格格式校验（违规即 400）+ Redis 按账号/手机号限频。 */
@@ -136,7 +178,8 @@ public class CommerceService {
 
     /** 自助绑定钉钉/飞书群机器人（格式 URL|secret|keyword；空字符串解绑）。
      *  channelDefault 可选（sms|email|dd|feishu，docs/10 §3.1）——绑定 IM 后即可切默认通道，
-     *  打通 dispatcher 的 dd/feishu 路径（Step1 D10-3 死路径修复）。 */
+     *  打通 dispatcher 的 dd/feishu 路径（Step1 D10-3 死路径修复）。
+     *  凭据入库前 SecretBox 加密；免费用户无 user_vip 行时 UPSERT 建行真实落盘。 */
     public void bindWebhooks(String userId, String dingtalk, String feishu, String channelDefault) {
         rateLimiter.checkAccountAction(userId);
         // null=保持不变；非 null（含空串 ""）更新字段，空串表示显式清空（channelDefault 空串回落 email）。
@@ -155,25 +198,62 @@ public class CommerceService {
         if (dt == null && fs == null && cd == null && !masked) {
             return;
         }
+        String storedDt = protectWebhook(dt);
+        String storedFs = protectWebhook(fs);
         if (jdbc != null) {
-            jdbc.update("UPDATE user_vip SET "
-                            + "dingtalk_webhook = COALESCE(CAST(? AS text), dingtalk_webhook), "
-                            + "feishu_webhook = COALESCE(CAST(? AS text), feishu_webhook), "
-                            + "channel_default = COALESCE(CAST(? AS text), channel_default) "
-                            + "WHERE user_id = ?",
-                    dt, fs, cd, userId);
+            jdbc.update("INSERT INTO user_vip (user_id, plan_type, expire_time, h5_max_sub, api_max_sub, allow_sms, "
+                            + "channel_default, dingtalk_webhook, feishu_webhook) "
+                            + "VALUES (?, 'free', NULL, 5, 20, false, COALESCE(CAST(? AS text), 'email'), "
+                            + "CAST(? AS text), CAST(? AS text)) "
+                            + "ON CONFLICT (user_id) DO UPDATE SET "
+                            + "dingtalk_webhook = COALESCE(CAST(? AS text), user_vip.dingtalk_webhook), "
+                            + "feishu_webhook = COALESCE(CAST(? AS text), user_vip.feishu_webhook), "
+                            + "channel_default = COALESCE(CAST(? AS text), user_vip.channel_default)",
+                    userId, cd, storedDt, storedFs, storedDt, storedFs, cd);
             return;
         }
-        if (masked) {
-            // 无 JdbcTemplate 的兼容路径无法按列局部保留，跳过整条覆盖写避免破坏真实 token。
+        if (masked && dt == null && fs == null && cd == null) {
             return;
         }
-        // 兼容无 JdbcTemplate 的单测构造路径
-        vip.updateWebhooks(userId, dt == null ? "" : dt, fs == null ? "" : fs, cd == null ? "email" : cd);
+        // 兼容无 JdbcTemplate 的单测构造路径（Mapper 同样为 UPSERT + COALESCE 局部更新）
+        vip.updateWebhooks(userId, storedDt, storedFs, cd);
     }
 
     private static boolean isMaskedWebhook(String raw) {
         return raw != null && raw.contains("***");
+    }
+
+    /** 入库前加密 webhook 凭据；dev 无主密钥回退明文兼容，prod fail-closed。 */
+    private String protectWebhook(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return raw;
+        }
+        try {
+            return SecretBox.encrypt(raw);
+        } catch (IllegalStateException e) {
+            if (prod) {
+                throw new SecretStorageUnavailableException(
+                        "HQ_MASTER_KEYS not configured; refusing plaintext webhook in prod");
+            }
+            log.warn("HQ_MASTER_KEYS not configured; webhook stored plaintext (dev legacy 口径)");
+            return raw;
+        }
+    }
+
+    /** 读取 webhook 凭据：v1: 密文透明解密，历史明文原样返回。 */
+    static String decryptStoredWebhook(String stored) {
+        if (stored == null || stored.isBlank()) {
+            return "";
+        }
+        if (!stored.startsWith("v1:")) {
+            return stored;
+        }
+        try {
+            return SecretBox.decrypt(stored);
+        } catch (Exception e) {
+            log.warn("decrypt webhook failed: {}", e.getMessage());
+            return "";
+        }
     }
 
     /** /api/v1/me/plan 安全回显绑定状态：仅返回 URL 掩码与 "|***" 密钥占位，不泄露加签密钥。 */
@@ -190,8 +270,8 @@ public class CommerceService {
                             + "FROM user_vip WHERE user_id = ?",
                     (rs, rowNum) -> new String[]{rs.getString(1), rs.getString(2)}, userId);
             if (!rows.isEmpty()) {
-                out.put("dingtalkWebhook", maskWebhookBinding(rows.get(0)[0]));
-                out.put("feishuWebhook", maskWebhookBinding(rows.get(0)[1]));
+                out.put("dingtalkWebhook", maskWebhookBinding(decryptStoredWebhook(rows.get(0)[0])));
+                out.put("feishuWebhook", maskWebhookBinding(decryptStoredWebhook(rows.get(0)[1])));
             }
         } catch (Exception e) {
             log.warn("query webhook bindings failed userId={}: {}", userId, e.getMessage());
@@ -282,23 +362,41 @@ public class CommerceService {
     }
 
     /** 到期降级（docs/12 §2.2 B19 收尾）：expire_time 过期的非 free 套餐批量降为 free（停短信）。
-     *  由 CommerceScheduler 定时触发；每用户一条审计记录。 */
+     *  由 CommerceScheduler 定时触发；每用户独立短事务更新并写一条审计记录。 */
     public int expireOverdue() {
-        java.util.Date now = new java.util.Date();
-        java.util.List<String> expired = vip.findExpired(now);
+        Date now = new Date();
+        List<String> expired = vip.findExpired(now);
+        if (expired == null || expired.isEmpty()) {
+            return 0;
+        }
         int n = 0;
         for (String uid : expired) {
-            Tier t = tier("free");
-            UserVip v = new UserVip();
-            v.setUserId(uid);
-            v.setPlanType("free");
-            v.setH5MaxSub(t.h5());
-            v.setApiMaxSub(t.api());
-            v.setAllowSms(false);
-            v.setChannelDefault("email");
-            vip.upsert(v);
-            cache.set(uid, "free", null); // B22：降级即时写缓存，ws-gateway 复核器下周期摘权
-            audit.insert("scheduler", "expire_downgrade", "user", uid, "expire_time passed -> free");
+            final String userId = uid;
+            final String[] channelRef = {"email"};
+            Runnable work = () -> {
+                UserVip stored = vip.findByUserId(userId);
+                String channel = stored != null && stored.getChannelDefault() != null
+                        && !stored.getChannelDefault().isBlank()
+                        ? stored.getChannelDefault().trim() : "email";
+                channelRef[0] = channel;
+                Tier t = tier("free");
+                UserVip v = new UserVip();
+                v.setUserId(userId);
+                v.setPlanType("free");
+                v.setH5MaxSub(t.h5());
+                v.setApiMaxSub(t.api());
+                v.setAllowSms(false);
+                v.setChannelDefault(channel);
+                vip.upsert(v);
+                audit.insert("scheduler", "expire_downgrade", "user", userId, "expire_time passed -> free");
+            };
+            if (txTemplate != null) {
+                txTemplate.executeWithoutResult(status -> work.run());
+            } else {
+                work.run();
+            }
+            // 事务提交后写缓存（每用户独立短事务），下个复核周期摘权。
+            cache.set(userId, "free", null, channelRef[0]);
             n++;
         }
         return n;

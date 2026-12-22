@@ -33,11 +33,13 @@ public class KlineService {
 
     private final RestClient ck;
     private final StringRedisTemplate redis;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper;
 
-    public KlineService(@Qualifier("ckRestClient") RestClient ck, StringRedisTemplate redis) {
+    public KlineService(@Qualifier("ckRestClient") RestClient ck, StringRedisTemplate redis,
+                        ObjectMapper mapper) {
         this.ck = ck;
         this.redis = redis;
+        this.mapper = mapper;
     }
 
     public static boolean isValidPeriod(Integer period) {

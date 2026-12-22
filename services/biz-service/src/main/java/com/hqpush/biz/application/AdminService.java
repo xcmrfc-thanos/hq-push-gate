@@ -1,7 +1,7 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
@@ -23,22 +23,19 @@ public class AdminService {
     private final RestClient gateway;
     private final InternalTokenService internalTokens;
     private final JdbcTemplate jdbc;
-    private final String ckUrl;
-    private final String ckUser;
-    private final String ckPassword;
+    private final RestClient ck;
+    private final ObjectMapper objectMapper;
 
     public AdminService(@Qualifier("gatewayRestClient") RestClient gateway,
                         InternalTokenService internalTokens,
                         DataSource dataSource,
-                        @Value("${hq.clickhouse.url}") String ckUrl,
-                        @Value("${hq.clickhouse.user}") String ckUser,
-                        @Value("${hq.clickhouse.password}") String ckPassword) {
+                        @Qualifier("ckRestClient") RestClient ck,
+                        ObjectMapper objectMapper) {
         this.gateway = gateway;
         this.internalTokens = internalTokens;
         this.jdbc = new JdbcTemplate(dataSource);
-        this.ckUrl = ckUrl;
-        this.ckUser = ckUser;
-        this.ckPassword = ckPassword;
+        this.ck = ck;
+        this.objectMapper = objectMapper;
     }
 
     /** 校验内部令牌（恒时比较，兼容轮换期旧令牌）。 */
@@ -111,12 +108,10 @@ public class AdminService {
         params.forEach((k, v) -> qs.append("&param_").append(k).append("=").append(v));
         String body;
         try {
-            body = RestClient.create().get()
-                    .uri(java.net.URI.create(ckUrl + "/?" + qs))
-                    .headers(h -> h.setBasicAuth(ckUser, ckPassword))
+            body = ck.get()
+                    .uri(java.net.URI.create("/?" + qs))
                     .retrieve().body(String.class);
-            var root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
-                    body == null ? "[]" : body);
+            var root = objectMapper.readTree(body == null ? "[]" : body);
             return root.path("data").path(0).path("c").asLong(0);
         } catch (Exception e) {
             return 0;

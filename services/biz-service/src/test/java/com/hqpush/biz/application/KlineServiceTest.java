@@ -8,6 +8,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.web.client.RestClient;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -58,7 +59,7 @@ class KlineServiceTest {
         RestClient ck = RestClient.builder()
                 .baseUrl("http://127.0.0.1:" + server.getAddress().getPort())
                 .build();
-        service = new KlineService(ck, redis);
+        service = new KlineService(ck, redis, new ObjectMapper());
     }
 
     @AfterEach

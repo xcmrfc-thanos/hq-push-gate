@@ -2,11 +2,16 @@ package com.hqpush.biz.interfaces;
 
 import com.hqpush.biz.application.AdminGuard;
 import com.hqpush.biz.application.ApiResult;
-
 import com.hqpush.biz.application.CommerceService;
+import com.hqpush.biz.application.RuleService;
+import com.hqpush.biz.config.CurrentUserId;
 import com.hqpush.biz.domain.UserVip;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -18,12 +23,16 @@ public class CommerceController {
 
     private final CommerceService commerce;
     private final AdminGuard guard;
-    private final AuthController authHelper;
 
-    public CommerceController(CommerceService commerce, AdminGuard guard, AuthController authHelper) {
+    @Autowired
+    public CommerceController(CommerceService commerce, AdminGuard guard) {
         this.commerce = commerce;
         this.guard = guard;
-        this.authHelper = authHelper;
+    }
+
+    /** 兼容旧单测/装配路径（@CurrentUserId 已替代 AuthController 依赖）。 */
+    public CommerceController(CommerceService commerce, AdminGuard guard, AuthController ignored) {
+        this(commerce, guard);
     }
 
     // ---- 管理端 ----
@@ -36,42 +45,74 @@ public class CommerceController {
         AdminGuard.Principal principal = guard.requireAdmin(authorization, token);
         String userId = String.valueOf(body.get("userId"));
         String plan = String.valueOf(body.get("planType"));
-        Date expire = body.get("expireTime") == null ? null
-                : new Date(Long.parseLong(String.valueOf(body.get("expireTime"))));
+        Date expire = parseExpireTime(body.get("expireTime"));
         UserVip v = commerce.grant(userId, plan, expire, principal.operator());
         return ApiResult.ok(v);
     }
 
-    // ---- 用户面自助绑定 ----
+    /** 兼容毫秒时间戳（Number/String）与 Jackson 3 ISO-8601 字符串（Instant.parse）。 */
+    static Date parseExpireTime(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Date d) {
+            return d;
+        }
+        if (raw instanceof Number n) {
+            return new Date(n.longValue());
+        }
+        if (raw instanceof Instant i) {
+            return Date.from(i);
+        }
+        if (raw instanceof OffsetDateTime odt) {
+            return Date.from(odt.toInstant());
+        }
+        String s = String.valueOf(raw).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return new Date(Long.parseLong(s));
+        } catch (NumberFormatException ignored) {
+            // fall through to ISO-8601
+        }
+        try {
+            return Date.from(Instant.parse(s));
+        } catch (DateTimeParseException first) {
+            try {
+                return Date.from(OffsetDateTime.parse(s).toInstant());
+            } catch (DateTimeParseException second) {
+                throw new RuleService.BadRequestException("invalid expireTime");
+            }
+        }
+    }
+
+    // ---- 用户面自助绑定（@CurrentUserId 由 ArgumentResolver 从 Bearer JWT 解析） ----
 
     @PutMapping("/api/v1/me/bindings/email")
-    public Map<String, Object> bindEmail(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> bindEmail(@CurrentUserId String userId,
                                          @RequestBody Map<String, String> body) {
-        String uid = authHelper.currentUid(authorization);
-        commerce.bindEmail(uid, body.get("email"));
+        commerce.bindEmail(userId, body.get("email"));
         return ApiResult.ok();
     }
 
     @PutMapping("/api/v1/me/bindings/phone")
-    public Map<String, Object> bindPhone(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> bindPhone(@CurrentUserId String userId,
                                          @RequestBody Map<String, String> body) {
-        String uid = authHelper.currentUid(authorization);
-        commerce.bindPhone(uid, body.get("phone"));
+        commerce.bindPhone(userId, body.get("phone"));
         return ApiResult.ok();
     }
 
     @PutMapping("/api/v1/me/bindings/webhooks")
-    public Map<String, Object> bindWebhooks(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> bindWebhooks(@CurrentUserId String userId,
                                             @RequestBody Map<String, String> body) {
-        String uid = authHelper.currentUid(authorization);
-        commerce.bindWebhooks(uid, body.get("dingtalk"), body.get("feishu"), body.get("channelDefault"));
+        commerce.bindWebhooks(userId, body.get("dingtalk"), body.get("feishu"), body.get("channelDefault"));
         return ApiResult.ok();
     }
 
     @GetMapping("/api/v1/me/plan")
-    public Map<String, Object> plan(@RequestHeader("Authorization") String authorization) {
-        String uid = authHelper.currentUid(authorization);
-        UserVip v = commerce.planOf(uid);
+    public Map<String, Object> plan(@CurrentUserId String userId) {
+        UserVip v = commerce.planOf(userId);
         if (v == null) {
             return ApiResult.ok(null);
         }
@@ -83,7 +124,7 @@ public class CommerceController {
         out.put("apiMaxSub", v.getApiMaxSub());
         out.put("allowSms", v.isAllowSms());
         out.put("channelDefault", v.getChannelDefault());
-        Map<String, String> bindings = commerce.maskedWebhookBindings(uid);
+        Map<String, String> bindings = commerce.maskedWebhookBindings(userId);
         out.put("dingtalkWebhook", bindings == null ? "" : bindings.getOrDefault("dingtalkWebhook", ""));
         out.put("feishuWebhook", bindings == null ? "" : bindings.getOrDefault("feishuWebhook", ""));
         return ApiResult.ok(out);
