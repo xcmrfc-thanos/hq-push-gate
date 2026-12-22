@@ -15,7 +15,7 @@ import (
 type OutboxRow struct {
 	ID          string
 	AggregateID string
-	EventType   string // RULE_UPSERT / RULE_DELETE
+	EventType   string // RULE_UPSERT / RULE_DELETE / USER_DATA_DELETE
 	EventKey    string
 	Payload     string
 	RetryCount  int       // 已重试次数（死信判定依据，修复原 id%maxRetry 误判）

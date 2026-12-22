@@ -84,6 +84,7 @@ func main() {
 	resMetrics := resilience.NewMetrics(metrics.Registry)
 	pgBreaker := resilience.NewBreaker("outbox_postgres", resilience.DefaultConfig(), resMetrics)
 	kafkaBreaker := resilience.NewBreaker("outbox_kafka", resilience.DefaultConfig(), resMetrics)
+	notifyBreaker := resilience.NewBreaker("outbox_notify", resilience.DefaultConfig(), resMetrics)
 
 	store, err := repository.NewStore(cfg.PGDSN)
 	if err != nil {
@@ -113,13 +114,24 @@ func main() {
 		}
 	}()
 
-	logMarkResult := func(op, id string, ok bool, err error) {
-		if err != nil {
-			log.Error("outbox state write failed", "op", op, "id", id, "err", err)
-		} else if !ok {
-			staleWrites.WithLabelValues().Inc()
-			log.Warn("outbox state write skipped: lease lost", "op", op, "id", id)
-		}
+	processor := &eventProcessor{
+		store:         store,
+		log:           log,
+		kafkaBreaker:  kafkaBreaker,
+		notifyBreaker: notifyBreaker,
+		notify:        newNotifyClient(cfg.NotifyURL, cfg.InternalToken, nil),
+		publishRule: func(cctx context.Context, msg *hqv1.RuleMsg) error {
+			return writer.PublishProto(cctx, contract.TopicRuleBcast, "", msg)
+		},
+		pollInterval: cfg.PollInterval,
+		onPublished:  func() { published.WithLabelValues().Inc() },
+		onFailure:    func() { failures.WithLabelValues().Inc() },
+		onDead:       func() { dead.WithLabelValues().Inc() },
+		onStaleWrite: func() { staleWrites.WithLabelValues().Inc() },
+	}
+	if !processor.notify.configured() {
+		log.Warn("USER_DATA_DELETE notify endpoint not configured; events will retry then dead-letter",
+			"env", "HQ_NOTIFY_URL/HQ_INTERNAL_TOKEN")
 	}
 
 	var wg sync.WaitGroup
@@ -139,64 +151,7 @@ func main() {
 					continue
 				}
 				for _, row := range rows {
-					// 每个事件生成 trace_id，rule_bcast 头与失败日志关联（docs/08 §7.1.3）
-					rowCtx, traceID := obs.EnsureTrace(ctx)
-					traceLog := obs.LoggerWithTrace(rowCtx, log)
-
-					// 先解析 JSON/枚举：解析失败属于不可恢复毒丸，直接死信，不能进入 Kafka 熔断器
-					// （否则毒丸会被反复重试失败，熔断器打开后拖垮正常事件）。
-					msg, perr := buildRuleMsg(row)
-					if perr != nil {
-						dead.WithLabelValues().Inc()
-						traceLog.Error("poison outbox payload; mark dead",
-							"trace_id", traceID, "id", row.ID, "err", perr)
-						wbCtx, wbCancel := writeBackContext(rowCtx)
-						ok, merr := store.MarkDead(wbCtx, row.ID, row.UpdatedAt, "decode payload: "+perr.Error())
-						wbCancel()
-						logMarkResult("dead", row.ID, ok, merr)
-						continue
-					}
-					if err := kafkaBreaker.Do(rowCtx, func(cctx context.Context) error {
-						return writer.PublishProto(cctx, contract.TopicRuleBcast, "", msg)
-					}); err != nil {
-						failures.WithLabelValues().Inc()
-						switch classifyPublishFailure(err, row.RetryCount) {
-						case publishFailureBreakerOpen:
-							// 熔断器开路：释放回 PENDING 并延迟调度，不递增 retry_count，
-							// 避免 Kafka 维护窗口把正常规则变更直接烧成 FAILED 死信。
-							delay := breakerOpenDelay(kafkaBreaker, cfg.PollInterval)
-							next := time.Now().Add(delay)
-							traceLog.Warn("publish rule_bcast deferred: kafka breaker open",
-								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount,
-								"delay", delay, "next_retry_at", next.Format(time.RFC3339), "err", err)
-							wbCtx, wbCancel := writeBackContext(rowCtx)
-							ok, merr := store.MarkDeferred(wbCtx, row.ID, row.UpdatedAt, err.Error(), next)
-							wbCancel()
-							logMarkResult("deferred", row.ID, ok, merr)
-						case publishFailureDead:
-							traceLog.Error("publish rule_bcast failed",
-								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
-							dead.WithLabelValues().Inc()
-							wbCtx, wbCancel := writeBackContext(rowCtx)
-							ok, merr := store.MarkDead(wbCtx, row.ID, row.UpdatedAt, err.Error())
-							wbCancel()
-							logMarkResult("dead", row.ID, ok, merr)
-						default:
-							traceLog.Error("publish rule_bcast failed",
-								"trace_id", traceID, "id", row.ID, "retry_count", row.RetryCount, "err", err)
-							backoff := time.Duration(1<<min(row.RetryCount, 5)) * 10 * time.Second // 10s/20s/40s/80s/160s/320s 封顶
-							wbCtx, wbCancel := writeBackContext(rowCtx)
-							ok, merr := store.MarkFailed(wbCtx, row.ID, row.UpdatedAt, err.Error(), time.Now().Add(backoff))
-							wbCancel()
-							logMarkResult("failed", row.ID, ok, merr)
-						}
-						continue
-					}
-					published.WithLabelValues().Inc()
-					wbCtx, wbCancel := writeBackContext(rowCtx)
-					ok, merr := store.MarkPublished(wbCtx, row.ID, row.UpdatedAt)
-					wbCancel()
-					logMarkResult("published", row.ID, ok, merr)
+					processor.process(ctx, row)
 				}
 			}
 		}

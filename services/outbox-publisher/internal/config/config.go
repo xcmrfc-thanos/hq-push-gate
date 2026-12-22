@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"strings"
 	"time"
 
 	"github.com/hqpush/gate/packages/configx"
@@ -19,10 +21,16 @@ type Config struct {
 	Retention       time.Duration // PUBLISHED 事件保留期（数据生命周期，docs/04 §6）
 	CleanupInterval time.Duration // 清理扫描周期
 	CleanupBatch    int           // 单批删除上限
+	NotifyURL       string        // notify 内部 API 地址（HQ_NOTIFY_URL，用于 USER_DATA_DELETE 清理）
+	InternalToken   string        // notify 内部 API 令牌（HQ_INTERNAL_TOKEN）
 }
 
 func Load() Config {
 	e := configx.New("OUTBOX_PUB")
+	// 跨服务共享端点/令牌走 HQ_ 前缀（与 biz-service/notify 对齐），
+	// 未配置时 USER_DATA_DELETE 会走失败重试直至死信，不能被静默丢弃。
+	notifyURL := strings.TrimSpace(os.Getenv("HQ_NOTIFY_URL"))
+	internalToken := strings.TrimSpace(os.Getenv("HQ_INTERNAL_TOKEN"))
 	return Config{
 		HTTPAddr:        e.Str("HTTP_ADDR", ":23025"),
 		KafkaBrokers:    e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
@@ -32,5 +40,7 @@ func Load() Config {
 		Retention:       e.Duration("RETENTION", 7*24*time.Hour),
 		CleanupInterval: e.Duration("CLEANUP_INTERVAL", time.Hour),
 		CleanupBatch:    e.Int("CLEANUP_BATCH", 1000),
+		NotifyURL:       notifyURL,
+		InternalToken:   internalToken,
 	}
 }
