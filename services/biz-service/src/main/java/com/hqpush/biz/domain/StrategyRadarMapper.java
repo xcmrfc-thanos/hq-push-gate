@@ -1,5 +1,6 @@
 package com.hqpush.biz.domain;
 
+import com.hqpush.biz.application.radar.MarketCalendar;
 import org.apache.ibatis.annotations.*;
 
 import java.util.List;
@@ -15,18 +16,6 @@ public interface StrategyRadarMapper {
             + "last_run_at AS lastRunAt, last_hit_count AS lastHitCount, last_hits_json AS lastHitsJson, "
             + "created_at AS createdAt, updated_at AS updatedAt";
 
-    /** 当前开市市场（与 StrategyRadarService.isTradingHours 时段一致）：CRYPTO 7x24，A/HK/US 按交易所本地时区。 */
-    String OPEN_MARKET_SQL =
-            "trading_hours_only = 0 OR market = 'CRYPTO' "
-            + "OR (market = 'A_SHARE' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'Asia/Shanghai')) BETWEEN 1 AND 5 "
-            + "AND (((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '09:25' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '11:30') "
-            + "OR ((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '13:00' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '15:00'))) "
-            + "OR (market = 'HK' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'Asia/Hong_Kong')) BETWEEN 1 AND 5 "
-            + "AND (((NOW() AT TIME ZONE 'Asia/Hong_Kong')::time >= TIME '09:30' AND (NOW() AT TIME ZONE 'Asia/Hong_Kong')::time <= TIME '12:00') "
-            + "OR ((NOW() AT TIME ZONE 'Asia/Hong_Kong')::time >= TIME '13:00' AND (NOW() AT TIME ZONE 'Asia/Hong_Kong')::time <= TIME '16:00'))) "
-            + "OR (market = 'US' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'America/New_York')) BETWEEN 1 AND 5 "
-            + "AND ((NOW() AT TIME ZONE 'America/New_York')::time >= TIME '09:30' AND (NOW() AT TIME ZONE 'America/New_York')::time <= TIME '16:00'))";
-
     @Select("SELECT " + COLS + " FROM strategy_radar WHERE user_id = #{userId} ORDER BY id DESC LIMIT 100")
     List<StrategyRadar> listByUser(@Param("userId") String userId);
 
@@ -38,24 +27,32 @@ public interface StrategyRadarMapper {
 
     /**
      * 按到期时间优先拉取待扫描雷达（每批 limit，避免 >500 饥饿与全局大锁）。
-     * trading_hours_only 规则在 DB 侧按市场交易时段过滤，避免休市市场长期占满 LIMIT 饿死开市市场。
+     * trading_hours_only 规则在 DB 侧按市场交易时段过滤（SQL 片段由 MarketCalendar 统一维护），
+     * 避免休市市场长期占满 LIMIT 饿死开市市场。
      */
     @Select("SELECT " + COLS + " FROM strategy_radar "
             + "WHERE status = 1 AND (last_run_at IS NULL OR last_run_at + (interval_sec || ' seconds')::interval <= NOW()) "
-            + "AND (" + OPEN_MARKET_SQL + ") "
+            + "AND (" + MarketCalendar.OPEN_MARKET_SQL + ") "
             + "ORDER BY last_run_at ASC NULLS FIRST, id ASC LIMIT #{limit}")
     List<StrategyRadar> listDueActive(@Param("limit") int limit);
 
-    /** 无 Redis 时按 radar_trigger_log 判定标的冷却（仅入池事件，symbols_json 为对象数组 [{"symbol":"..."}]）。 */
-    @Select("SELECT COUNT(*) FROM radar_trigger_log WHERE radar_id = #{radarId} "
-            + "AND event_type = 'radar_enter' "
-            + "AND triggered_at > NOW() - make_interval(secs => #{cooldownSec}) "
-            + "AND symbols_json @> CAST(#{symbolJson} AS jsonb)")
-    int recentCooldownCount(@Param("radarId") String radarId, @Param("symbolJson") String symbolJson,
-                            @Param("cooldownSec") int cooldownSec);
+    /** 无 Redis 时单条批量查询仍在冷却期内的标的（按事件类型与 symbols_json 对象数组匹配）。 */
+    @Select("SELECT DISTINCT elem->>'symbol' FROM radar_trigger_log l, "
+            + "LATERAL jsonb_array_elements(l.symbols_json) AS elem "
+            + "WHERE l.radar_id = #{radarId} AND l.event_type = #{eventType} "
+            + "AND l.triggered_at > NOW() - make_interval(secs => #{cooldownSec}) "
+            + "AND (elem->>'symbol') = ANY(CAST(#{symbolsArray} AS text[]))")
+    List<String> recentCoolingSymbols(@Param("radarId") String radarId,
+                                      @Param("eventType") String eventType,
+                                      @Param("symbolsArray") String symbolsArray,
+                                      @Param("cooldownSec") int cooldownSec);
 
     @Select("SELECT COUNT(*) FROM strategy_radar WHERE user_id = #{userId}")
     int countByUser(@Param("userId") String userId);
+
+    /** 配额串行化：事务内对 "user" 行加锁，防并发创建绕过 20 条上限。 */
+    @Select("SELECT id FROM \"user\" WHERE id = #{userId} FOR UPDATE")
+    String lockUser(@Param("userId") String userId);
 
     @Insert("INSERT INTO strategy_radar (user_id, name, market, condition_json, filters_json, sort_by, "
             + "interval_sec, channel_prefer, endpoint_ids_json, trading_hours_only, cooldown_sec, status) "
@@ -64,15 +61,27 @@ public interface StrategyRadarMapper {
     @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insert(StrategyRadar radar);
 
-    @Update("UPDATE strategy_radar SET status = #{status} WHERE id = #{id}")
-    int updateStatus(@Param("id") String id, @Param("status") int status);
+    @Update("UPDATE strategy_radar SET name = #{name}, market = #{market}, "
+            + "condition_json = CAST(#{conditionJson} AS jsonb), filters_json = CAST(#{filtersJson} AS jsonb), "
+            + "sort_by = #{sortBy}, interval_sec = #{intervalSec}, channel_prefer = #{channelPrefer}, "
+            + "endpoint_ids_json = CAST(#{endpointIdsJson} AS jsonb), trading_hours_only = #{tradingHoursOnly}, "
+            + "cooldown_sec = #{cooldownSec}, updated_at = NOW() "
+            + "WHERE id = #{id} AND user_id = #{userId}")
+    int update(StrategyRadar radar);
+
+    @Update("UPDATE strategy_radar SET status = #{status} WHERE id = #{id} AND user_id = #{userId}")
+    int updateStatus(@Param("id") String id, @Param("userId") String userId, @Param("status") int status);
 
     @Update("UPDATE strategy_radar SET last_run_at = NOW(), last_hit_count = #{hitCount}, "
             + "last_hits_json = CAST(#{hitsJson} AS jsonb) WHERE id = #{id}")
     int updateRunState(@Param("id") String id, @Param("hitCount") int hitCount, @Param("hitsJson") String hitsJson);
 
-    @Delete("DELETE FROM strategy_radar WHERE id = #{id}")
-    int delete(@Param("id") String id);
+    /** 派发全部失败时仅刷新运行时间与命中数，保留旧 last_hits_json 以便下次重推不遗漏。 */
+    @Update("UPDATE strategy_radar SET last_run_at = NOW(), last_hit_count = #{hitCount} WHERE id = #{id}")
+    int updateRunStateKeepHits(@Param("id") String id, @Param("hitCount") int hitCount);
+
+    @Delete("DELETE FROM strategy_radar WHERE id = #{id} AND user_id = #{userId}")
+    int delete(@Param("id") String id, @Param("userId") String userId);
 
     @Insert("INSERT INTO radar_trigger_log (radar_id, user_id, event_type, symbols_json, hit_count, "
             + "channel, endpoint_id, endpoint_name, delivered, status_code, latency_ms, error_msg) "
@@ -86,8 +95,11 @@ public interface StrategyRadarMapper {
             + "endpoint_id AS endpointId, endpoint_name AS endpointName, delivered, "
             + "status_code AS statusCode, latency_ms AS latencyMs, error_msg AS errorMsg, "
             + "triggered_at AS triggeredAt "
-            + "FROM radar_trigger_log WHERE radar_id = #{radarId} ORDER BY id DESC LIMIT 50")
-    List<RadarTriggerLog> listLogs(@Param("radarId") String radarId);
+            + "FROM radar_trigger_log WHERE radar_id = #{radarId} ORDER BY id DESC "
+            + "LIMIT #{limit} OFFSET #{offset}")
+    List<RadarTriggerLog> listLogs(@Param("radarId") String radarId,
+                                   @Param("limit") int limit,
+                                   @Param("offset") int offset);
 
     @Select("SELECT id, radar_id AS radarId, user_id AS userId, event_type AS eventType, "
             + "symbols_json AS symbolsJson, hit_count AS hitCount, channel, "

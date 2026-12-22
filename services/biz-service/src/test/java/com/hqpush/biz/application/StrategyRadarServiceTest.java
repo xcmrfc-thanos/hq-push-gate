@@ -209,8 +209,9 @@ class StrategyRadarServiceTest {
     @Test
     void cooldownSkipsSymbolStillInCooldownWindow() {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
-        when(mapper.recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), eq("[{\"symbol\":\"600519\"}]"), eq(60)))
-                .thenReturn(1);
+        when(mapper.recentCoolingSymbols(eq("01900000-0000-7000-8000-000000000010"),
+                eq("radar_enter"), anyString(), eq(60)))
+                .thenReturn(List.of("600519"));
         AtomicInteger pushCalls = new AtomicInteger();
         StrategyRadarService svc = new StrategyRadarService(
                 mapper, null,
@@ -224,19 +225,22 @@ class StrategyRadarServiceTest {
         StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
         assertFalse(out.pushed());
         assertEquals(0, pushCalls.get());
-        verify(mapper).recentCooldownCount("01900000-0000-7000-8000-000000000010",
-                "[{\"symbol\":\"600519\"}]", 60);
+        ArgumentCaptor<String> arrayCap = ArgumentCaptor.forClass(String.class);
+        verify(mapper).recentCoolingSymbols(eq("01900000-0000-7000-8000-000000000010"),
+                eq("radar_enter"), arrayCap.capture(), eq(60));
+        assertTrue(arrayCap.getValue().contains("600519"));
         verify(mapper, never()).insertLog(any());
     }
 
     @Test
     void cooldownQueryUsesObjectArraySchemaAndRadarEnterEvent() throws Exception {
         Select sel = StrategyRadarMapper.class
-                .getMethod("recentCooldownCount", String.class, String.class, int.class)
+                .getMethod("recentCoolingSymbols", String.class, String.class, String.class, int.class)
                 .getAnnotation(Select.class);
         String sql = String.join(" ", sel.value());
-        assertTrue(sql.contains("event_type = 'radar_enter'"), sql);
-        assertTrue(sql.contains("symbols_json @> CAST(#{symbolJson} AS jsonb)"), sql);
+        assertTrue(sql.contains("event_type = #{eventType}"), sql);
+        assertTrue(sql.contains("jsonb_array_elements(l.symbols_json)"), sql);
+        assertTrue(sql.contains("(elem->>'symbol') = ANY(CAST(#{symbolsArray} AS text[]))"), sql);
 
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
         StrategyRadarService svc = new StrategyRadarService(
@@ -246,9 +250,10 @@ class StrategyRadarServiceTest {
         StrategyRadar r = sampleRadar("[]");
         r.setCooldownSec(60);
         svc.evaluate(r, false);
-        ArgumentCaptor<String> jsonCap = ArgumentCaptor.forClass(String.class);
-        verify(mapper).recentCooldownCount(eq("01900000-0000-7000-8000-000000000010"), jsonCap.capture(), eq(60));
-        assertEquals("[{\"symbol\":\"600519\"}]", jsonCap.getValue());
+        ArgumentCaptor<String> arrayCap = ArgumentCaptor.forClass(String.class);
+        verify(mapper).recentCoolingSymbols(eq("01900000-0000-7000-8000-000000000010"),
+                eq("radar_enter"), arrayCap.capture(), eq(60));
+        assertTrue(arrayCap.getValue().contains("600519"));
     }
 
     @Test
@@ -315,14 +320,151 @@ class StrategyRadarServiceTest {
     void createRejectsEndpointIdsNotOwnedOrDisabled() {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
         WebhookEndpointService epSvc = mock(WebhookEndpointService.class);
+        String foreign = "01900000-0000-7000-8000-000000000099";
         when(mapper.countByUser("u-1")).thenReturn(0);
-        when(epSvc.resolveOwnedEnabled(eq("u-1"), eq(List.of("ep-foreign")))).thenReturn(List.of());
+        when(epSvc.resolveOwnedEnabled(eq("u-1"), eq(List.of(foreign)))).thenReturn(List.of());
         StrategyRadarService svc = new StrategyRadarService(mapper, epSvc,
                 (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
         assertThrows(RuleService.BadRequestException.class, () ->
                 svc.create("u-1", "radar", "A_SHARE", "{}", null, null, 60,
-                        "webhook", List.of("ep-foreign"), false, 300));
+                        "webhook", List.of(foreign), false, 300));
         verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void createRejectsNonUuidEndpointIds() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        assertThrows(RuleService.BadRequestException.class, () ->
+                svc.create("u-1", "radar", "A_SHARE", "{}", null, null, 60,
+                        "webhook", List.of("ep-not-a-uuid"), false, 300));
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void createRejectsInvalidConditionAndFiltersJson() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        assertThrows(RuleService.BadRequestException.class, () ->
+                svc.create("u-1", "radar", "A_SHARE", "not-json", null, null, 60,
+                        "webhook", List.of(), false, 300));
+        assertThrows(RuleService.BadRequestException.class, () ->
+                svc.create("u-1", "radar", "A_SHARE", "{}", "[1,2]", null, 60,
+                        "webhook", List.of(), false, 300));
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void createLocksUserBeforeQuotaCountAndEnforcesQuota() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        when(mapper.countByUser("u-1")).thenReturn(20);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        assertThrows(RuleService.QuotaExceededException.class, () ->
+                svc.create("u-1", "radar", "A_SHARE", "{}", null, null, 60,
+                        "webhook", List.of(), false, 300));
+        var order = inOrder(mapper);
+        order.verify(mapper).lockUser("u-1");
+        order.verify(mapper).countByUser("u-1");
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void updateMergesFieldsAndValidatesJsonAndEndpointOwnership() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadar existing = sampleRadar("[]");
+        existing.setFiltersJson("{\"min\":1}");
+        when(mapper.findById(existing.getId())).thenReturn(existing);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        StrategyRadar updated = svc.update(existing.getUserId(), existing.getId(),
+                "新名称", null, "{\"type\":\"MA_BULL\"}", null, null,
+                120, null, List.of(), null, 90);
+        assertEquals("新名称", updated.getName());
+        assertEquals("A_SHARE", updated.getMarket());
+        assertEquals(120, updated.getIntervalSec());
+        assertEquals(90, updated.getCooldownSec());
+        verify(mapper).update(existing);
+
+        assertThrows(RuleService.BadRequestException.class, () ->
+                svc.update(existing.getUserId(), existing.getId(),
+                        "x", null, "bad-json", null, null, null, null, null, null, null));
+    }
+
+    @Test
+    void updateStatusAndDeletePassUserIdToMapper() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadar existing = sampleRadar("[]");
+        when(mapper.findById(existing.getId())).thenReturn(existing);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        svc.updateStatus(existing.getUserId(), existing.getId(), 0);
+        verify(mapper).updateStatus(existing.getId(), existing.getUserId(), 0);
+        svc.delete(existing.getUserId(), existing.getId());
+        verify(mapper).delete(existing.getId(), existing.getUserId());
+    }
+
+    @Test
+    void listLogsSupportsPaginationClamping() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadar existing = sampleRadar("[]");
+        when(mapper.findById(existing.getId())).thenReturn(existing);
+        StrategyRadarService svc = new StrategyRadarService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(), payload -> Map.of(), false);
+        svc.listLogs(existing.getUserId(), existing.getId(), 500, -3);
+        verify(mapper).listLogs(existing.getId(), 200, 0);
+        svc.listLogs(existing.getUserId(), existing.getId());
+        verify(mapper).listLogs(existing.getId(), 50, 0);
+    }
+
+    @Test
+    void allDispatchFailuresPreserveLastHitsJson() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "000858", "last", 140.0)),
+                payload -> Map.of("code", 50312, "msg", "down"),
+                false);
+        StrategyRadar r = sampleRadar("[\"600519\"]");
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertTrue(out.pushed());
+        assertFalse(out.delivered());
+        verify(mapper).updateRunStateKeepHits(r.getId(), 1);
+        verify(mapper, never()).updateRunState(eq(r.getId()), anyInt(), anyString());
+    }
+
+    @Test
+    void cooldownOnlyWrittenAfterSuccessfulDispatch() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        org.springframework.data.redis.core.StringRedisTemplate redis =
+                mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        when(redis.opsForValue()).thenReturn(mock(org.springframework.data.redis.core.ValueOperations.class));
+        StrategyRadarService svc = new StrategyRadarService(
+                mapper, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0)),
+                payload -> Map.of("code", 50312, "msg", "down"),
+                false, null, redis);
+        StrategyRadar r = sampleRadar("[]");
+        r.setCooldownSec(60);
+        StrategyRadarService.RunOutcome out = svc.evaluate(r, false);
+        assertFalse(out.delivered());
+        verify(redis, never()).executePipelined(any(org.springframework.data.redis.core.SessionCallback.class));
+
+        StrategyRadarMapper mapper2 = mock(StrategyRadarMapper.class);
+        org.springframework.data.redis.core.StringRedisTemplate redis2 =
+                mock(org.springframework.data.redis.core.StringRedisTemplate.class);
+        when(redis2.opsForValue()).thenReturn(mock(org.springframework.data.redis.core.ValueOperations.class));
+        StrategyRadarService ok = new StrategyRadarService(
+                mapper2, null,
+                (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519", "last", 1500.0)),
+                payload -> Map.of("code", 0, "data", Map.of("delivered", true, "status_code", 200)),
+                false, null, redis2);
+        StrategyRadar r2 = sampleRadar("[]");
+        r2.setCooldownSec(60);
+        ok.evaluate(r2, false);
+        verify(redis2).executePipelined(any(org.springframework.data.redis.core.SessionCallback.class));
     }
 
     @Test
