@@ -67,7 +67,15 @@ export const useUpdateHookEndpoint = () =>
 export const useDeleteHookEndpoint = () =>
   useInvalidatingMutation((id: string) => api.deleteHookEndpoint(id), [queryKeys.hookEndpoints()]);
 
-export const useTestHookEndpoint = () => useMutation({ mutationFn: (id: string) => api.testHookEndpoint(id) });
+export const useTestHookEndpoint = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.testHookEndpoint(id),
+    onSettled: async () => {
+      await qc.invalidateQueries({ queryKey: queryKeys.hookEndpoints() });
+    },
+  });
+};
 
 export const useDeveloperConfig = () =>
   useQuery({

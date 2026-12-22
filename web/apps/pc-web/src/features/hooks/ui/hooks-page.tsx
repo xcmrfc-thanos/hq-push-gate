@@ -3,7 +3,7 @@ import {
   marketLabel,
   type RadarTriggerLog,
   type StrategyRadar,
-  type WebhookEndpointInput,
+  type WebhookEndpointType,
   type WebhookEndpointView,
 } from "@hq/shared";
 import { errorMessage } from "@hq/web-core";
@@ -54,17 +54,28 @@ import {
   useUpdateWebhookBindings,
 } from "../api/hooks";
 import {
+  BATCH_WINDOW_OPTIONS,
   buildChannelDefaultOptions,
+  buildEndpointFormValues,
+  buildEndpointInputFromForm,
   buildEndpointUpdatePayload,
+  buildHookTemplatePreview,
   buildRadarUpdateInput,
   buildWebhookBindingPayload,
+  type EndpointFormValues,
   type ImBindingFormValues,
   isDeveloperConfigNotActivated,
   isWebhookBindingFieldDirty,
   parseEndpointIdsJson,
   parseRadarSymbols,
+  QUIET_HOURS_DEFAULT_END,
+  QUIET_HOURS_DEFAULT_START,
+  QUIET_HOURS_DEFAULT_TZ,
+  QUIET_HOURS_TZ_OPTIONS,
   type RadarEditFormValues,
+  summarizeEndpointHealth,
   validateHttpsHookUrl,
+  validateQuietHoursClock,
 } from "../lib/forms";
 
 const MARKETS_MAP = [
@@ -456,6 +467,82 @@ function RadarsTab() {
   );
 }
 
+function HookTemplatePreviewPanel({
+  endpointType,
+  templateBody,
+}: {
+  endpointType: WebhookEndpointType;
+  templateBody?: string;
+}) {
+  const preview = useMemo(() => buildHookTemplatePreview(endpointType, templateBody), [endpointType, templateBody]);
+  const pct = Number(preview.sample.pct);
+  const kindLabel =
+    preview.kind === "json"
+      ? preview.jsonValid
+        ? "最终 JSON"
+        : "非 JSON 文本"
+      : preview.kind === "feishu-card"
+        ? "飞书卡片"
+        : "Markdown";
+  return (
+    <div
+      data-testid="hook-template-preview"
+      style={{ border: "1px dashed #d9d9d9", borderRadius: 8, padding: 12, background: "#fafafa" }}
+    >
+      <Space size={6} wrap style={{ marginBottom: 8 }}>
+        <Typography.Text strong>{preview.title}</Typography.Text>
+        <Tag
+          color={
+            preview.kind === "json"
+              ? preview.jsonValid
+                ? "blue"
+                : "orange"
+              : preview.kind === "feishu-card"
+                ? "cyan"
+                : "purple"
+          }
+        >
+          {kindLabel}
+        </Tag>
+        {preview.isDefault && <Tag>默认模板</Tag>}
+      </Space>
+      <Space size={4} wrap style={{ marginBottom: 8 }}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          模拟样本：
+        </Typography.Text>
+        <Tag color="geekblue">{String(preview.sample.name)}</Tag>
+        <Tag>{String(preview.sample.symbol)}</Tag>
+        <Tag>现价 {String(preview.sample.price)}</Tag>
+        <Tag color={pct >= 0 ? "red" : "green"}>涨幅 {String(preview.sample.pct)}%</Tag>
+      </Space>
+      {preview.kind === "json" && !preview.jsonValid && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 8 }}
+          title="当前模板渲染结果不是合法 JSON，Webhook 将按纯文本发送"
+        />
+      )}
+      <pre
+        style={{
+          margin: 0,
+          padding: 10,
+          background: "#1f1f1f",
+          color: "#d9d9d9",
+          borderRadius: 6,
+          maxHeight: 220,
+          overflow: "auto",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word",
+          fontSize: 12,
+        }}
+      >
+        {preview.content || "（空模板无输出）"}
+      </pre>
+    </div>
+  );
+}
+
 function MultiEndpointsTab() {
   const notify = useNotify();
   const list = useHookEndpoints();
@@ -465,34 +552,44 @@ function MultiEndpointsTab() {
   const test = useTestHookEndpoint();
   const [editing, setEditing] = useState<WebhookEndpointView | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form] = Form.useForm<WebhookEndpointInput>();
+  const [form] = Form.useForm<EndpointFormValues>();
+  const watchedEndpointType = Form.useWatch("endpointType", form) ?? "webhook";
+  const watchedTemplateBody = Form.useWatch("templateBody", form) ?? "";
+  const quietHoursEnabled = Form.useWatch("quietHoursEnabled", form) === true;
 
   const openCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ endpointType: "webhook", tradingHoursOnly: false, enabled: true, clearSecret: false });
+    form.setFieldsValue({
+      name: "",
+      endpointType: "webhook",
+      url: "",
+      secret: "",
+      clearSecret: false,
+      templateBody: "",
+      tradingHoursOnly: false,
+      enabled: true,
+      batchWindowSec: 0,
+      quietHoursEnabled: false,
+      quietHoursStart: QUIET_HOURS_DEFAULT_START,
+      quietHoursEnd: QUIET_HOURS_DEFAULT_END,
+      quietHoursTz: QUIET_HOURS_DEFAULT_TZ,
+    });
     setModalOpen(true);
   };
 
   const openEdit = (ep: WebhookEndpointView) => {
     setEditing(ep);
-    form.setFieldsValue({
-      name: ep.name,
-      endpointType: ep.endpointType,
-      url: ep.url,
-      secret: "",
-      clearSecret: false,
-      templateBody: ep.templateBody,
-      tradingHoursOnly: ep.tradingHoursOnly,
-      enabled: ep.enabled,
-    });
+    form.resetFields();
+    form.setFieldsValue(buildEndpointFormValues(ep));
     setModalOpen(true);
   };
 
-  const onFinish = (v: WebhookEndpointInput) => {
+  const onFinish = (v: EndpointFormValues) => {
+    const input = buildEndpointInputFromForm(v);
     if (editing) {
       update.mutate(
-        { id: editing.id, input: buildEndpointUpdatePayload(v) },
+        { id: editing.id, input: buildEndpointUpdatePayload(input) },
         {
           onSuccess: () => {
             setModalOpen(false);
@@ -504,7 +601,7 @@ function MultiEndpointsTab() {
       return;
     }
     create.mutate(
-      { ...v, secret: v.secret?.trim() ? v.secret : undefined, clearSecret: undefined },
+      { ...input, secret: input.secret?.trim() ? input.secret : undefined, clearSecret: undefined },
       {
         onSuccess: () => {
           setModalOpen(false);
@@ -555,43 +652,73 @@ function MultiEndpointsTab() {
                 v ? <Tag color="purple">自定义模板</Tag> : <Typography.Text type="secondary">默认</Typography.Text>,
             },
             {
+              title: "健康度",
+              width: 185,
+              render: (_, ep) => {
+                const health = summarizeEndpointHealth(ep);
+                return (
+                  <Space size={4} wrap>
+                    <Tag color={health.color}>{health.label}</Tag>
+                    <Typography.Text
+                      type={health.status === "degraded" ? "danger" : "secondary"}
+                      style={{ fontSize: 12 }}
+                    >
+                      {health.failuresLabel}
+                    </Typography.Text>
+                    {health.status === "degraded" && health.lastErrorAt && (
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        最近失败 {new Date(health.lastErrorAt).toLocaleString()}
+                      </Typography.Text>
+                    )}
+                  </Space>
+                );
+              },
+            },
+            {
               title: "操作",
-              width: 220,
-              render: (_, ep) => (
-                <Space size={4}>
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    loading={test.isPending && test.variables === ep.id}
-                    onClick={() =>
-                      test.mutate(ep.id, {
-                        onSuccess: (r) =>
-                          notify.success(`端点测试通过（HTTP ${r.status_code ?? 200}，${r.latency_ms ?? 0}ms）`),
-                        onError: (e) => notify.error(e),
-                      })
-                    }
-                  >
-                    测试
-                  </Button>
-                  <Button size="small" onClick={() => openEdit(ep)}>
-                    编辑
-                  </Button>
-                  <Popconfirm
-                    title="删除该端点？"
-                    onConfirm={() =>
-                      remove.mutate(ep.id, {
-                        onSuccess: () => notify.success("已删除"),
-                        onError: (e) => notify.error(e),
-                      })
-                    }
-                  >
-                    <Button size="small" danger>
-                      删除
+              width: 245,
+              render: (_, ep) => {
+                const degraded = ep.healthStatus === "degraded";
+                return (
+                  <Space size={4}>
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      loading={test.isPending && test.variables === ep.id}
+                      onClick={() =>
+                        test.mutate(ep.id, {
+                          onSuccess: (r) =>
+                            notify.success(
+                              degraded
+                                ? `端点已恢复健康（HTTP ${r.status_code ?? 200}，${r.latency_ms ?? 0}ms）`
+                                : `端点测试通过（HTTP ${r.status_code ?? 200}，${r.latency_ms ?? 0}ms）`,
+                            ),
+                          onError: (e) => notify.error(e),
+                        })
+                      }
+                    >
+                      {degraded ? "测试恢复" : "测试"}
                     </Button>
-                  </Popconfirm>
-                </Space>
-              ),
+                    <Button size="small" onClick={() => openEdit(ep)}>
+                      编辑
+                    </Button>
+                    <Popconfirm
+                      title="删除该端点？"
+                      onConfirm={() =>
+                        remove.mutate(ep.id, {
+                          onSuccess: () => notify.success("已删除"),
+                          onError: (e) => notify.error(e),
+                        })
+                      }
+                    >
+                      <Button size="small" danger>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  </Space>
+                );
+              },
             },
           ]}
         />
@@ -603,9 +730,9 @@ function MultiEndpointsTab() {
         onCancel={() => setModalOpen(false)}
         onOk={() => form.submit()}
         confirmLoading={create.isPending || update.isPending}
-        width={600}
+        width={680}
       >
-        <Form<WebhookEndpointInput> form={form} layout="vertical" onFinish={onFinish}>
+        <Form<EndpointFormValues> form={form} layout="vertical" onFinish={onFinish}>
           <Form.Item name="name" label="端点名称" rules={[{ required: true, message: "请输入端点名称" }]}>
             <Input maxLength={64} placeholder="如：主升浪飞书群 / 本地量化 Webhook" />
           </Form.Item>
@@ -649,6 +776,62 @@ function MultiEndpointsTab() {
               maxLength={4000}
               placeholder={"【{{radar_name}}】{{trigger_time}} 新入池 {{count}} 只：\n{{symbols_text}}"}
             />
+          </Form.Item>
+          <Form.Item label="Webhook 模板实时预览">
+            <HookTemplatePreviewPanel endpointType={watchedEndpointType} templateBody={watchedTemplateBody} />
+          </Form.Item>
+          <Typography.Text strong>静默时段（Quiet Hours DND）</Typography.Text>
+          <Form.Item
+            name="quietHoursEnabled"
+            label="启用静默时段"
+            valuePropName="checked"
+            extra="静默期内仅跳过该端点的外部推送，其余端点不受影响；支持跨午夜如 22:00 至次日 08:00"
+          >
+            <Switch />
+          </Form.Item>
+          {quietHoursEnabled && (
+            <Space size={12} wrap align="start">
+              <Form.Item
+                name="quietHoursStart"
+                label="静默开始时间"
+                rules={[
+                  {
+                    validator: async (_, value?: string) => {
+                      if (!form.getFieldValue("quietHoursEnabled")) return;
+                      const err = validateQuietHoursClock(value);
+                      if (err) throw new Error(err);
+                    },
+                  },
+                ]}
+              >
+                <Input maxLength={5} placeholder="22:00" style={{ width: 120 }} />
+              </Form.Item>
+              <Form.Item
+                name="quietHoursEnd"
+                label="静默结束时间"
+                rules={[
+                  {
+                    validator: async (_, value?: string) => {
+                      if (!form.getFieldValue("quietHoursEnabled")) return;
+                      const err = validateQuietHoursClock(value);
+                      if (err) throw new Error(err);
+                    },
+                  },
+                ]}
+              >
+                <Input maxLength={5} placeholder="08:00" style={{ width: 120 }} />
+              </Form.Item>
+              <Form.Item name="quietHoursTz" label="静默时区" rules={[{ required: true, message: "请选择时区" }]}>
+                <Select showSearch style={{ width: 210 }} options={QUIET_HOURS_TZ_OPTIONS} />
+              </Form.Item>
+            </Space>
+          )}
+          <Form.Item
+            name="batchWindowSec"
+            label="短窗口聚合秒数（Batch Digest）"
+            extra="窗口内发往同一端点的多条告警合并为一条推送；0 表示即时推送不聚合"
+          >
+            <Select style={{ width: 220 }} options={BATCH_WINDOW_OPTIONS} />
           </Form.Item>
           <Space size={24}>
             <Form.Item name="tradingHoursOnly" label="仅交易时段推送" valuePropName="checked">
