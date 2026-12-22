@@ -238,6 +238,40 @@ class PrivacyServiceTest {
     }
 
     @Test
+    void deleteAccountWritesUserDeleteOutboxAndMarksPublishedOnNotifySuccess() {
+        stubDeleteHappyPath();
+
+        Map<String, Object> deleted = svc.deleteAccount(UID);
+        assertEquals(1, deleted.get("user_data_delete_outbox"));
+
+        verify(jdbc).update(contains("INSERT INTO outbox_event"), eq(UID),
+                eq("user-delete:" + UID), eq("{\"user_id\":\"" + UID + "\"}"));
+        ArgumentCaptor<String> sqlCap = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(sqlCap.capture(), eq(UID), eq("user-delete:" + UID),
+                eq("{\"user_id\":\"" + UID + "\"}"));
+        String sql = sqlCap.getValue();
+        assertTrue(sql.contains("'USER'"), sql);
+        assertTrue(sql.contains("'USER_DATA_DELETE'"), sql);
+        assertTrue(sql.contains("ON CONFLICT (event_key) DO NOTHING"), sql);
+        verify(jdbc).update(contains("UPDATE outbox_event SET status = 'PUBLISHED'"),
+                eq("user-delete:" + UID));
+    }
+
+    @Test
+    void deleteAccountLeavesUserDeleteOutboxPendingWhenNotifyFails() {
+        PrivacyService strict = new PrivacyService(jdbc, tokens, vipCache, notify, true,
+                new ObjectMapper(), redis, Runnable::run);
+        stubDeleteHappyPath();
+        when(notify.deleteUserData(UID)).thenThrow(new RuntimeException("notify down"));
+
+        assertDoesNotThrow(() -> strict.deleteAccount(UID));
+        verify(jdbc).update(contains("INSERT INTO outbox_event"), eq(UID),
+                eq("user-delete:" + UID), eq("{\"user_id\":\"" + UID + "\"}"));
+        verify(jdbc, never()).update(contains("UPDATE outbox_event SET status = 'PUBLISHED'"),
+                any(Object[].class));
+    }
+
+    @Test
     void deleteUnknownAccountRejected() {
         when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(0);
         assertThrows(RuleService.NotFoundException.class, () -> svc.deleteAccount(UID));

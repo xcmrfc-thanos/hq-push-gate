@@ -130,6 +130,12 @@ class TokenServiceTest {
     }
 
     @Test
+    void clearDisabledDeletesDisabledTombstone() {
+        tokens.clearDisabled(UID);
+        verify(redis).delete("auth:disabled:" + UID);
+    }
+
+    @Test
     void containerObjectMapperConstructorVerifiesAccessToken() {
         TokenService injected = new TokenService("test-jwt-secret-0123456789abcdef", "k1", "",
                 "", "k0", "hqweb-key", "dev", redis, new ObjectMapper());

@@ -77,6 +77,43 @@ public class AdminController {
         return ResponseEntity.ok(out);
     }
 
+    /** 管理端用户治理列表（关键词/状态/分页）。 */
+    @GetMapping("/users")
+    public ResponseEntity<Map<String, Object>> listUsers(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Internal-Token", required = false) String token,
+            @RequestParam(value = "keyword", required = false) String keyword,
+            @RequestParam(value = "status", required = false) Integer status,
+            @RequestParam(value = "limit", defaultValue = "20") int limit,
+            @RequestParam(value = "offset", defaultValue = "0") int offset) {
+        authenticate(authorization, token);
+        return ResponseEntity.ok(ApiResult.ok(admin.listUsers(keyword, status, limit, offset)));
+    }
+
+    /** 管理端禁用账号（status=0 + 吊销令牌/禁用墓碑 + 审计）。 */
+    @PostMapping("/users/{id}/disable")
+    public ResponseEntity<Map<String, Object>> disableUser(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Internal-Token", required = false) String token,
+            @PathVariable("id") String id) {
+        AdminGuard.Principal p = authenticate(authorization, token);
+        Map<String, Object> out = admin.disableUser(id);
+        audit.insert(p.operator(), "disable_user", "user", id, "status=0");
+        return ResponseEntity.ok(ApiResult.ok(out));
+    }
+
+    /** 管理端启用账号（status=1 + 清除禁用墓碑 + 审计）。 */
+    @PostMapping("/users/{id}/enable")
+    public ResponseEntity<Map<String, Object>> enableUser(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Internal-Token", required = false) String token,
+            @PathVariable("id") String id) {
+        AdminGuard.Principal p = authenticate(authorization, token);
+        Map<String, Object> out = admin.enableUser(id);
+        audit.insert(p.operator(), "enable_user", "user", id, "status=1");
+        return ResponseEntity.ok(ApiResult.ok(out));
+    }
+
     /** 批量造压测用户。 */
     @PostMapping("/bench/users")
     public ResponseEntity<Map<String, Object>> users(

@@ -69,6 +69,48 @@ class AdminControllerTest {
     }
 
     @Test
+    void listUsersRequiresAdminAndPassesFilters() {
+        AdminService admin = mock(AdminService.class);
+        AuditMapper audit = mock(AuditMapper.class);
+        when(admin.listUsers("alice", 0, 20, 40)).thenReturn(List.of(Map.of("id", "u1", "status", 0)));
+        AdminController c = controller(admin, guardAllowingAdmin(), audit, false);
+
+        ResponseEntity<Map<String, Object>> resp = c.listUsers(null, "tok", "alice", 0, 20, 40);
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals(0, resp.getBody().get("code"));
+        assertEquals(List.of(Map.of("id", "u1", "status", 0)), resp.getBody().get("data"));
+        verify(admin).listUsers("alice", 0, 20, 40);
+    }
+
+    @Test
+    void disableUserUpdatesStatusRevokesAndAudits() {
+        AdminService admin = mock(AdminService.class);
+        AuditMapper audit = mock(AuditMapper.class);
+        when(admin.disableUser("u1")).thenReturn(Map.of("id", "u1", "status", 0));
+        AdminController c = controller(admin, guardAllowingAdmin(), audit, false);
+
+        ResponseEntity<Map<String, Object>> resp = c.disableUser(null, "tok", "u1");
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals(0, resp.getBody().get("code"));
+        verify(admin).disableUser("u1");
+        verify(audit).insert("alice", "disable_user", "user", "u1", "status=0");
+    }
+
+    @Test
+    void enableUserUpdatesStatusClearsTombstoneAndAudits() {
+        AdminService admin = mock(AdminService.class);
+        AuditMapper audit = mock(AuditMapper.class);
+        when(admin.enableUser("u1")).thenReturn(Map.of("id", "u1", "status", 1));
+        AdminController c = controller(admin, guardAllowingAdmin(), audit, false);
+
+        ResponseEntity<Map<String, Object>> resp = c.enableUser(null, "tok", "u1");
+        assertEquals(HttpStatus.OK, resp.getStatusCode());
+        assertEquals(0, resp.getBody().get("code"));
+        verify(admin).enableUser("u1");
+        verify(audit).insert("alice", "enable_user", "user", "u1", "status=1");
+    }
+
+    @Test
     void usersSafelyConvertsCountAndClampsRange() {
         AdminService admin = mock(AdminService.class);
         AuditMapper audit = mock(AuditMapper.class);

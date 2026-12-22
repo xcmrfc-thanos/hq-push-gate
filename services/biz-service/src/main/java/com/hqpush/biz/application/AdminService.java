@@ -1,6 +1,8 @@
 package com.hqpush.biz.application;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hqpush.biz.domain.UserMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -25,22 +27,64 @@ public class AdminService {
     private final JdbcTemplate jdbc;
     private final RestClient ck;
     private final ObjectMapper objectMapper;
+    private final UserMapper users;
+    private final TokenService tokens;
 
+    @Autowired
     public AdminService(@Qualifier("gatewayRestClient") RestClient gateway,
                         InternalTokenService internalTokens,
                         DataSource dataSource,
                         @Qualifier("ckRestClient") RestClient ck,
-                        ObjectMapper objectMapper) {
+                        ObjectMapper objectMapper,
+                        UserMapper users,
+                        TokenService tokens) {
         this.gateway = gateway;
         this.internalTokens = internalTokens;
         this.jdbc = new JdbcTemplate(dataSource);
         this.ck = ck;
         this.objectMapper = objectMapper;
+        this.users = users;
+        this.tokens = tokens;
+    }
+
+    /** 兼容旧 5 参构造（仅压测/观测能力）。 */
+    public AdminService(RestClient gateway, InternalTokenService internalTokens, DataSource dataSource,
+                        RestClient ck, ObjectMapper objectMapper) {
+        this(gateway, internalTokens, dataSource, ck, objectMapper, null, null);
     }
 
     /** 校验内部令牌（恒时比较，兼容轮换期旧令牌）。 */
     public boolean tokenOk(String token) {
         return internalTokens.matches(token);
+    }
+
+
+    /** 管理端用户列表（关键词/状态/分页；limit 限制 1..200，offset >= 0）。 */
+    public List<Map<String, Object>> listUsers(String keyword, Integer status, int limit, int offset) {
+        int safeLimit = Math.min(Math.max(limit, 1), 200);
+        int safeOffset = Math.max(offset, 0);
+        String kw = keyword == null || keyword.isBlank() ? null : keyword.trim();
+        return users.listUsers(kw, status, safeLimit, safeOffset);
+    }
+
+    /** 管理端禁用账号：status=0 并吊销会话/写 auth:disabled 墓碑。 */
+    public Map<String, Object> disableUser(String userId) {
+        int updated = users.updateStatus(userId, 0);
+        if (updated == 0) {
+            throw new RuleService.NotFoundException("user not found");
+        }
+        tokens.revokeAllForDisabled(userId);
+        return Map.of("id", userId, "status", 0);
+    }
+
+    /** 管理端启用账号：status=1 并清除 auth:disabled 墓碑。 */
+    public Map<String, Object> enableUser(String userId) {
+        int updated = users.updateStatus(userId, 1);
+        if (updated == 0) {
+            throw new RuleService.NotFoundException("user not found");
+        }
+        tokens.clearDisabled(userId);
+        return Map.of("id", userId, "status", 1);
     }
 
     /** 模拟源调压：代理 hq-gateway /internal/bench/tick-source。 */

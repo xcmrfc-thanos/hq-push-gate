@@ -259,6 +259,11 @@ public class TokenService {
         redis.opsForValue().set(PREFIX_USER_DISABLED + uid, "1", accessTtl);
     }
 
+    /** 账号解禁：删除禁用墓碑（refresh 已在禁用时吊销，用户需重新登录换发会话）。 */
+    public void clearDisabled(String uid) {
+        redis.delete(PREFIX_USER_DISABLED + uid);
+    }
+
     /** 账号删除/禁用墓碑检查（任一命中即拒绝）。 */
     private boolean isBlocked(String uid) {
         return Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))

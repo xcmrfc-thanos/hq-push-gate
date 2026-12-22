@@ -266,6 +266,16 @@ public class PrivacyService {
             }
         }
         deleted.put("outbox_event", outboxWrites);
+        // 注销跨服务补偿持久 Outbox：本地事务内与删除同提交，notify 快速清理失败时由 outbox-publisher 重试。
+        ObjectNode userDeletePayload = om.createObjectNode().put("user_id", userId);
+        String userDeleteKey = "user-delete:" + userId;
+        int userDeleteOutbox = jdbc.update(
+                "INSERT INTO outbox_event (aggregate_type, aggregate_id, event_type, event_key, payload, "
+                        + "status, retry_count, next_retry_at) "
+                        + "VALUES ('USER', ?, 'USER_DATA_DELETE', ?, CAST(? AS jsonb), 'PENDING', 0, NOW()) "
+                        + "ON CONFLICT (event_key) DO NOTHING",
+                userId, userDeleteKey, userDeletePayload.toString());
+        deleted.put("user_data_delete_outbox", userDeleteOutbox);
         deleted.put("radar_trigger_log", jdbc.update(
                 "DELETE FROM radar_trigger_log WHERE user_id = ?", userId));
         deleted.put("strategy_radar", jdbc.update(
@@ -319,6 +329,7 @@ public class PrivacyService {
     private void compensateNotifyDelete(String userId) {
         try {
             notifyClient.deleteUserData(userId);
+            markUserDeleteOutboxPublished(userId);
         } catch (Exception e) {
             if (notifyRequired) {
                 log.error("ALERT notify user-data deletion compensation failed (uid={}) retry required: {}",
@@ -327,6 +338,18 @@ public class PrivacyService {
                 log.warn("notify user-data deletion compensation failed (uid={}): {}",
                         userId, e.getClass().getSimpleName());
             }
+        }
+    }
+
+    /** 快速清理 notify 成功后直接将 USER_DATA_DELETE Outbox 标为已发布（失败则由 outbox-publisher 重试）。 */
+    private void markUserDeleteOutboxPublished(String userId) {
+        try {
+            jdbc.update("UPDATE outbox_event SET status = 'PUBLISHED', published_at = NOW() "
+                            + "WHERE event_key = ? AND event_type = 'USER_DATA_DELETE' AND status = 'PENDING'",
+                    "user-delete:" + userId);
+        } catch (Exception e) {
+            log.warn("mark USER_DATA_DELETE outbox published failed, publisher will retry (uid={}): {}",
+                    userId, e.getClass().getSimpleName());
         }
     }
 
