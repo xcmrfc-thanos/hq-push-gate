@@ -19,6 +19,7 @@ const META: AIMeta = {
   },
   query_types: [
     { type: "MA_BULL", label: "均线多头", rule_type: "", scope: "daily", fields: [] },
+    { type: "ABOVE_MA", label: "站上均线", rule_type: "", scope: "daily", fields: [] },
     {
       type: "PCT_CHANGE",
       label: "涨跌幅",
@@ -43,6 +44,11 @@ const DAILY_RESP: AIQueryResp = {
       pct: 1.5,
       volume: 100000,
       amount: 1.02e8,
+      pe_ttm: 5.24,
+      market_cap: 3.2e11,
+      main_net_inflow: 1.2e8,
+      rsi14: 56.74,
+      consec_up_days: 3,
       hit_reason: "MA5>MA10",
     },
   ],
@@ -62,10 +68,19 @@ const DAILY_RESP: AIQueryResp = {
   condition_version: 2,
 };
 
+const PREVIEW = {
+  days: 30,
+  avg_daily: 12.5,
+  max_daily: 20,
+  min_daily: 3,
+  recent: [{ date: "2026-01-02", hits: 12 }],
+};
+
 const mocks = vi.hoisted(() => ({
   aiMeta: vi.fn(),
   aiChat: vi.fn(),
   aiScreen: vi.fn(),
+  aiPreviewFrequency: vi.fn(),
   createRadar: vi.fn(async (input: unknown) => input),
   createRule: vi.fn(async (input: unknown) => input),
 }));
@@ -79,6 +94,7 @@ vi.mock("@/shared/api", () => ({
     aiMeta: (...args: unknown[]) => mocks.aiMeta(...args),
     aiChat: (...args: unknown[]) => mocks.aiChat(...args),
     aiScreen: (...args: unknown[]) => mocks.aiScreen(...args),
+    aiPreviewFrequency: (...args: unknown[]) => mocks.aiPreviewFrequency(...args),
     createRadar: (input: unknown) => mocks.createRadar(input),
     createRule: (input: unknown) => mocks.createRule(input),
   },
@@ -102,6 +118,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
   it("走 api.aiChat 展示盘面总结/筛选器，日频结果禁用订阅并可保存为策略雷达", async () => {
     mocks.aiMeta.mockResolvedValue(META);
     mocks.aiChat.mockResolvedValue(DAILY_RESP);
+    mocks.aiPreviewFrequency.mockResolvedValue(PREVIEW);
 
     const { container } = renderScreener();
     await screen.findByText("积木条件（可选微调）");
@@ -121,6 +138,11 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
     });
     expect(screen.getByText("客观盘面汇总，不构成投资建议")).toBeTruthy();
     expect(screen.getByText(/均线多头 1 只/)).toBeTruthy();
+    expect(screen.getByText("PE 5.2")).toBeTruthy();
+    expect(screen.getByText("市值 3200.00亿元")).toBeTruthy();
+    expect(screen.getByText("主力净流入 +1.20亿元")).toBeTruthy();
+    expect(screen.getByText("RSI14 56.7")).toBeTruthy();
+    expect(screen.getByText("连涨 3 天")).toBeTruthy();
     expect(screen.getAllByText("含日频指标，仅支持策略雷达").length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "订阅" })).toBeNull();
     expect(screen.getByText("仅雷达")).toBeTruthy();
@@ -140,8 +162,18 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
       }),
     );
 
-    // 保存为策略雷达弹窗 → api.createRadar
+    // 保存为策略雷达弹窗 → 近 30 天频次预览 + api.createRadar
     fireEvent.click(screen.getByRole("button", { name: "保存为策略雷达" }));
+    await waitFor(() =>
+      expect(mocks.aiPreviewFrequency).toHaveBeenCalledWith({
+        condition: { type: "MA_BULL" },
+        filters: { exclude_st: true, boards: ["MAIN"] },
+        market: "A_SHARE",
+        days: 30,
+      }),
+    );
+    expect(await screen.findByText(/近 30 天日均命中/)).toBeTruthy();
+    expect(screen.getByText("12.5")).toBeTruthy();
     const saveButtons = await screen.findAllByRole("button", { name: "保存" });
     fireEvent.click(saveButtons[saveButtons.length - 1] as HTMLButtonElement);
     await waitFor(() =>
@@ -156,6 +188,43 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
         tradingHoursOnly: true,
       }),
     );
+  });
+
+  it("顶部精选策略模板一键选股并支持撤回上一轮", async () => {
+    mocks.aiMeta.mockResolvedValue(META);
+    mocks.aiChat.mockResolvedValue(DAILY_RESP);
+    mocks.aiPreviewFrequency.mockResolvedValue(PREVIEW);
+    mocks.aiScreen.mockResolvedValue({
+      ...DAILY_RESP,
+      condition: { type: "ABOVE_MA", period: 20 },
+      filters: { pe_max: 20, roe_min: 15, exclude_st: true },
+      sort_by: "roe_desc",
+    });
+
+    const { container } = renderScreener();
+    await screen.findByText("积木条件（可选微调）");
+    expect(screen.getByText("趋势多头放量")).toBeTruthy();
+    expect(screen.getByText("涨停强势股")).toBeTruthy();
+
+    const input = container.querySelector('input[placeholder^="AI 选股"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "均线多头" } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 选股" }));
+    await screen.findByText(/条件：均线多头排列/);
+
+    fireEvent.click(screen.getByText("低估值高 ROE 蓝筹"));
+    await waitFor(() =>
+      expect(mocks.aiScreen).toHaveBeenCalledWith({ type: "ABOVE_MA", period: 20 }, 20, {
+        market: "A_SHARE",
+        sortBy: "roe_desc",
+        filters: { pe_max: 20, roe_min: 15, exclude_st: true },
+      }),
+    );
+    await screen.findByText(/条件：站上 20 日均线/);
+
+    fireEvent.click(screen.getByRole("button", { name: "撤回上一轮" }));
+    await waitFor(() => expect(screen.getByText(/条件：均线多头排列/)).toBeTruthy());
+    expect(screen.getByText("PE 5.2")).toBeTruthy();
+    expect(mocks.aiChat).toHaveBeenCalledTimes(1);
   });
 
   it("市场切换为港股后按当前条件重新选股", async () => {

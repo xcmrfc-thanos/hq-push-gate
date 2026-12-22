@@ -11,6 +11,8 @@ import {
   isUnknownCondition,
   MARKETS,
   marketLabel,
+  SCREENER_TEMPLATES,
+  type ScreenerTemplate,
   type ScreenFilters,
   validateCondition,
 } from "@hq/shared";
@@ -35,6 +37,7 @@ import { api } from "@/shared/api";
 import { PctText } from "@/shared/ui/pct-text";
 import { toast } from "@/shared/ui/toast";
 import { compileDrafts, type LeafDraft } from "../lib/compile";
+import { describeResultBadges } from "../lib/result-badges";
 import { describeScreenFilters } from "../lib/screen-filters";
 
 const RESULT_LIMIT = 20;
@@ -86,6 +89,16 @@ interface ScreenInput {
   sortBy: string;
 }
 
+interface ScreenSnapshot {
+  cond: CondNode | null;
+  filters: ScreenFilters;
+  market: string;
+  sortBy: string;
+  result: AIQueryResp | null;
+  turns: string[];
+  explain: string | null;
+}
+
 /** H5 AI 选股工作台：多轮对话式选股（api.aiChat）+ 市场切换 + 筛选器 + 客观盘面总结；
  * 日频指标结果禁用单票订阅并引导一键「保存为策略雷达」（api.createRadar），消除死胡同断层。 */
 export function ScreenerPage() {
@@ -106,6 +119,7 @@ export function ScreenerPage() {
   const [radarInterval, setRadarInterval] = useState("60");
   const [radarChannel, setRadarChannel] = useState("webhook");
   const [radarTradingHours, setRadarTradingHours] = useState(true);
+  const [history, setHistory] = useState<ScreenSnapshot[]>([]);
 
   const chat = useMutation({
     mutationFn: (arg: ChatTurnInput) =>
@@ -132,6 +146,24 @@ export function ScreenerPage() {
     [queryKeys.radars()],
   );
 
+  const pushHistory = (snap: ScreenSnapshot) => setHistory((prev) => [...prev.slice(-9), snap]);
+  const radarNode = result ? ((cond ?? result.condition) as CondNode) : null;
+  const radarFilters = result?.filters ?? filters;
+  const radarMarket = result?.market ?? market;
+  const previewQuery = useQuery({
+    queryKey: ["ai", "preview-frequency", 30, radarNode, radarFilters, radarMarket],
+    enabled: radarOpen && radarNode !== null,
+    queryFn: () => {
+      if (!radarNode) return Promise.reject(new Error("no condition"));
+      return api.aiPreviewFrequency({
+        condition: radarNode,
+        ...(Object.keys(radarFilters).length > 0 ? { filters: radarFilters } : {}),
+        market: radarMarket,
+        days: 30,
+      });
+    },
+  });
+
   const types = meta.data?.query_types ?? [];
   const items = drafts ?? (types[0] ? [{ meta: types[0], values: {} }] : []);
   const sortOptions = meta.data?.sort_options ?? FALLBACK_SORTS;
@@ -146,23 +178,36 @@ export function ScreenerPage() {
     if (item) patch(idx, { values: { ...item.values, [name]: v } });
   };
 
-  const runScreen = (node: CondNode | null, nextSort = sortBy, nextMarket = market, nextFilters = filters) => {
+  const runScreen = (
+    node: CondNode | null,
+    nextSort = sortBy,
+    nextMarket = market,
+    nextFilters = filters,
+    opts?: { commitFilters?: boolean },
+  ) => {
     if (!node) return toast.info("先添加至少一个条件");
     if (!meta.data) return;
     const problems = validateCondition(node, meta.data);
     if (problems.length > 0) return toast.info(problems[0] ?? "条件不完整");
+    const before: ScreenSnapshot = { cond, filters, market, sortBy, result, turns, explain };
     setExplain(null);
     screen.mutate(
       { condition: node, filters: nextFilters, market: nextMarket, sortBy: nextSort },
       {
         onSuccess: (r) => {
+          pushHistory(before);
+          if (opts?.commitFilters) setFilters(nextFilters);
           setResult(r);
           setCond(r.condition);
-          if (r.sort_by) setSortBy(r.sort_by);
+          setSortBy(r.sort_by ?? nextSort);
         },
         onError: (e) => toast.error(e),
       },
     );
+  };
+
+  const applyTemplate = (t: ScreenerTemplate) => {
+    runScreen(t.condition, t.sortBy, market, t.filters ?? {}, { commitFilters: true });
   };
 
   const run = () => {
@@ -175,6 +220,7 @@ export function ScreenerPage() {
     if (chat.isPending) return;
     const q = (inputText ?? nl).trim();
     if (!q) return toast.info("输入选股要求或追问，如「去掉ST」「按成交额排」");
+    const before: ScreenSnapshot = { cond, filters, market, sortBy, result, turns, explain };
     chat.mutate(
       { q, prevCondition: cond, prevFilters: filters, prevSortBy: sortBy, market },
       {
@@ -188,6 +234,7 @@ export function ScreenerPage() {
             setExplain(r.explain || fallback);
             return;
           }
+          pushHistory(before);
           setExplain(null);
           setCond(r.condition);
           setFilters(r.filters ?? {});
@@ -208,6 +255,21 @@ export function ScreenerPage() {
     setTurns([]);
     setExplain(null);
     setResult(null);
+    setNl("");
+    setHistory([]);
+  };
+
+  const undoLastTurn = () => {
+    const prev = history[history.length - 1];
+    if (!prev) return;
+    setHistory((h) => h.slice(0, -1));
+    setCond(prev.cond);
+    setFilters(prev.filters);
+    setMarket(prev.market);
+    setSortBy(prev.sortBy);
+    setResult(prev.result);
+    setTurns(prev.turns);
+    setExplain(prev.explain);
     setNl("");
   };
 
@@ -287,6 +349,25 @@ export function ScreenerPage() {
 
   return (
     <div style={{ padding: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+        <span style={{ fontSize: 12, color: "#666" }}>精选策略模板</span>
+        <Button size="mini" fill="outline" disabled={history.length === 0} onClick={undoLastTurn}>
+          撤回上一轮
+        </Button>
+      </div>
+      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 4, marginBottom: 8 }}>
+        {SCREENER_TEMPLATES.map((t) => (
+          <Tag
+            key={t.id}
+            color="primary"
+            fill="outline"
+            style={{ flexShrink: 0, whiteSpace: "nowrap" }}
+            onClick={() => applyTemplate(t)}
+          >
+            {t.name}
+          </Tag>
+        ))}
+      </div>
       <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
         <Input
           placeholder={cond ? "多轮追问：如「去掉ST」「按成交额排」" : "AI 选股/问答：如 涨幅>3%且成交额>1亿"}
@@ -547,39 +628,53 @@ export function ScreenerPage() {
             </div>
           )}
           <List>
-            {result.symbols.map((r) => (
-              <List.Item
-                key={r.symbol}
-                extra={
-                  resultHasDaily ? (
-                    <Tag color="default" fill="outline">
-                      仅雷达
-                    </Tag>
-                  ) : (
-                    <Button
-                      size="mini"
-                      color="primary"
-                      fill="outline"
-                      loading={createRule.isPending && createRule.variables?.symbol === r.symbol}
-                      onClick={() => subscribe(r.symbol)}
-                    >
-                      订阅
-                    </Button>
-                  )
-                }
-                description={
-                  <>
-                    价 {fmtPrice(r.last)}｜涨跌 <PctText value={r.pct} />
-                    {typeof r.amount === "number" && r.amount > 0 ? `｜额 ${fmtVol(r.amount)}元` : ""}｜量{" "}
-                    {fmtVol(r.volume)}
-                    {r.hit_reason ? `｜${r.hit_reason}` : ""}
-                  </>
-                }
-              >
-                {r.symbol}
-                {r.name ? ` ${r.name}` : ""}
-              </List.Item>
-            ))}
+            {result.symbols.map((r) => {
+              const badges = describeResultBadges(r);
+              return (
+                <List.Item
+                  key={r.symbol}
+                  extra={
+                    resultHasDaily ? (
+                      <Tag color="default" fill="outline">
+                        仅雷达
+                      </Tag>
+                    ) : (
+                      <Button
+                        size="mini"
+                        color="primary"
+                        fill="outline"
+                        loading={createRule.isPending && createRule.variables?.symbol === r.symbol}
+                        onClick={() => subscribe(r.symbol)}
+                      >
+                        订阅
+                      </Button>
+                    )
+                  }
+                  description={
+                    <>
+                      <div>
+                        价 {fmtPrice(r.last)}｜涨跌 <PctText value={r.pct} />
+                        {typeof r.amount === "number" && r.amount > 0 ? `｜额 ${fmtVol(r.amount)}元` : ""}｜量{" "}
+                        {fmtVol(r.volume)}
+                        {r.hit_reason ? `｜${r.hit_reason}` : ""}
+                      </div>
+                      {badges.length > 0 && (
+                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                          {badges.map((b) => (
+                            <Tag key={b.key} fill="outline" style={{ fontSize: 11 }}>
+                              {b.label}
+                            </Tag>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  }
+                >
+                  {r.symbol}
+                  {r.name ? ` ${r.name}` : ""}
+                </List.Item>
+              );
+            })}
           </List>
           {result.symbols.length === 0 && <div className="empty-hint">没有匹配的标的</div>}
         </>
@@ -604,6 +699,32 @@ export function ScreenerPage() {
         bodyStyle={{ borderTopLeftRadius: 12, borderTopRightRadius: 12, padding: 16 }}
       >
         <h3 style={{ marginTop: 0, marginBottom: 12 }}>保存为策略雷达</h3>
+        <div
+          style={{
+            marginBottom: 12,
+            padding: "8px 10px",
+            background: "#f7f8fa",
+            borderRadius: 8,
+            fontSize: 12,
+            color: "#555",
+          }}
+        >
+          {previewQuery.isFetching ? (
+            "正在评估近 30 天命中频次…"
+          ) : previewQuery.data ? (
+            <>
+              近 30 天日均命中 <strong>{previewQuery.data.avg_daily}</strong> 只（最高 {previewQuery.data.max_daily} /
+              最低 {previewQuery.data.min_daily}）
+              {previewQuery.data.note ? (
+                <div style={{ marginTop: 2, color: "#888" }}>{previewQuery.data.note}</div>
+              ) : null}
+            </>
+          ) : previewQuery.isError ? (
+            "频次预览暂不可用"
+          ) : (
+            "打开后将评估近 30 天命中频次"
+          )}
+        </div>
         <div style={{ fontSize: 12, color: "#666", marginBottom: 4 }}>雷达名称</div>
         <Input value={radarName} onChange={setRadarName} maxLength={64} placeholder="如：主板均线多头放量雷达" />
         <div style={{ fontSize: 12, color: "#666", margin: "12px 0 4px" }}>全市场扫描间隔</div>
