@@ -114,11 +114,17 @@ func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte
 }
 
 // traceHeaders 将 context 中的 trace_id 追加为消息头（X-Trace-Id + W3C traceparent，已有不覆盖）。
+// 当 context 未显式携带自研 trace_id 但存在有效 OTel SpanContext 时，从其兜底提取 trace_id 与 traceparent。
 // 返回新切片，绝不复用或修改调用方传入的切片底层数组。
 func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 	id := obs.TraceFromCtx(ctx)
+	sc := trace.SpanContextFromContext(ctx)
+	hasValidSC := sc.IsValid()
 	if id == "" {
-		return hdrs
+		if !hasValidSC {
+			return hdrs
+		}
+		id = sc.TraceID().String()
 	}
 	hasX, hasTP := false, false
 	for _, h := range hdrs {
@@ -136,7 +142,7 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 	}
 	if !hasTP {
 		tp := obs.TraceparentValue(id)
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		if hasValidSC {
 			tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-" + sc.TraceFlags().String()
 		}
 		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(tp)})
@@ -173,17 +179,36 @@ func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
 
 func (k *Writer) Close() error { return k.w.Close() }
 
+// deadLetterHeaders 构造死信消息头：保留原始头并追加来源、原因与截止时间。
+func deadLetterHeaders(sourceTopic, reason string, orig []kafka.Header, now time.Time) []kafka.Header {
+	return append(orig[:len(orig):len(orig)],
+		kafka.Header{Key: "x-source-topic", Value: []byte(sourceTopic)},
+		kafka.Header{Key: "x-reason", Value: []byte(reason)},
+		kafka.Header{Key: "x-deadline", Value: []byte(now.UTC().Format(time.RFC3339))},
+	)
+}
+
+// DeadLetterWithErr 将失败消息转投死信 Topic 并把投递失败真实返回给调用方，
+// 供消费侧在 DLQ 不可用时拒绝提交 offset（避免消息静默丢失）。
+func (k *Writer) DeadLetterWithErr(ctx context.Context, srcTopic string, key, payload []byte, reason string) error {
+	hdrs := deadLetterHeaders(srcTopic, reason, nil, time.Now())
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err := k.PublishRaw(ctx, contract.TopicDeadLetter, string(key), payload, hdrs...)
+	if err != nil && k.log != nil {
+		k.log.Error("publish dead letter failed", "source", srcTopic, "err", err)
+	}
+	return err
+}
+
 // DeadLetter 将失败消息转投死信 Topic，附加来源与错误头，保证可观测、可重放、可审计。
+// 兼容旧调用方；需要感知 DLQ 投递失败时应改用 DeadLetterWithErr。
 func (k *Writer) DeadLetter(ctx context.Context, sourceTopic string, orig kafka.Message, reason error) {
 	reasonStr := "unknown"
 	if reason != nil {
 		reasonStr = reason.Error()
 	}
-	hdrs := append(orig.Headers[:len(orig.Headers):len(orig.Headers)],
-		kafka.Header{Key: "x-source-topic", Value: []byte(sourceTopic)},
-		kafka.Header{Key: "x-reason", Value: []byte(reasonStr)},
-		kafka.Header{Key: "x-deadline", Value: []byte(time.Now().UTC().Format(time.RFC3339))},
-	)
+	hdrs := deadLetterHeaders(sourceTopic, reasonStr, orig.Headers, time.Now())
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := k.PublishRaw(ctx, contract.TopicDeadLetter, string(orig.Key), orig.Value, hdrs...); err != nil {

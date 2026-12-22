@@ -1,11 +1,16 @@
 package obs
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -86,6 +91,93 @@ func TestXTraceIDOnlyAlignsOTelTraceID(t *testing.T) {
 	}
 	if spans[0].SpanContext.TraceID().String() != NormalizeTraceID("abc123") {
 		t.Fatalf("trace id=%s, want %s", spans[0].SpanContext.TraceID(), NormalizeTraceID("abc123"))
+	}
+}
+
+func TestWriteHTTPTraceHeadersCtxUsesSpanFlags(t *testing.T) {
+	traceID := trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanID := trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	for _, tc := range []struct {
+		name  string
+		flags trace.TraceFlags
+		want  string
+	}{
+		{"sampled", trace.FlagsSampled, "-01"},
+		{"unsampled", 0, "-00"},
+	} {
+		sc := trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID: traceID, SpanID: spanID, TraceFlags: tc.flags, Remote: true,
+		})
+		ctx := trace.ContextWithSpanContext(context.Background(), sc)
+		h := http.Header{}
+		WriteHTTPTraceHeadersCtx(h, ctx)
+		if got := h.Get(TraceparentHeader); !strings.HasSuffix(got, tc.want) {
+			t.Fatalf("%s: traceparent=%q, want suffix %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTraceGinMiddlewareUsesRouteTemplateSpanName(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	exp := withTestTracer(t)
+	r := gin.New()
+	r.Use(TraceGinMiddleware())
+	r.GET("/api/v1/quotes/:id", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/123456", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status=%d", rec.Code)
+	}
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("spans=%d, want 1", len(spans))
+	}
+	if spans[0].Name != "HTTP GET /api/v1/quotes/:id" {
+		t.Fatalf("span name=%q, want route template", spans[0].Name)
+	}
+}
+
+func TestInitTracingLogsExporterInitErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		protocol string
+		endpoint string
+		grpc     bool
+	}{
+		{"grpc", "grpc", "collector:4317", true},
+		{"http", "http/protobuf", "collector:4318", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prevLog := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(prevLog) })
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", tc.endpoint)
+			t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", tc.protocol)
+			prevTP := otel.GetTracerProvider()
+			t.Cleanup(func() { otel.SetTracerProvider(prevTP) })
+
+			initErr := errors.New("exporter init failed: dial refused")
+			if tc.grpc {
+				orig := newOTLPTraceGRPC
+				newOTLPTraceGRPC = func(context.Context) (sdktrace.SpanExporter, error) { return nil, initErr }
+				t.Cleanup(func() { newOTLPTraceGRPC = orig })
+			} else {
+				orig := newOTLPTraceHTTP
+				newOTLPTraceHTTP = func(context.Context) (sdktrace.SpanExporter, error) { return nil, initErr }
+				t.Cleanup(func() { newOTLPTraceHTTP = orig })
+			}
+
+			shutdown := InitTracing(context.Background(), "test-svc")
+			if err := shutdown(context.Background()); err != nil {
+				t.Fatalf("shutdown: %v", err)
+			}
+			out := buf.String()
+			if !strings.Contains(out, "failed to initialize OTLP") || !strings.Contains(out, "exporter init failed: dial refused") {
+				t.Fatalf("expected structured init warning log, got %q", out)
+			}
+		})
 	}
 }
 

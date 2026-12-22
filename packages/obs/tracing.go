@@ -4,6 +4,7 @@ package obs
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -19,6 +20,16 @@ import (
 )
 
 const tracerName = "github.com/hqpush/gate/packages/obs"
+
+// OTLP exporter 构造器（测试可替换以覆盖初始化失败路径）。
+var (
+	newOTLPTraceGRPC = func(ctx context.Context) (sdktrace.SpanExporter, error) {
+		return otlptracegrpc.New(ctx)
+	}
+	newOTLPTraceHTTP = func(ctx context.Context) (sdktrace.SpanExporter, error) {
+		return otlptracehttp.New(ctx)
+	}
+)
 
 func init() {
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
@@ -51,11 +62,19 @@ func InitTracing(ctx context.Context, service string) func(context.Context) erro
 	if endpoint != "" {
 		proto := strings.ToLower(strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL")))
 		if proto == "grpc" || (proto == "" && strings.Contains(endpoint, ":4317")) {
-			if exp, err := otlptracegrpc.New(ctx); err == nil {
+			if exp, err := newOTLPTraceGRPC(ctx); err == nil {
 				opts = append(opts, sdktrace.WithBatcher(exp))
+			} else {
+				slog.Warn("obs: failed to initialize OTLP gRPC trace exporter",
+					"service", service, "endpoint", endpoint, "protocol", "grpc", "err", err)
 			}
-		} else if exp, err := otlptracehttp.New(ctx); err == nil {
-			opts = append(opts, sdktrace.WithBatcher(exp))
+		} else {
+			if exp, err := newOTLPTraceHTTP(ctx); err == nil {
+				opts = append(opts, sdktrace.WithBatcher(exp))
+			} else {
+				slog.Warn("obs: failed to initialize OTLP HTTP trace exporter",
+					"service", service, "endpoint", endpoint, "protocol", "http/protobuf", "err", err)
+			}
 		}
 	}
 	tp := sdktrace.NewTracerProvider(opts...)
@@ -201,7 +220,7 @@ func WriteHTTPTraceHeadersCtx(h interface{ Set(string, string) }, ctx context.Co
 	}
 	h.Set(TraceHeader, id)
 	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		h.Set(TraceparentHeader, "00-"+sc.TraceID().String()+"-"+sc.SpanID().String()+"-01")
+		h.Set(TraceparentHeader, "00-"+sc.TraceID().String()+"-"+sc.SpanID().String()+"-"+sc.TraceFlags().String())
 	} else {
 		h.Set(TraceparentHeader, TraceparentValue(id))
 	}
@@ -214,7 +233,11 @@ func TraceGinMiddleware() gin.HandlerFunc {
 		for k, v := range c.Request.Header {
 			headers[k] = v
 		}
-		ctx, _, span := StartHTTPRequest(c.Request.Context(), headers, c.Request.Method, c.Request.URL.Path)
+		spanPath := c.FullPath()
+		if spanPath == "" {
+			spanPath = c.Request.URL.Path
+		}
+		ctx, _, span := StartHTTPRequest(c.Request.Context(), headers, c.Request.Method, spanPath)
 		defer span.End()
 		WriteHTTPTraceHeadersCtx(c.Writer.Header(), ctx)
 		c.Request = c.Request.WithContext(ctx)

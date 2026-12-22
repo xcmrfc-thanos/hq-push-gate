@@ -7,7 +7,9 @@ import (
 
 	"github.com/segmentio/kafka-go"
 	"go.opentelemetry.io/otel/trace"
+	"time"
 
+	"github.com/hqpush/gate/packages/contract"
 	"github.com/hqpush/gate/packages/obs"
 )
 
@@ -53,6 +55,32 @@ func TestTraceHeadersEmitsBothHeaders(t *testing.T) {
 	}
 }
 
+func TestDeadLetterHeadersPreserveOriginalAndReason(t *testing.T) {
+	orig := []kafka.Header{{Key: "x-orig", Value: []byte("1")}}
+	hdrs := deadLetterHeaders(contract.TopicAlertEvent, "boom", orig, time.Unix(0, 0).UTC())
+	if len(orig) != 1 {
+		t.Fatalf("original headers mutated: %+v", orig)
+	}
+	got := map[string]string{}
+	for _, h := range hdrs {
+		got[h.Key] = string(h.Value)
+	}
+	if got["x-source-topic"] != contract.TopicAlertEvent || got["x-reason"] != "boom" || got["x-orig"] != "1" || got["x-deadline"] == "" {
+		t.Fatalf("unexpected dead letter headers: %+v", got)
+	}
+}
+
+func TestDeadLetterWithErrPropagatesPublishFailure(t *testing.T) {
+	t.Setenv("KAFKA_TEST", "1")
+	w := NewWriter([]string{"127.0.0.1:1"}, nil)
+	defer func() { _ = w.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w.DeadLetterWithErr(ctx, contract.TopicAlertEvent, []byte("k"), []byte("payload"), "boom"); err == nil {
+		t.Fatal("expected DeadLetterWithErr to return publish error")
+	}
+}
+
 func TestTraceHeadersCopiesCallerSlice(t *testing.T) {
 	ctx := obs.WithTrace(context.Background(), "abc123")
 	base := make([]kafka.Header, 1, 4)
@@ -67,6 +95,41 @@ func TestTraceHeadersCopiesCallerSlice(t *testing.T) {
 	}
 	if len(out) != 3 || out[0].Key != "x-existing" {
 		t.Fatalf("unexpected trace headers: %+v", out)
+	}
+}
+
+func TestTraceHeadersFallbackToOTelSpanContext(t *testing.T) {
+	traceID := trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	spanID := trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8}
+	for _, flags := range []trace.TraceFlags{trace.FlagsSampled, 0} {
+		sc := trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID: traceID, SpanID: spanID, TraceFlags: flags, Remote: true,
+		})
+		ctx := trace.ContextWithSpanContext(context.Background(), sc)
+		var xID, tp string
+		for _, h := range traceHeaders(ctx, nil) {
+			switch h.Key {
+			case obs.TraceHeader:
+				xID = string(h.Value)
+			case obs.TraceparentHeader:
+				tp = string(h.Value)
+			}
+		}
+		if xID != traceID.String() {
+			t.Fatalf("fallback x-trace-id=%q, want %q", xID, traceID.String())
+		}
+		wantTP := "00-" + traceID.String() + "-" + spanID.String() + "-" + flags.String()
+		if tp != wantTP {
+			t.Fatalf("fallback traceparent=%q, want %q", tp, wantTP)
+		}
+	}
+}
+
+func TestTraceHeadersNoTraceNoSpanReturnsInput(t *testing.T) {
+	base := []kafka.Header{{Key: "x-existing", Value: []byte("keep")}}
+	out := traceHeaders(context.Background(), base)
+	if len(out) != 1 || out[0].Key != "x-existing" {
+		t.Fatalf("unexpected headers: %+v", out)
 	}
 }
 
