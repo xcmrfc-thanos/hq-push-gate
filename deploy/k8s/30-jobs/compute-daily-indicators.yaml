@@ -1,0 +1,63 @@
+# 每个工作日收盘后计算日频技术指标宽表 → ClickHouse stock_daily_indicator
+# 供 AI 选股宽表使用；脚本从仓库生成 ConfigMap（需关闭 load restrictor）：
+#   kustomize build --load-restrictor LoadRestrictionsNone .
+# 镜像与 ai-query 同源（已内置 psycopg/httpx 等 Python 依赖），非裸 python:3.12-slim。
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: compute-daily-indicators
+  namespace: ns-offline
+  labels: { app: compute-daily-indicators }
+spec:
+  schedule: "45 15 * * 1-5"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: compute-daily-indicators }
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: compute-daily-indicators
+              image: hqpush/ai-query:0.2.0
+              imagePullPolicy: IfNotPresent
+              workingDir: /app
+              command: ["python", "/app/scripts/compute_daily_indicators.py", "--days", "2"]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: TZ, value: Asia/Shanghai }
+                - { name: PYTHONPATH, value: /app/scripts }
+                - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                - { name: HQ_CLICKHOUSE_URL, value: http://clickhouse-hq.ns-infra.svc:8123 }
+                - { name: HQ_CLICKHOUSE_USER, value: hqpush }
+                - name: HQ_CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: screener-sync-secrets, key: ck-password }
+              volumeMounts:
+                - { name: scripts, mountPath: /app/scripts, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+          volumes:
+            - name: scripts
+              configMap: { name: screener-sync-scripts, defaultMode: 0555 }
+            - name: tmp
+              emptyDir: { sizeLimit: 128Mi }

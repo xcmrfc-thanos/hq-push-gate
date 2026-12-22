@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!--
+  Lite 单机模式 ClickHouse 低内存配置（挂载到 /etc/clickhouse-server/config.d/lite.xml）。
+  面向 2C4G~4C8G 云服务器（容器内存上限 512MB），限制服务内存占比、后台合并线程与并发查询，
+  避免默认配置下后台 Merge 线程与 mark cache 撑爆容器触发 OOM Killer。
+-->
+<clickhouse>
+    <!-- 服务端最大内存占用不超过可用物理内存的 60% -->
+    <max_server_memory_usage_to_ram_ratio>0.6</max_server_memory_usage_to_ram_ratio>
+    <!-- 后台合并/变更池线程数（默认 16，低配机上过多线程会放大内存峰值） -->
+    <background_pool_size>2</background_pool_size>
+    <!-- 同时执行的查询数上限 -->
+    <max_concurrent_queries>16</max_concurrent_queries>
+    <!-- mark cache 上限 64MB（默认 5GB+） -->
+    <mark_cache_size>67108864</mark_cache_size>
+</clickhouse>

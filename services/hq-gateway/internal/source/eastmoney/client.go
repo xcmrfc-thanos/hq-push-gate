@@ -237,6 +237,8 @@ func (c *Client) doMirror(ctx context.Context, path, rawQuery string) ([]byte, e
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, err
 			}
+			// 主域探活失败也重置计时器：避免 5 分钟后每次请求都重复撞挂掉的主域多等 4s 超时。
+			c.fallbackSince.Store(c.nowTime().UnixNano())
 		}
 	}
 

@@ -226,3 +226,80 @@ func TestSnapshotRecoversPrimaryAfterFallbackTimeout(t *testing.T) {
 		t.Fatalf("expected primary probe first, got %v", seen)
 	}
 }
+
+func TestSnapshotFailedPrimaryProbeResetsFallbackTimer(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	primaryRequests := 0
+	now := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	c := newClientWith(rtFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen = append(seen, r.URL.Host)
+		isPrimary := r.URL.Host == hosts[0]
+		if isPrimary {
+			primaryRequests++
+		}
+		mu.Unlock()
+		if isPrimary {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return respJSON(snapshotOK)
+	}))
+	c.now = func() time.Time { return now }
+
+	ctx := context.Background()
+	// 第一次：主域失败 → 备源成功，进入备源粘滞态。
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("first snapshot: %v", err)
+	}
+	if primaryRequests != 1 {
+		t.Fatalf("primaryRequests=%d want 1", primaryRequests)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（备源）", got)
+	}
+
+	// 推进 5m01s 触发主域探活；主域持续失败后应重置 fallbackSince。
+	now = now.Add(fallbackProbeInterval + time.Second)
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("probe snapshot: %v", err)
+	}
+	if primaryRequests != 2 {
+		t.Fatalf("primaryRequests=%d want 2（首次探活主域）", primaryRequests)
+	}
+	if got := time.Unix(0, c.fallbackSince.Load()); !got.Equal(now) {
+		t.Fatalf("fallbackSince=%v want %v（探活失败后应重置）", got, now)
+	}
+
+	// 紧接着推进 10s 再请求：不应再次尝试主域，仅直连备源。
+	mu.Lock()
+	seen = nil
+	mu.Unlock()
+	now = now.Add(10 * time.Second)
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("follow-up snapshot: %v", err)
+	}
+	if primaryRequests != 2 {
+		t.Fatalf("primaryRequests=%d want 2（重置后 10s 内不应探活主域）", primaryRequests)
+	}
+	mu.Lock()
+	if len(seen) != 1 || seen[0] != hosts[1] {
+		t.Fatalf("expected direct fallback only, got %v", seen)
+	}
+	seen = nil
+	mu.Unlock()
+
+	// 再推进 5m01s：才再次探活主域。
+	now = now.Add(fallbackProbeInterval + time.Second)
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("second probe snapshot: %v", err)
+	}
+	if primaryRequests != 3 {
+		t.Fatalf("primaryRequests=%d want 3（间隔满 5 分钟后再次探活）", primaryRequests)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || seen[0] != hosts[0] {
+		t.Fatalf("expected primary probe first, got %v", seen)
+	}
+}

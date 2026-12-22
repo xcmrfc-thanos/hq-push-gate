@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"os"
@@ -69,12 +70,25 @@ func main() {
 			return
 		}
 		body, _ := json.Marshal(batch)
-		resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			log.Error("build ticks request failed", "err", err)
+			batch = batch[:0]
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Internal-Token", cfg.InternalToken)
+		resp, err := client.Do(req)
 		if err != nil {
 			log.Error("post ticks failed", "err", err)
 		} else {
+			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
-			sent += len(batch)
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				log.Error("post ticks rejected", "status", resp.StatusCode, "count", len(batch))
+			} else {
+				sent += len(batch)
+			}
 		}
 		batch = batch[:0]
 	}

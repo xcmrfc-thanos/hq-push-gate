@@ -215,6 +215,7 @@ routes:
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
               if obj.typ and obj.typ ~= "access" then
+                ngx.header["Content-Type"] = "application/json"
                 ngx.status = 401
                 ngx.say('{"code":40101,"msg":"access token required"}')
                 return ngx.exit(401)
@@ -309,7 +310,8 @@ routes:
         allow_degradation: true
 
   # ---- WebSocket：WSS Upgrade 代理 + 单 IP 并发连接限流 ----
-  # token 走查询参数（?token=...），jwt-auth 从 query 校验；订阅上限/帧速率由 ws-gateway 复核
+  # WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 ws-gateway（TicketAuth GETDEL -> JWTAuth），
+  # 因此本路由不挂 jwt-auth（否则会直接 401 拦截 ?token=tk_... 一次性票据）；订阅上限/帧速率由 ws-gateway 复核
   - uri: /ws
     name: ws-gateway
     upstream:
@@ -330,11 +332,8 @@ routes:
           unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
     enable_websocket: true
     plugins:
-      jwt-auth:
-        header: Authorization
-        query: token
-        cookie: jwt
-        hide_credentials: false
+      # 不挂 jwt-auth：WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 ws-gateway
+      # （TicketAuth GETDEL -> JWTAuth HS256+exp+typ=access 双重校验）；保留边缘防刷限流
       limit-conn:
         conn: 10
         burst: 5
@@ -464,6 +463,7 @@ routes:
               local obj = cjson.decode(payload)
               if type(obj) ~= "table" then return end
               if obj.typ and obj.typ ~= "access" then
+                ngx.header["Content-Type"] = "application/json"
                 ngx.status = 401
                 ngx.say('{"code":40101,"msg":"access token required"}')
                 return ngx.exit(401)

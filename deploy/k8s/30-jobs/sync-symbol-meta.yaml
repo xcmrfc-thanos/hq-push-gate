@@ -1,0 +1,76 @@
+# 每个工作日盘前/收盘后同步全市场股票元数据（基本面/资金流/概念题材）→ PG symbol_meta
+# 供 AI 选股宽表使用；脚本从仓库生成 ConfigMap（需关闭 load restrictor）：
+#   kustomize build --load-restrictor LoadRestrictionsNone .
+# 镜像与 ai-query 同源（已内置 psycopg/httpx 等 Python 依赖），非裸 python:3.12-slim。
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sync-symbol-meta
+  namespace: ns-offline
+  labels: { app: sync-symbol-meta }
+spec:
+  schedule: "30 8,15 * * 1-5"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: sync-symbol-meta }
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: sync-symbol-meta
+              image: hqpush/ai-query:0.2.0
+              imagePullPolicy: IfNotPresent
+              workingDir: /app
+              command: ["python", "/app/scripts/sync_symbol_meta.py"]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: TZ, value: Asia/Shanghai }
+                - { name: PYTHONPATH, value: /app/scripts } # 摊平挂载后 netguard 导入路径
+                - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                - { name: HQ_PG_HOST, value: pg-hq-rw.ns-infra.svc }
+                - { name: HQ_PG_PORT, value: "5432" }
+                - { name: HQ_PG_USER, value: hqpush }
+                - { name: HQ_PG_DB, value: hqpush }
+                - name: HQ_PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: screener-sync-secrets, key: pg-password }
+              volumeMounts:
+                - { name: scripts, mountPath: /app/scripts, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+          volumes:
+            - name: scripts
+              configMap: { name: screener-sync-scripts, defaultMode: 0555 }
+            - name: tmp
+              emptyDir: { sizeLimit: 128Mi }
+---
+# 凭据骨架：由部署流水线/External Secrets 注入（禁止提交真实值）。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: screener-sync-secrets
+  namespace: ns-offline
+type: Opaque
+stringData:
+  pg-password: ""
+  ck-password: ""

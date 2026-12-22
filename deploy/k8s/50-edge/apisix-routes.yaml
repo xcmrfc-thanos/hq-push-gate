@@ -226,6 +226,7 @@ spec:
                   local obj = cjson.decode(payload)
                   if type(obj) ~= "table" then return end
                   if obj.typ and obj.typ ~= "access" then
+                    ngx.header["Content-Type"] = "application/json"
                     ngx.status = 401
                     ngx.say('{"code":40101,"msg":"access token required"}')
                     return ngx.exit(401)
@@ -307,6 +308,7 @@ spec:
                   local obj = cjson.decode(payload)
                   if type(obj) ~= "table" then return end
                   if obj.typ and obj.typ ~= "access" then
+                    ngx.header["Content-Type"] = "application/json"
                     ngx.status = 401
                     ngx.say('{"code":40101,"msg":"access token required"}')
                     return ngx.exit(401)
@@ -440,10 +442,8 @@ spec:
         - serviceName: ws-gateway
           servicePort: 23024
       websocket: true
-      authentication:
-        enable: true
-        type: jwtAuth
-        jwtAuth: { key: hqweb-key, header: Authorization, query: token, cookie: jwt, hideCredentials: false }
+      # 不挂 jwtAuth：WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 ws-gateway
+      # （TicketAuth GETDEL -> JWTAuth HS256+exp+typ=access 双重校验）；保留边缘防刷限流
       plugins:
         - name: limit-conn
           enable: true
