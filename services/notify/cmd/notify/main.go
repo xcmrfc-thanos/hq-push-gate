@@ -3,10 +3,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os/signal"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -110,7 +113,11 @@ func main() {
 		channel.NewIMSender("dd"), channel.NewIMSender("feishu"), breaker,
 		application.DispatchConfig{MajorPct: cfg.MajorPct}, log, metrics).
 		WithFeatureFlags(ff)
-	dispatcher.Start(ctx, cfg.DispatchWorkers, cfg.DispatchQueueSize)
+	// 投递 worker 使用独立上下文：收到停机信号后先等待 Kafka 消费者停止，
+	// 再取消投递上下文，让 dispatcher 用有界宽限上下文排空队列残留任务。
+	dispatchCtx, cancelDispatch := context.WithCancel(context.Background())
+	defer cancelDispatch()
+	dispatcher.Start(dispatchCtx, cfg.DispatchWorkers, cfg.DispatchQueueSize)
 	inbox.SetDeliverHookWithEndpoints(func(ctx context.Context, d *hqv1.AlertDelivery, ruleID, prefer, endpointIDsJSON string) {
 		dispatcher.DispatchAsyncWithEndpoints(ctx, d, ruleID, prefer, endpointIDsJSON)
 	})
@@ -121,12 +128,17 @@ func main() {
 	cleanedTotal := metrics.Counter("notify_send_log_cleanup_total", "清理的 notify_send_log 条数")
 	alertCleanedTotal := metrics.Counter("notify_alert_record_cleanup_total", "清理的 alert_record 终态条数")
 
+	var consumers sync.WaitGroup
+	consumers.Add(2)
+
 	// alert_event 主消费循环
 	go func() {
+		defer consumers.Done()
 		reader := kafkax.NewReader(kafkax.ReaderConfig{
 			Brokers: cfg.KafkaBrokers, Group: cfg.GroupID, Topic: contract.TopicAlertEvent,
 		})
 		defer reader.Close()
+		var fetchBackoff time.Duration
 		for {
 			m, err := reader.FetchMessage(ctx)
 			if err != nil {
@@ -134,12 +146,20 @@ func main() {
 					return
 				}
 				log.Error("fetch alert_event failed", "err", err)
+				fetchBackoff = nextConsumeBackoff(fetchBackoff)
+				if !sleepWithContext(ctx, fetchBackoff) {
+					return
+				}
 				continue
 			}
+			fetchBackoff = 0
 			var evt hqv1.AlertEvent
 			if err := proto.Unmarshal(m.Value, &evt); err != nil {
 				log.Error("bad alert_event payload", "err", err)
-				writer.DeadLetter(context.Background(), contract.TopicAlertEvent, m, err)
+				reason := errors.New("bad alert_event payload: " + err.Error())
+				if dlqErr := deadLetterWithBackoff(ctx, log, writer, contract.TopicAlertEvent, m.Key, m.Value, reason); dlqErr != nil {
+					return // ctx 取消退出（未提交 offset，消息可由同组重放）
+				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
 			}
@@ -161,10 +181,12 @@ func main() {
 
 	// notify_retry 重试消费循环：超过 MAX_RETRY 进死信
 	go func() {
+		defer consumers.Done()
 		reader := kafkax.NewReader(kafkax.ReaderConfig{
 			Brokers: cfg.KafkaBrokers, Group: cfg.RetryGroupID, Topic: contract.TopicNotifyRetry,
 		})
 		defer reader.Close()
+		var fetchBackoff time.Duration
 		for {
 			m, err := reader.FetchMessage(ctx)
 			if err != nil {
@@ -172,11 +194,19 @@ func main() {
 					return
 				}
 				log.Error("fetch notify_retry failed", "err", err)
+				fetchBackoff = nextConsumeBackoff(fetchBackoff)
+				if !sleepWithContext(ctx, fetchBackoff) {
+					return
+				}
 				continue
 			}
+			fetchBackoff = 0
 			var evt hqv1.AlertEvent
 			if err := proto.Unmarshal(m.Value, &evt); err != nil {
-				writer.DeadLetter(context.Background(), contract.TopicNotifyRetry, m, err)
+				reason := errors.New("bad notify_retry payload: " + err.Error())
+				if dlqErr := deadLetterWithBackoff(ctx, log, writer, contract.TopicNotifyRetry, m.Key, m.Value, reason); dlqErr != nil {
+					return
+				}
 				_ = reader.CommitMessages(context.Background(), m)
 				continue
 			}
@@ -188,7 +218,10 @@ func main() {
 				count := retryCount(&m) + 1
 				if count > cfg.MaxRetry {
 					deadTotal.WithLabelValues().Inc()
-					writer.DeadLetter(msgCtx, contract.TopicNotifyRetry, m, err)
+					reason := errors.New("max retry exceeded: " + err.Error())
+					if dlqErr := deadLetterWithBackoff(msgCtx, log, writer, contract.TopicNotifyRetry, m.Key, m.Value, reason); dlqErr != nil {
+						return
+					}
 					_ = reader.CommitMessages(context.Background(), m)
 					continue
 				}
@@ -275,7 +308,8 @@ func main() {
 	mux := transport.NewInternalMux(pull, pgStore, cfg.InternalToken)
 	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
 	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken, transport.RadarHookDeps{Breaker: breaker, Log: log})
-	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer).WithBreaker(kafkaBreaker), cfg.InternalToken, cfg.HookSecret, log)
+	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer).WithBreaker(kafkaBreaker), cfg.InternalToken, cfg.HookSecret, log,
+		transport.WithHookRedis(rdb))
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{
 		DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken,
 	})
@@ -294,14 +328,100 @@ func main() {
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	_ = srv.Shutdown(shutdownCtx)
 	cancelShutdown()
+	consumers.Wait()
+	cancelDispatch()
 	dispatcher.Wait()
 	log.Info("notify stopped")
+}
+
+// rawPublisher Kafka 原始消息发布接口（*kafkax.Writer 实现；单测可替换）。
+type rawPublisher interface {
+	PublishRaw(ctx context.Context, topic, key string, value []byte, headers ...kafka.Header) error
+}
+
+// deadLetterPublisher 可靠死信写入接口（*kafkax.Writer 实现）。
+type deadLetterPublisher interface {
+	DeadLetterWithErr(ctx context.Context, srcTopic string, key, payload []byte, reason string) error
+}
+
+const (
+	consumeBackoffInitial = 200 * time.Millisecond
+	consumeBackoffMax     = 5 * time.Second
+	deadLetterBackoffInit = 200 * time.Millisecond
+	deadLetterBackoffMax  = 5 * time.Second
+)
+
+// sleepWithContext 等待 d 或 ctx 取消；返回 false 表示 ctx 已取消。
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// nextConsumeBackoff Kafka FetchMessage 非取消错误的指数退避（200ms→5s）。
+func nextConsumeBackoff(current time.Duration) time.Duration {
+	if current < consumeBackoffInitial {
+		return consumeBackoffInitial
+	}
+	next := current * 2
+	if next > consumeBackoffMax {
+		return consumeBackoffMax
+	}
+	return next
+}
+
+// deadLetterWithBackoff 死信写入失败时原地指数退避重试，直到成功或 ctx 取消；
+// 返回非 nil 时调用方不得提交源 offset。
+func deadLetterWithBackoff(ctx context.Context, log *slog.Logger, w deadLetterPublisher,
+	source string, key, payload []byte, reason error) error {
+	return deadLetterWithBackoffTiming(ctx, log, w, source, key, payload, reason,
+		deadLetterBackoffInit, deadLetterBackoffMax)
+}
+
+func deadLetterWithBackoffTiming(ctx context.Context, log *slog.Logger, w deadLetterPublisher,
+	source string, key, payload []byte, reason error, initial, max time.Duration) error {
+	if initial <= 0 {
+		initial = deadLetterBackoffInit
+	}
+	if max < initial {
+		max = initial
+	}
+	if reason == nil {
+		reason = errors.New("unknown")
+	}
+	backoff := initial
+	for {
+		err := w.DeadLetterWithErr(ctx, source, key, payload, reason.Error())
+		if err == nil {
+			return nil
+		}
+		obs.LoggerWithTrace(ctx, log).Error("publish dead letter failed, retrying in place",
+			"source", source, "key", string(key), "err", err, "backoff", backoff)
+		if !sleepWithContext(ctx, backoff) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		backoff *= 2
+		if backoff > max {
+			backoff = max
+		}
+	}
 }
 
 // publishRetryWithBackoff 转投重试 Topic；失败时原地退避重试直到成功或 ctx 取消。
 // 关键：不能只 continue 不 commit——kafka-go FetchMessage 已推进内部 offset，
 // 下一条 FetchMessage 会跳过失败消息；必须显式重试/暂停分区。
-func publishRetryWithBackoff(ctx context.Context, log *slog.Logger, w *kafkax.Writer, source string,
+func publishRetryWithBackoff(ctx context.Context, log *slog.Logger, w rawPublisher, source string,
 	m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
 	backoff := time.Second
 	for {
@@ -311,10 +431,8 @@ func publishRetryWithBackoff(ctx context.Context, log *slog.Logger, w *kafkax.Wr
 			obs.LoggerWithTrace(ctx, log).Error("publishRetry failed, retrying in place",
 				"event_id", evt.EventId, "err", err, "backoff", backoff)
 		}
-		select {
-		case <-ctx.Done():
+		if !sleepWithContext(ctx, backoff) {
 			return ctx.Err()
-		case <-time.After(backoff):
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
@@ -323,10 +441,17 @@ func publishRetryWithBackoff(ctx context.Context, log *slog.Logger, w *kafkax.Wr
 }
 
 // publishRetry 转投重试 Topic，携带重试计数与下次可重试时间 header；返回 error，调用方按结果决定是否提交 offset。
-func publishRetry(ctx context.Context, w *kafkax.Writer, source string, m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
+// 必须过滤旧 x-retry-count / x-retry-at 后追加新值，否则消费端读取旧 header 会退化为永久 0 退避死循环。
+func publishRetry(ctx context.Context, w rawPublisher, source string, m *kafka.Message, evt *hqv1.AlertEvent, counter *prometheus.CounterVec) error {
 	nextCount := retryCount(m) + 1
 	delay := retryBackoff(nextCount)
-	hdrs := append(m.Headers[:0:0], m.Headers...)
+	hdrs := make([]kafka.Header, 0, len(m.Headers)+2)
+	for _, h := range m.Headers {
+		if strings.EqualFold(h.Key, "x-retry-count") || strings.EqualFold(h.Key, "x-retry-at") {
+			continue
+		}
+		hdrs = append(hdrs, h)
+	}
 	hdrs = append(hdrs, kafka.Header{Key: "x-retry-count", Value: []byte(strconv.Itoa(nextCount))})
 	hdrs = append(hdrs, kafka.Header{Key: "x-retry-at", Value: []byte(time.Now().Add(delay).UTC().Format(time.RFC3339))})
 	val, err := proto.Marshal(evt)
@@ -352,36 +477,39 @@ func retryBackoff(count int) time.Duration {
 	return d
 }
 
-// waitRetryAt 读取 x-retry-at，未到期则等待（单分区内退避，避免故障时紧密自旋）。
+// waitRetryAt 读取最后一条 x-retry-at，未到期则等待（单分区内退避，避免故障时紧密自旋）。
 func waitRetryAt(ctx context.Context, m *kafka.Message) error {
-	for _, h := range m.Headers {
-		if h.Key == "x-retry-at" {
-			t, err := time.Parse(time.RFC3339, string(h.Value))
-			if err != nil {
-				return nil
-			}
-			wait := time.Until(t)
-			if wait <= 0 {
-				return nil
-			}
-			if wait > 30*time.Second {
-				wait = 30 * time.Second
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(wait):
-			}
+	for i := len(m.Headers) - 1; i >= 0; i-- {
+		h := m.Headers[i]
+		if !strings.EqualFold(h.Key, "x-retry-at") {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, string(h.Value))
+		if err != nil {
 			return nil
 		}
+		wait := time.Until(t)
+		if wait <= 0 {
+			return nil
+		}
+		if wait > 30*time.Second {
+			wait = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		return nil
 	}
 	return nil
 }
 
-// retryCount 从消息头读取重试计数。
+// retryCount 从消息头读取最后一条 x-retry-count（双保险：publishRetry 已过滤旧头）。
 func retryCount(m *kafka.Message) int {
-	for _, h := range m.Headers {
-		if h.Key == "x-retry-count" {
+	for i := len(m.Headers) - 1; i >= 0; i-- {
+		h := m.Headers[i]
+		if strings.EqualFold(h.Key, "x-retry-count") {
 			n, _ := strconv.Atoi(string(h.Value))
 			return n
 		}

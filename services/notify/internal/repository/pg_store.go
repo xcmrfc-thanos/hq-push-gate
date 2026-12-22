@@ -122,47 +122,54 @@ func (s *PGStore) DisableOnceRule(ctx context.Context, id string) error {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-
-		var ruleID, userID, market, symbol, ruleType, condition string
-		var cooldownSec, newVersion int64
-		err = tx.QueryRowContext(cctx,
-			`UPDATE alert_rule SET status = 0, version = version + 1
-			 WHERE id = $1 AND status = 1
-			 RETURNING id::text, user_id::text, market, symbol,
-			           COALESCE(rule_type, ''), COALESCE("condition"::text, ''),
-			           COALESCE(cooldown_sec, 60), version`,
-			id).Scan(&ruleID, &userID, &market, &symbol, &ruleType, &condition,
-			&cooldownSec, &newVersion)
-		if errors.Is(err, sql.ErrNoRows) {
-			return tx.Commit() // 已停用/不存在：幂等 no-op
-		}
-		if err != nil {
-			return err
-		}
-		payload, err := json.Marshal(map[string]any{
-			"ruleId":      ruleID,
-			"version":     newVersion,
-			"op":          "DELETE",
-			"market":      market,
-			"symbol":      symbol,
-			"ruleType":    ruleType,
-			"condition":   condition,
-			"cooldownSec": cooldownSec,
-		})
-		if err != nil {
-			return err
-		}
-		eventKey := fmt.Sprintf("rule:%s:v%d", ruleID, newVersion)
-		if _, err := tx.ExecContext(cctx,
-			`INSERT INTO outbox_event
-			 (aggregate_type, aggregate_id, event_type, event_key, payload, status, retry_count, next_retry_at)
-			 VALUES ('RULE', $1, 'RULE_DELETE', $2, CAST($3 AS jsonb), 'PENDING', 0, NOW())
-			 ON CONFLICT (event_key) DO NOTHING`,
-			ruleID, eventKey, string(payload)); err != nil {
+		if err := s.disableOnceRuleTx(cctx, tx, id); err != nil {
 			return err
 		}
 		return tx.Commit()
 	})
+}
+
+// disableOnceRuleTx 在既有事务内停用 once 规则并写 RULE_DELETE outbox 事件（已停用为幂等 no-op）。
+func (s *PGStore) disableOnceRuleTx(ctx context.Context, tx *sql.Tx, id string) error {
+	var ruleID, userID, market, symbol, ruleType, condition string
+	var cooldownSec, newVersion int64
+	err := tx.QueryRowContext(ctx,
+		`UPDATE alert_rule SET status = 0, version = version + 1
+		 WHERE id = $1 AND status = 1
+		 RETURNING id::text, user_id::text, market, symbol,
+		           COALESCE(rule_type, ''), COALESCE("condition"::text, ''),
+		           COALESCE(cooldown_sec, 60), version`,
+		id).Scan(&ruleID, &userID, &market, &symbol, &ruleType, &condition,
+		&cooldownSec, &newVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // 已停用/不存在：幂等 no-op
+	}
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]any{
+		"ruleId":      ruleID,
+		"version":     newVersion,
+		"op":          "DELETE",
+		"market":      market,
+		"symbol":      symbol,
+		"ruleType":    ruleType,
+		"condition":   condition,
+		"cooldownSec": cooldownSec,
+	})
+	if err != nil {
+		return err
+	}
+	eventKey := fmt.Sprintf("rule:%s:v%d", ruleID, newVersion)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO outbox_event
+		 (aggregate_type, aggregate_id, event_type, event_key, payload, status, retry_count, next_retry_at)
+		 VALUES ('RULE', $1, 'RULE_DELETE', $2, CAST($3 AS jsonb), 'PENDING', 0, NOW())
+		 ON CONFLICT (event_key) DO NOTHING`,
+		ruleID, eventKey, string(payload)); err != nil {
+		return err
+	}
+	return nil
 }
 
 // alertStore 适配方法（与 adapters.go 同包，按 owned 文件约束补充在 pg_store.go）：
@@ -242,7 +249,18 @@ func (s *PGStore) insertAlertRecords(ctx context.Context, records []*domain.Aler
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	inserted, err := s.insertAlertRecordsTx(ctx, tx, records)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return inserted, nil
+}
 
+// insertAlertRecordsTx 在既有事务内幂等落库 alert_record，返回实际新插入条数。
+func (s *PGStore) insertAlertRecordsTx(ctx context.Context, tx *sql.Tx, records []*domain.AlertRecord) (int64, error) {
 	// 使用 V4 原生序列按行分配单调 cursor_id（不再 UPDATE alert_cursor_seq 单行热点锁）；
 	// 冲突跳过的 delivery_id 留下游标空洞无害（Pull 按 cursor_id > cursor 读取）。
 	inserted := int64(0)
@@ -269,7 +287,37 @@ func (s *PGStore) insertAlertRecords(ctx context.Context, records []*domain.Aler
 			rec.Status = domain.StatusPending
 		}
 	}
-	return inserted, tx.Commit()
+	return inserted, nil
+}
+
+// InsertAlertRecordsAndDisableOnce 在同一事务内幂等落库并停用 once 规则（+版本/RULE_DELETE outbox）。
+// 任一失败整体回滚，重试时仍能重新插入并触发外发通知，避免"已插入但 once 停用失败"后 inserted==0 丢失通知。
+func (s *PGStore) InsertAlertRecordsAndDisableOnce(ctx context.Context, records []*domain.AlertRecord, ruleID string) (int64, error) {
+	if len(records) == 0 {
+		return 0, nil
+	}
+	var inserted int64
+	err := s.do(ctx, func(cctx context.Context) error {
+		tx, err := s.db.BeginTx(cctx, nil)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		inserted, err = s.insertAlertRecordsTx(cctx, tx, records)
+		if err != nil {
+			return err
+		}
+		if inserted > 0 && ruleID != "" {
+			if err := s.disableOnceRuleTx(cctx, tx, ruleID); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	if err != nil {
+		return 0, err
+	}
+	return inserted, nil
 }
 
 // VipByID 查用户套餐与 IM 绑定（docs/10 §8 user_vip）；无记录返回 nil（免费口径）。
@@ -429,10 +477,12 @@ func (s *PGStore) unsubscribeByEmail(ctx context.Context, email string) (*UnsubR
 		return nil, err
 	}
 	out := &UnsubResult{UserID: uid}
+	// 同步 status=0 与 version+1，并通过 RETURNING 返回新版本给 rule_bcast，消除 Flink 版本撞车。
 	rs, err := s.db.QueryContext(ctx,
-		`SELECT id::text, user_id::text, market, symbol, status, version,
-		        COALESCE(rule_type, ''), COALESCE("condition"::text, ''), COALESCE(cooldown_sec, 60)
-		 FROM alert_rule WHERE user_id = $1 AND status = 1`, uid)
+		`UPDATE alert_rule SET status = 0, version = version + 1
+		 WHERE user_id = $1 AND status = 1
+		 RETURNING id::text, user_id::text, market, symbol, status, version,
+		           COALESCE(rule_type, ''), COALESCE("condition"::text, ''), COALESCE(cooldown_sec, 60)`, uid)
 	if err != nil {
 		return nil, err
 	}
@@ -445,8 +495,7 @@ func (s *PGStore) unsubscribeByEmail(ctx context.Context, email string) (*UnsubR
 		}
 		out.Rules = append(out.Rules, r)
 	}
-	if _, err = s.db.ExecContext(ctx,
-		`UPDATE alert_rule SET status = 0 WHERE user_id = $1 AND status = 1`, uid); err != nil {
+	if err := rs.Err(); err != nil {
 		return nil, err
 	}
 	return out, nil

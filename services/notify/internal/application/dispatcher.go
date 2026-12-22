@@ -97,6 +97,7 @@ type Dispatcher struct {
 	sms     channel.Sender
 	dd      channel.Sender // 钉钉群机器人（docs/10 §4 IM 渠道）
 	feishu  channel.Sender // 飞书群机器人
+	wecom   channel.Sender // 企业微信群机器人（单例复用，避免每告警泄漏 http.Client）
 	breaker *channel.CircuitBreaker
 	cfg     DispatchConfig
 	flags   *featureflags.Set
@@ -132,6 +133,7 @@ func NewDispatcher(store DispatchStore, mail, sms channel.Sender, dd, feishu cha
 	}
 	return &Dispatcher{
 		store: store, mail: mail, sms: sms, dd: dd, feishu: feishu,
+		wecom:   channel.NewIMSender("wecom"),
 		breaker: breaker, cfg: cfg, log: log,
 		sent:      m.Counter("notify_channel_sent_total", "通道发送成功数", "channel"),
 		failed:    m.Counter("notify_channel_failed_total", "通道发送失败数", "channel"),
@@ -179,13 +181,35 @@ func (d *Dispatcher) Start(ctx context.Context, workers, queueSize int) {
 			defer d.wg.Done()
 			for {
 				select {
-				case <-ctx.Done():
-					return
 				case job := <-d.queue:
 					d.DispatchWithEndpoints(job.ctx, job.delivery, job.ruleID, job.prefer, job.endpointIDsJSON)
+				case <-ctx.Done():
+					// 停机：用有界宽限上下文排空队列残留任务后再退出。
+					d.drainQueue()
+					return
 				}
 			}
 		}()
+	}
+}
+
+// dispatchDrainTimeout 停机排空队列的宽限时长（测试可覆盖）。
+var dispatchDrainTimeout = 5 * time.Second
+
+// drainQueue 使用独立有界宽限上下文处理 d.queue 中残留任务（不受已取消的消费 ctx 影响）。
+func (d *Dispatcher) drainQueue() {
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchDrainTimeout)
+	defer cancel()
+	for {
+		select {
+		case job := <-d.queue:
+			if ctx.Err() != nil {
+				return
+			}
+			d.DispatchWithEndpoints(ctx, job.delivery, job.ruleID, job.prefer, job.endpointIDsJSON)
+		default:
+			return
+		}
 	}
 }
 
@@ -322,7 +346,9 @@ func (d *Dispatcher) DispatchWithEndpoints(ctx context.Context, delivery *hqv1.A
 			return
 		}
 		imDispatch := imMsg(msg)
-		imDispatch.Recipient = bind // IM 出站目标 = 用户绑定 webhook（修复：原实现误用邮箱）
+		target := imTargetFromBinding(bind)
+		imDispatch.Recipient = target.URL // send_log 只记录安全 URL；密钥走结构化 IMTarget
+		imDispatch.IMTarget = &target
 		d.send(ctx, prefer, im, imDispatch, true)
 		sendMail() // 邮件同步备份留存
 	default: // 优先邮件（含默认值）
@@ -484,17 +510,11 @@ func (d *Dispatcher) dispatchMultiEndpoints(ctx context.Context, delivery *hqv1.
 				}, true)
 			pushed = true
 		case "feishu", "dd", "wecom":
-			bind := ep.URL
-			if ep.Secret != "" {
-				bind = ep.URL + "|" + ep.Secret
-			}
-			sender := d.imSender(epType, bind)
-			if epType == "wecom" {
-				sender = channel.NewIMSender("wecom")
-			}
+			target := channel.IMTarget{URL: ep.URL, Secret: ep.Secret}
+			sender := d.imSender(epType, target.URL)
 			d.send(ctx, epType, sender, channel.OutboundMessage{
 				UserID: delivery.UserId, EventID: delivery.EventId, RuleID: ruleID,
-				Recipient: bind, Body: rendered,
+				Recipient: target.URL, Body: rendered, IMTarget: &target,
 			}, true)
 			pushed = true
 		default:
@@ -567,16 +587,32 @@ func (d *Dispatcher) imSender(ch, bind string) channel.Sender {
 	if bind == "" {
 		return unavailable{name: ch}
 	}
-	if ch == "dd" {
+	switch ch {
+	case "dd":
 		if d.dd == nil {
 			return unavailable{name: ch}
 		}
 		return d.dd
+	case "wecom":
+		if d.wecom == nil {
+			return unavailable{name: ch}
+		}
+		return d.wecom
+	default:
+		if d.feishu == nil {
+			return unavailable{name: ch}
+		}
+		return d.feishu
 	}
-	if d.feishu == nil {
-		return unavailable{name: ch}
+}
+
+// imTargetFromBinding 将旧绑定串 URL[|secret][|keyword] 解析为结构化 IMTarget；
+// 解析失败时至少剥离附加字段，绝不让含密钥的原始串进入日志/出站目标。
+func imTargetFromBinding(bind string) channel.IMTarget {
+	if target, err := channel.ParseIMBinding(bind); err == nil {
+		return target
 	}
-	return d.feishu
+	return channel.IMTarget{URL: SanitizeSendLogRecipient(bind)}
 }
 
 // imMsg IM 渠道出站：正文即出站文本（Recipient 承载用户绑定 webhook 由 IM 适配器解析）。

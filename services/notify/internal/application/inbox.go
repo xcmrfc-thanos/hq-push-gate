@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,6 +23,11 @@ type Store interface {
 	DisableOnceRule(ctx context.Context, id string) error
 	InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error)
 	MarkSent(ctx context.Context, deliveryIDs []string) error
+}
+
+// onceTransactionalStore 可选接口：同一事务内完成落库 + once 规则停用（PG 适配实现）。
+type onceTransactionalStore interface {
+	InsertAlertRecordsAndDisableOnce(ctx context.Context, records []*domain.AlertRecord, ruleID string) (int64, error)
 }
 
 // RuleRow 规则查询结果（避免 repository 类型泄漏进 application 的循环依赖）。
@@ -57,6 +63,9 @@ type InboxService struct {
 	offline                *prometheus.CounterVec
 	onDeliver              func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer string) // 渠道通知钩子（Dispatcher，prefer=订阅级偏好）
 	onDeliverWithEndpoints func(ctx context.Context, d *hqv1.AlertDelivery, ruleID string, prefer, endpointIDsJSON string)
+
+	pendingMu   sync.Mutex
+	pendingOnce map[string]bool // 非事务适配器兜底：已插入但 once 停用失败的 delivery_id（重试时补偿）
 }
 
 func NewInboxService(store Store, route RouteIndex, pub Publisher, log *slog.Logger, m *obs.Metrics, window time.Duration) *InboxService {
@@ -106,7 +115,19 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		TriggerAt:  triggerAt,
 		Status:     domain.StatusPending,
 	}}
-	inserted, err := s.store.InsertAlertRecords(ctx, records)
+	deliveryID := records[0].DeliveryID
+	var inserted int64
+	onceHandled := false
+	if rule.Once {
+		if txStore, ok := s.store.(onceTransactionalStore); ok {
+			inserted, err = txStore.InsertAlertRecordsAndDisableOnce(ctx, records, evt.RuleId)
+			onceHandled = true
+		} else {
+			inserted, err = s.store.InsertAlertRecords(ctx, records)
+		}
+	} else {
+		inserted, err = s.store.InsertAlertRecords(ctx, records)
+	}
 	if err != nil {
 		return fmt.Errorf("inbox insert: %w", err)
 	}
@@ -132,24 +153,27 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 	// 渠道通知（邮件/IM/短信）仅在本次真正新插入记录时触发：
 	// delivery_id 已存在说明是重试/重放，外部渠道无幂等能力，重复调用会重复发信；
 	// WS 路由仍可安全重试（客户端按 delivery_id 去重）。
-	if inserted > 0 {
-		once := rule.Once
-		// 生产适配器（repository.alertStore）通过同包补充的 RuleOnce 读取 PGStore.RuleByID
-		// 的 condition once 判定；单测 fake 可直接在 RuleRow.Once 上声明。
-		if q, ok := s.store.(interface {
-			RuleOnce(ctx context.Context, id string) (bool, error)
-		}); ok {
-			queried, oerr := q.RuleOnce(ctx, evt.RuleId)
-			if oerr != nil {
-				return fmt.Errorf("query rule once %s: %w", evt.RuleId, oerr)
-			}
-			once = queried
-		}
-		if once {
+	// once 规则：使用 RuleByID 已返回的 Once（不再重复查询）；PG 走同事务原子提交，
+	// 非事务适配器在 DisableOnceRule 瞬时失败时记录 pending 并在下次重试补偿，避免 inserted==0 丢通知。
+	needExternal := inserted > 0
+	if !needExternal && !onceHandled && s.hasPendingOnce(deliveryID) {
+		if rule.Once {
 			if derr := s.store.DisableOnceRule(ctx, evt.RuleId); derr != nil {
 				return fmt.Errorf("disable once rule %s: %w", evt.RuleId, derr)
 			}
 		}
+		s.clearPendingOnce(deliveryID)
+		needExternal = true
+	} else if needExternal && rule.Once && !onceHandled {
+		if derr := s.store.DisableOnceRule(ctx, evt.RuleId); derr != nil {
+			s.markPendingOnce(deliveryID)
+			return fmt.Errorf("disable once rule %s: %w", evt.RuleId, derr)
+		}
+		s.clearPendingOnce(deliveryID)
+	} else if needExternal {
+		s.clearPendingOnce(deliveryID)
+	}
+	if needExternal {
 		if s.onDeliverWithEndpoints != nil {
 			s.onDeliverWithEndpoints(ctx, delivery, evt.RuleId, rule.ChannelPrefer, rule.EndpointIDsJSON)
 		} else if s.onDeliver != nil {
@@ -164,6 +188,36 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 		return s.store.MarkSent(ctx, []string{delivery.DeliveryId})
 	}
 	return nil // 保持 PENDING，等待 72h 窗口内补拉
+}
+
+func (s *InboxService) markPendingOnce(deliveryID string) {
+	if deliveryID == "" {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingOnce == nil {
+		s.pendingOnce = make(map[string]bool)
+	}
+	s.pendingOnce[deliveryID] = true
+}
+
+func (s *InboxService) hasPendingOnce(deliveryID string) bool {
+	if deliveryID == "" {
+		return false
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.pendingOnce[deliveryID]
+}
+
+func (s *InboxService) clearPendingOnce(deliveryID string) {
+	if deliveryID == "" {
+		return
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	delete(s.pendingOnce, deliveryID)
 }
 
 // deliverOne 投递单用户；离线/无槽位不算错误，返回 false（保持 PENDING 可补拉）。

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hqpush/gate/packages/httpx"
@@ -87,6 +88,13 @@ func RegisterChannelAdmin(r *gin.Engine, d ChannelAdminDeps) {
 				if s, _ := cfg[k].(string); s == "" {
 					return nil, false
 				}
+			}
+			if rawEndpoint, ok := cfg["endpoint"].(string); ok && strings.TrimSpace(rawEndpoint) != "" {
+				safe, err := secretx.ValidateBaseURL(rawEndpoint)
+				if err != nil {
+					return nil, false
+				}
+				cfg["endpoint"] = safe
 			}
 			return cfg, true
 		})

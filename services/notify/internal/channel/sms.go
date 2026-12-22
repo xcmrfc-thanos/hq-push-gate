@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/hqpush/gate/packages/secretx"
 )
 
 type SmsConfig struct {
@@ -46,7 +48,7 @@ func NewSmsSender(cfg SmsConfig) *SmsSender {
 		ep = "https://dysmsapi.aliyuncs.com"
 	}
 	cfg.Endpoint = ep
-	return &SmsSender{fallback: cfg, hc: &http.Client{Timeout: 10 * time.Second}}
+	return &SmsSender{fallback: cfg, hc: secretx.SafeHTTPClient(10 * time.Second)}
 }
 
 // NewDynamicSmsSender DB 配置优先（notify_channel 密文表热加载），env 值作 fallback。

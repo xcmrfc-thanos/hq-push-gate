@@ -27,7 +27,15 @@ import (
 	"github.com/hqpush/gate/packages/secretx"
 )
 
-// webhookTarget 出站目标（用户绑定信息）。
+// IMTarget 结构化 IM 出站目标（用于替代 URL|secret|keyword 字符串拼接，
+// 避免密钥自身包含 "|" 时被误解析并作为关键词广播进群聊）。
+type IMTarget struct {
+	URL     string // 机器人 webhook 地址
+	Secret  string // 加签密钥（可选）
+	Keyword string // 自定义关键词（可选）
+}
+
+// webhookTarget 出站目标（用户绑定信息，内部表示）。
 type webhookTarget struct {
 	URL     string // 用户提供的机器人 webhook 地址
 	Secret  string // 加签密钥（钉钉/飞书可选开启安全设置）
@@ -60,13 +68,52 @@ func NewIMSender(channelName string) *IMSender {
 func (s *IMSender) Name() string { return s.inner.channel }
 
 func (s *IMSender) Send(ctx context.Context, msg OutboundMessage) (string, error) {
-	if msg.Recipient == "" {
-		return "", fmt.Errorf("%w: im bind empty", ErrChannelUnavailable)
+	var target webhookTarget
+	var err error
+	if msg.IMTarget != nil {
+		target, err = resolveIMTarget(*msg.IMTarget)
+	} else {
+		if msg.Recipient == "" {
+			return "", fmt.Errorf("%w: im bind empty", ErrChannelUnavailable)
+		}
+		target, err = parseTarget(msg.Recipient)
 	}
-	if err := s.inner.sendIM(ctx, msg.Recipient, msg.Body); err != nil {
+	if err != nil {
+		return "", err
+	}
+	if err := s.inner.sendIMTarget(ctx, target, msg.Body); err != nil {
 		return "", err
 	}
 	return s.inner.channel + ":ok", nil
+}
+
+// ParseIMBinding 将历史绑定串解析为结构化 IMTarget（供 dispatcher/radar 兼容旧存储）。
+func ParseIMBinding(bound string) (IMTarget, error) {
+	t, err := parseTarget(bound)
+	if err != nil {
+		return IMTarget{}, err
+	}
+	return IMTarget{URL: t.URL, Secret: t.Secret, Keyword: t.Keyword}, nil
+}
+
+// resolveIMTarget 校验结构化目标并转换为内部 webhookTarget（Secret 原样保留，不按 "|" 拆分）。
+func resolveIMTarget(in IMTarget) (webhookTarget, error) {
+	rawURL := strings.TrimSpace(in.URL)
+	if rawURL == "" {
+		return webhookTarget{}, fmt.Errorf("%w: empty webhook url", ErrChannelUnavailable)
+	}
+	if !strings.HasPrefix(rawURL, "https://") {
+		return webhookTarget{}, fmt.Errorf("%w: webhook url must be https", ErrChannelUnavailable)
+	}
+	safe, err := secretx.ValidateBaseURL(rawURL)
+	if err != nil {
+		return webhookTarget{}, fmt.Errorf("%w: %v", ErrChannelUnavailable, err)
+	}
+	return webhookTarget{
+		URL:     safe,
+		Secret:  in.Secret,
+		Keyword: strings.TrimSpace(in.Keyword),
+	}, nil
 }
 
 // parseTarget 从用户绑定值解析 target：直接存 webhook URL；secret/keyword 可用 | 分隔附加。
@@ -107,18 +154,24 @@ func signFeishu(secret string, tsSec int64) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// sendIM 组装出站并 POST；成功判定：HTTP 200 且业务码为 0（钉钉 errcode/飞书 code）。
+// sendIM 兼容入口：从旧式 URL|secret|keyword 绑定串解析后投递。
 func (s *imWebhookSender) sendIM(ctx context.Context, bound string, text string) error {
 	t, err := parseTarget(bound)
 	if err != nil {
 		return err
 	}
+	return s.sendIMTarget(ctx, t, text)
+}
+
+// sendIMTarget 组装出站并 POST；成功判定：HTTP 200 且业务码为 0（钉钉 errcode/飞书 code）。
+func (s *imWebhookSender) sendIMTarget(ctx context.Context, t webhookTarget, text string) error {
 	if t.Keyword != "" && !strings.Contains(text, t.Keyword) {
 		text = t.Keyword + " " + text // 自定义关键词安全模式：自动前置关键词
 	}
 	endpoint := t.URL
 
 	var payload []byte
+	var err error
 	switch s.channel {
 	case "feishu":
 		body := map[string]any{

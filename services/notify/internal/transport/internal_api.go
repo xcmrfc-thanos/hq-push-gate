@@ -233,10 +233,7 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 				},
 			})
 		case "feishu", "dd", "wecom":
-			bind := safeURL
-			if targetSecret != "" {
-				bind = safeURL + "|" + targetSecret
-			}
+			imTarget := channel.IMTarget{URL: safeURL, Secret: targetSecret}
 			var sender channel.Sender = fsSender
 			if ep == "dd" {
 				sender = ddSender
@@ -246,14 +243,15 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 			return radarSend(ctx, radarSendOpts{
 				store: store, breaker: breaker, log: log,
 				userID: userID, eventID: eventID, ruleID: radarID,
-				channelName: ep, provider: ep, recipient: bind,
+				channelName: ep, provider: ep, recipient: safeURL,
 				operation: func(c context.Context) (int, int64, string, error) {
 					start := time.Now()
 					msgID, sendErr := sender.Send(c, channel.OutboundMessage{
 						UserID:    userID,
 						EventID:   eventID,
 						RuleID:    radarID,
-						Recipient: bind,
+						Recipient: safeURL,
+						IMTarget:  &imTarget,
 						Body:      renderedText,
 					})
 					latency := time.Since(start).Milliseconds()
@@ -438,18 +436,23 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Sende
 				httpx.GinErr(c, http.StatusBadRequest, 40010, ch+" webhook not configured")
 				return
 			}
+			imTarget := channel.IMTarget{URL: application.SanitizeSendLogRecipient(bind)}
+			if parsed, perr := channel.ParseIMBinding(bind); perr == nil {
+				imTarget = parsed
+			}
 			text := formatRadarSummaryText(req.RadarName, req.EventType, req.Market, req.Symbols, req.TriggerTs)
 			status, latencyMs, err := radarSend(ctx, radarSendOpts{
 				store: store, breaker: breaker, log: log,
 				userID: req.UserID, eventID: eventID, ruleID: req.RadarID,
-				channelName: ch, provider: ch, recipient: bind,
+				channelName: ch, provider: ch, recipient: imTarget.URL,
 				operation: func(c context.Context) (int, int64, string, error) {
 					start := time.Now()
 					msgID, sendErr := sender.Send(c, channel.OutboundMessage{
 						UserID:    req.UserID,
 						EventID:   eventID,
 						RuleID:    req.RadarID,
-						Recipient: bind,
+						Recipient: imTarget.URL,
+						IMTarget:  &imTarget,
 						Body:      text,
 					})
 					lat := time.Since(start).Milliseconds()

@@ -467,8 +467,11 @@ func TestMultiEndpointExplicitWhitelistRendersTemplateAndLogs(t *testing.T) {
 	if got := feishu.msgs[0].Body; got != "600000@A_SHARE 测试告警" {
 		t.Fatalf("template rendered body = %q", got)
 	}
-	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a|sk" {
-		t.Fatalf("recipient = %q", feishu.msgs[0].Recipient)
+	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a" {
+		t.Fatalf("recipient = %q, want sanitized url", feishu.msgs[0].Recipient)
+	}
+	if feishu.msgs[0].IMTarget == nil || feishu.msgs[0].IMTarget.URL != "https://open.feishu.cn/hook/a" || feishu.msgs[0].IMTarget.Secret != "sk" {
+		t.Fatalf("structured IMTarget missing: %+v", feishu.msgs[0].IMTarget)
 	}
 	if mail.n != 1 {
 		t.Fatalf("mail backup expected once, got %d", mail.n)
@@ -585,8 +588,11 @@ func TestMultiEndpointIMSecretNotPersistedInSendLog(t *testing.T) {
 	if feishu.n != 1 {
 		t.Fatalf("feishu sends = %d, want 1", feishu.n)
 	}
-	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a|super-secret-key" {
-		t.Fatalf("sender must still receive bound secret, got %q", feishu.msgs[0].Recipient)
+	if feishu.msgs[0].Recipient != "https://open.feishu.cn/hook/a" {
+		t.Fatalf("recipient must be sanitized url, got %q", feishu.msgs[0].Recipient)
+	}
+	if feishu.msgs[0].IMTarget == nil || feishu.msgs[0].IMTarget.Secret != "super-secret-key" {
+		t.Fatalf("sender must receive structured secret, got %+v", feishu.msgs[0].IMTarget)
 	}
 	found := false
 	for _, l := range store.logs {

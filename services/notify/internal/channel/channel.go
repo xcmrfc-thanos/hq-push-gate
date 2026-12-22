@@ -9,12 +9,13 @@ import (
 
 // OutboundMessage 出站消息（渠道无关的规范化载荷）。
 type OutboundMessage struct {
-	UserID    string // 接收用户（UUIDv7）
-	EventID   string // 关联告警事件
-	RuleID    string // 关联规则（空串=系统级，如退订确认）
-	Subject   string // 邮件主题
-	Body      string // 正文（纯文本；邮件适配器附加风险提示与退订说明）
-	Recipient string // 收件地址（邮箱/手机号/hook_url；空则由适配器按 UserID 回查）
+	UserID    string    // 接收用户（UUIDv7）
+	EventID   string    // 关联告警事件
+	RuleID    string    // 关联规则（空串=系统级，如退订确认）
+	Subject   string    // 邮件主题
+	Body      string    // 正文（纯文本；邮件适配器附加风险提示与退订说明）
+	Recipient string    // 收件地址（邮箱/手机号/hook_url；空则由适配器按 UserID 回查）
+	IMTarget  *IMTarget // 结构化 IM 出站目标（优先于 Recipient 旧式 URL|secret 拼接）
 }
 
 // ErrChannelUnavailable 渠道不可用（未配置/上游异常）——Dispatcher 据此降级。

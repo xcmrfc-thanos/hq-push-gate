@@ -29,11 +29,17 @@ func (a *alertStore) RuleByID(ctx context.Context, id string) (*application.Rule
 		ID: r.ID, UserID: r.UserID, Market: r.Market, Symbol: r.Symbol,
 		ChannelPrefer:   r.ChannelPrefer, // 订阅级渠道偏好（docs/10 §3.3），丢失会导致降级决策失效
 		EndpointIDsJSON: r.EndpointIDsJSON,
+		Once:            r.Once, // condition once=true：随 RuleByID 一并返回，消除重复查询
 	}, nil
 }
 
 func (a *alertStore) InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error) {
 	return a.m.InsertAlertRecords(ctx, records)
+}
+
+// InsertAlertRecordsAndDisableOnce 同一事务内完成落库 + once 规则停用（避免瞬时失败重试丢外发通知）。
+func (a *alertStore) InsertAlertRecordsAndDisableOnce(ctx context.Context, records []*domain.AlertRecord, ruleID string) (int64, error) {
+	return a.m.InsertAlertRecordsAndDisableOnce(ctx, records, ruleID)
 }
 
 func (a *alertStore) MarkSent(ctx context.Context, ids []string) error {
