@@ -9,21 +9,34 @@ import com.hqpush.contract.hqv1.RuleType;
 import com.hqpush.contract.hqv1.Tick;
 import com.hqpush.flink.serde.ProtoTypeSerializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.functions.OpenContext;
+import org.apache.flink.api.common.functions.RuntimeContext;
+import org.apache.flink.api.common.state.MapState;
+import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.streaming.api.TimerService;
+import org.apache.flink.streaming.api.functions.co.KeyedCoProcessFunction;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.source.legacy.SourceFunction;
+import org.apache.flink.util.Collector;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -235,5 +248,228 @@ class RuleMatchFunctionTest {
         assertTrue(Math.abs(node.path("changeRate").asDouble() - 10.0) < 1e-3,
                 "changeRate 应为百分比浮点: " + detail);
         assertFalse(detail.contains("NaN"));
+    }
+
+    @Test
+    void pulseBothDirectionDownUsesPlungeTitle() throws Exception {
+        String cond = "{\"threshold\":2,\"direction\":\"both\",\"window_sec\":30}";
+        List<AlertEvent> out = run(
+                List.of(rule("r-both-down", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
+                List.of(
+                        tick(T0, 10.0, 10.0),
+                        tick(T0 + 31_000L, 9.7, 10.0)));
+        assertEquals(1, out.size());
+        assertTrue(out.get(0).getTitle().contains("快速跳水"),
+                "both 方向下跌必须输出 快速跳水，实际=" + out.get(0).getTitle());
+        assertFalse(out.get(0).getTitle().contains("快速拉升"));
+    }
+
+    @Test
+    void pulseOvernightGapResetsBaselineNoFalseSpike() throws Exception {
+        String cond = "{\"threshold\":2,\"direction\":\"both\",\"window_sec\":60}";
+        // 第二笔相隔 24h（隔夜），虽涨 5% 但属于跨交易日，必须重置基准不误报 60s 拉升
+        List<AlertEvent> out = run(
+                List.of(rule("r-overnight", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
+                List.of(
+                        tick(T0, 10.0, 10.0),
+                        tick(T0 + 24 * 3600_000L, 10.5, 10.0)));
+        assertTrue(out.isEmpty(), "跨午休/隔夜窗口必须重置基准，不得误报脉冲");
+    }
+
+    @Test
+    void pulseZeroRefPriceNeverProducesNan() throws Exception {
+        String cond = "{\"threshold\":2,\"direction\":\"both\",\"window_sec\":30}";
+        // 首笔 last=0 作为基准无法计算涨跌幅，重置后第二笔仍按新基准处理
+        List<AlertEvent> out = run(
+                List.of(rule("r-zero-ref", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
+                List.of(
+                        tick(T0, 0.0, 10.0),
+                        tick(T0 + 31_000L, 10.2, 10.0)));
+        assertTrue(out.stream().noneMatch(e -> e.getDetailJson().contains("NaN")
+                || e.getDetailJson().contains("Infinity")),
+                "refP<=0 时禁止输出 NaN/Infinity");
+    }
+
+    /** 内存 MapState，用于直接驱动 KeyedCoProcessFunction 的 onTimer 清理断言。 */
+    private static final class InMemoryMapState implements MapState<Object, Object> {
+        private final Map<Object, Object> map = new LinkedHashMap<>();
+
+        @Override
+        public Object get(Object key) {
+            return map.get(key);
+        }
+
+        @Override
+        public void put(Object key, Object value) {
+            map.put(key, value);
+        }
+
+        @Override
+        public void putAll(Map<Object, Object> entries) {
+            map.putAll(entries);
+        }
+
+        @Override
+        public void remove(Object key) {
+            map.remove(key);
+        }
+
+        @Override
+        public boolean contains(Object key) {
+            return map.containsKey(key);
+        }
+
+        @Override
+        public Iterable<Map.Entry<Object, Object>> entries() {
+            return map.entrySet();
+        }
+
+        @Override
+        public Iterable<Object> keys() {
+            return map.keySet();
+        }
+
+        @Override
+        public Iterable<Object> values() {
+            return map.values();
+        }
+
+        @Override
+        public Iterator<Map.Entry<Object, Object>> iterator() {
+            return map.entrySet().iterator();
+        }
+
+        @Override
+        public boolean isEmpty() {
+            return map.isEmpty();
+        }
+
+        @Override
+        public void clear() {
+            map.clear();
+        }
+    }
+
+    @Test
+    void onTimerCleansExpiredRuleAndConditionCache() throws Exception {
+        RuleMatchFunction fn = new RuleMatchFunction();
+        Map<String, MapState<?, ?>> states = new ConcurrentHashMap<>();
+        RuntimeContext runtimeContext = (RuntimeContext) Proxy.newProxyInstance(
+                RuleMatchFunctionTest.class.getClassLoader(),
+                new Class<?>[]{RuntimeContext.class},
+                (proxy, method, args) -> {
+                    if ("getMapState".equals(method.getName())) {
+                        MapStateDescriptor<?, ?> desc = (MapStateDescriptor<?, ?>) args[0];
+                        return states.computeIfAbsent(desc.getName(),
+                                k -> new InMemoryMapState());
+                    }
+                    if ("toString".equals(method.getName())) {
+                        return "fake-runtime-context";
+                    }
+                    if ("hashCode".equals(method.getName())) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if ("equals".equals(method.getName())) {
+                        return proxy == args[0];
+                    }
+                    return null;
+                });
+        fn.setRuntimeContext(runtimeContext);
+        fn.open(new OpenContext() {});
+
+        AtomicLong registeredTimer = new AtomicLong(-1L);
+        TimerService timerService = new TimerService() {
+            @Override
+            public long currentProcessingTime() {
+                return 0;
+            }
+
+            @Override
+            public long currentWatermark() {
+                return T0;
+            }
+
+            @Override
+            public void registerProcessingTimeTimer(long time) {
+            }
+
+            @Override
+            public void registerEventTimeTimer(long time) {
+                registeredTimer.set(time);
+            }
+
+            @Override
+            public void deleteProcessingTimeTimer(long time) {
+            }
+
+            @Override
+            public void deleteEventTimeTimer(long time) {
+            }
+        };
+        KeyedCoProcessFunction<String, Tick, RuleMsg, AlertEvent>.Context ctx = fn.new Context() {
+            @Override
+            public Long timestamp() {
+                return T0;
+            }
+
+            @Override
+            public TimerService timerService() {
+                return timerService;
+            }
+
+            @Override
+            public <X> void output(org.apache.flink.util.OutputTag<X> outputTag, X value) {
+            }
+
+            @Override
+            public String getCurrentKey() {
+                return "A_SHARE:600519";
+            }
+        };
+
+        long expireAt = T0 + 5_000L;
+        String cond = "{\"threshold\":10,\"expire_at\":" + expireAt + "}";
+        List<AlertEvent> collected = new ArrayList<>();
+        Collector<AlertEvent> collector = new Collector<>() {
+            @Override
+            public void collect(AlertEvent record) {
+                collected.add(record);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        fn.processElement2(rule("r-exp-clean", 1, "UPSERT", RuleType.PRICE_ABOVE, cond, 0),
+                ctx, collector);
+        assertEquals(expireAt, registeredTimer.get(), "UPSERT 必须注册 expire_at 事件时间定时器");
+
+        // 触发一次匹配，填充 conditionCache
+        fn.processElement1(tick(T0, 11.0, 10.0), null, collector);
+        assertEquals(1, collected.size());
+
+        Field rulesField = RuleMatchFunction.class.getDeclaredField("rules");
+        rulesField.setAccessible(true);
+        MapState<?, ?> rulesState = (MapState<?, ?>) rulesField.get(fn);
+        Field cacheField = RuleMatchFunction.class.getDeclaredField("conditionCache");
+        cacheField.setAccessible(true);
+        Map<?, ?> cache = (Map<?, ?>) cacheField.get(fn);
+        assertFalse(rulesState.isEmpty());
+        assertFalse(cache.isEmpty());
+
+        fn.onTimer(expireAt, null, collector);
+
+        assertTrue(rulesState.isEmpty(), "onTimer 必须清理过期规则");
+        assertTrue(cache.isEmpty(), "onTimer 必须清理 conditionCache");
+        Field deletedField = RuleMatchFunction.class.getDeclaredField("deletedVer");
+        deletedField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        MapState<Object, Object> deletedState =
+                (MapState<Object, Object>) deletedField.get(fn);
+        assertTrue(deletedState.contains("r-exp-clean"), "过期清理后应写入删除版本墓碑");
+
+        // 过期清理后的规则不再触发
+        fn.processElement1(tick(expireAt + 1_000L, 12.0, 10.0), null, collector);
+        assertEquals(1, collected.size());
     }
 }

@@ -2,6 +2,7 @@
 package com.hqpush.flink.function;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.hqpush.contract.hqv1.Market;
 import com.hqpush.contract.hqv1.RuleMsg;
 import com.hqpush.contract.hqv1.Tick;
 
@@ -54,7 +55,12 @@ public final class RuleConditions {
         double pct = (tick.getLastPrice() - tick.getPreClose()) / tick.getPreClose() * 100;
         String direction = c.path("direction").asText("both");
         if (c.path("limit").asBoolean(false)) {
-            double limitPct = boardLimitPct(tick.getSymbol(), c.path("st").asBoolean(false));
+            // 涨跌停机制仅 A 股存在：港/美/加密货币市场不适用板块涨跌停推导
+            if (tick.getMarket() != Market.A_SHARE) {
+                return false;
+            }
+            double limitPct = boardLimitPct(tick.getMarket(), tick.getSymbol(),
+                    c.path("st").asBoolean(false));
             double defaultTh = limitPct - 0.2;
             double th = c.has("threshold") && c.get("threshold").isNumber()
                     ? c.get("threshold").asDouble() : defaultTh;
@@ -82,6 +88,17 @@ public final class RuleConditions {
     }
 
     static double boardLimitPct(String symbol, boolean st) {
+        return boardLimitPct(Market.A_SHARE, symbol, st);
+    }
+
+    /** 按市场与代码段推导涨跌停幅度：仅 A_SHARE 生效，其余市场返回 0（无涨跌停）。 */
+    static double boardLimitPct(Market market, String symbol, boolean st) {
+        if (market != null && market != Market.A_SHARE) {
+            return 0;
+        }
+        if (symbol == null) {
+            return 10;
+        }
         if (st) {
             return 5;
         }
@@ -235,6 +252,41 @@ public final class RuleConditions {
         }
     }
 
+    /**
+     * 按市场校验是否处于交易时段：
+     * A_SHARE 09:25-11:35 / 13:00-15:05（Asia/Shanghai）；
+     * HK 09:20-12:00 / 13:00-16:05（Asia/Hong_Kong）；
+     * US 09:30-16:00 ET（America/New_York）；
+     * CRYPTO 7×24。
+     */
+    public static boolean withinTradingSession(String market, long tsMs) {
+        ZoneId zone = zoneOf(market);
+        if (zone == null) {
+            return true; // CRYPTO 7×24
+        }
+        ZonedDateTime zdt = Instant.ofEpochMilli(tsMs).atZone(zone);
+        DayOfWeek dow = zdt.getDayOfWeek();
+        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+            return false;
+        }
+        LocalTime t = zdt.toLocalTime();
+        String m = market == null ? "A_SHARE" : market.trim().toUpperCase(java.util.Locale.ROOT);
+        switch (m) {
+            case "HK":
+                return inTimeRange(t, 9, 20, 12, 0) || inTimeRange(t, 13, 0, 16, 5);
+            case "US":
+                return inTimeRange(t, 9, 30, 16, 0);
+            case "CRYPTO":
+                return true;
+            default:
+                return inTimeRange(t, 9, 25, 11, 35) || inTimeRange(t, 13, 0, 15, 5);
+        }
+    }
+
+    private static boolean inTimeRange(LocalTime t, int sh, int sm, int eh, int em) {
+        return !t.isBefore(LocalTime.of(sh, sm)) && !t.isAfter(LocalTime.of(eh, em));
+    }
+
     /** 公共叠加生命周期校验（docs/10 §11.0 & docs/14 P3-2）：once / expire_at / session(open|close|all)。 */
     public static boolean withinOverlayLifecycle(JsonNode c, long tsMs, boolean alreadyTriggeredOnce) {
         return withinOverlayLifecycle(c, tsMs, alreadyTriggeredOnce, "A_SHARE");
@@ -268,11 +320,30 @@ public final class RuleConditions {
             return false;
         }
         LocalTime t = zdt.toLocalTime();
+        String m = market == null ? "A_SHARE" : market.trim().toUpperCase(java.util.Locale.ROOT);
         if ("open".equals(session)) {
-            return !t.isBefore(LocalTime.of(9, 25)) && !t.isAfter(LocalTime.of(11, 35));
+            switch (m) {
+                case "HK":
+                    return inTimeRange(t, 9, 20, 12, 0);
+                case "US":
+                    return inTimeRange(t, 9, 30, 16, 0);
+                case "CRYPTO":
+                    return true;
+                default:
+                    return inTimeRange(t, 9, 25, 11, 35);
+            }
         }
         if ("close".equals(session)) {
-            return !t.isBefore(LocalTime.of(14, 30)) && !t.isAfter(LocalTime.of(15, 5));
+            switch (m) {
+                case "HK":
+                    return inTimeRange(t, 13, 0, 16, 5);
+                case "US":
+                    return inTimeRange(t, 9, 30, 16, 0);
+                case "CRYPTO":
+                    return true;
+                default:
+                    return inTimeRange(t, 13, 0, 15, 5);
+            }
         }
         return true;
     }

@@ -140,12 +140,19 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
                     String sk = rule.getRuleId();
                     Double refP = spikeRefPrice.get(sk);
                     Long refT = spikeRefTs.get(sk);
-                    if (refP == null || refT == null) {
+                    if (refP == null || refT == null || refP <= 0) {
+                        // refP<=0 无法计算涨跌幅，重置基准避免 NaN/Infinity
                         spikeRefPrice.put(sk, tick.getLastPrice());
                         spikeRefTs.put(sk, ts);
                         continue;
                     }
                     long winMs = c.path("window_sec").asLong(60) * 1000L;
+                    if (ts - refT > winMs * 2) {
+                        // 跨午休/隔夜：时间跨度过大，直接重置窗口基准，绝不误报“60s 拉升”
+                        spikeRefPrice.put(sk, tick.getLastPrice());
+                        spikeRefTs.put(sk, ts);
+                        continue;
+                    }
                     if (ts - refT < winMs) {
                         continue; // 窗口未满
                     }
@@ -156,16 +163,15 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
                         if (c.path("once").asBoolean(false)) {
                             onceFired.put(onceKey, Boolean.TRUE);
                         }
-                        double changeRate = refP > 0
-                                ? (tick.getLastPrice() - refP) / refP * 100.0 : 0.0;
+                        double windowPct = (tick.getLastPrice() - refP) / refP * 100.0;
                         String detail = String.format(Locale.ROOT,
                                 "{\"rule_type\":\"PCT_CHANGE\",\"spike\":true,"
                                         + "\"direction\":\"%s\",\"window_sec\":%d,"
                                         + "\"window_pct\":%.4f,\"changeRate\":%.4f,"
                                         + "\"ref\":%.4f,\"last\":%.4f,\"ts\":%d}",
                                 dir, c.path("window_sec").asInt(60),
-                                (tick.getLastPrice() - refP) / refP * 100.0,
-                                changeRate, refP, tick.getLastPrice(), ts);
+                                windowPct, windowPct, refP, tick.getLastPrice(), ts);
+                        boolean falling = windowPct < 0 && !"up".equals(dir);
                         out.collect(AlertEvent.newBuilder()
                                 .setEventId("r" + rule.getRuleId() + "-v" + rule.getVersion()
                                         + "-w" + nowSec)
@@ -174,7 +180,7 @@ public class RuleMatchFunction extends KeyedCoProcessFunction<String, Tick, Rule
                                 .setMarket(rule.getMarket())
                                 .setSymbol(rule.getSymbol())
                                 .setTitle(rule.getSymbol()
-                                        + ("down".equals(dir) ? " 快速跳水" : " 快速拉升"))
+                                        + ("down".equals(dir) || falling ? " 快速跳水" : " 快速拉升"))
                                 .setDetailJson(detail)
                                 .setTriggerTs(ts)
                                 .setTraceId(traceId)

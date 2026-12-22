@@ -82,32 +82,38 @@
       <artifactId>flink-metrics-prometheus</artifactId>
       <version>${flink.version}</version>
     </dependency>
-    <!-- JSON 日志 + SLF4J 实现（运行时可输出 trace_id MDC，测试不再 No SLF4J providers） -->
+    <!-- JSON 日志 + SLF4J 实现：provided 保证 mvn test 可用但不打入 uber-jar，
+         避免污染 Flink 2.3 集群运行时日志类加载器（集群自带 log4j/slf4j） -->
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-slf4j2-impl</artifactId>
       <version>2.26.1</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-core</artifactId>
       <version>2.26.1</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-layout-template-json</artifactId>
       <version>2.26.1</version>
+      <scope>provided</scope>
     </dependency>
     <!-- 显式对齐 log4j-api 至同一安全补丁版本，防止传递旧版抢占解析 -->
     <dependency>
       <groupId>org.apache.logging.log4j</groupId>
       <artifactId>log4j-api</artifactId>
       <version>2.26.1</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-api</artifactId>
       <version>2.0.16</version>
+      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>

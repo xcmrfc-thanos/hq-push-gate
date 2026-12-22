@@ -72,8 +72,11 @@ public class TickRuleJob {
                                 .withIdleness(Duration.ofSeconds(15))
                                 .withTimestampAssigner((t, ts) -> t.getTimestampMs()));
 
+        // rules 流不产生事件时间，但必须与 ticks 双流对齐：withIdleness 让空闲规则输入不阻塞
+        // 双流算子的 Watermark 推进，否则 onTimer 过期清理/conditionCache 回收永不触发。
         DataStream<RuleMsg> rules = env.fromSource(ruleSource,
-                WatermarkStrategy.noWatermarks(), "rule_bcast", ruleType);
+                WatermarkStrategy.<RuleMsg>noWatermarks().withIdleness(Duration.ofSeconds(10)),
+                "rule_bcast", ruleType);
 
         DataStream<AlertEvent> alerts = ticks
                 .keyBy(t -> t.getMarket().name() + ":" + t.getSymbol())

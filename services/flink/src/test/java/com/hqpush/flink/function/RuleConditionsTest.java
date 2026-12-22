@@ -28,11 +28,21 @@ class RuleConditionsTest {
     }
 
     private static Tick tick(String symbol, double pre, double last, double volume, double amount) {
+        return tick(symbol, Market.A_SHARE, pre, last, volume, amount);
+    }
+
+    private static Tick tick(String symbol, Market market, double pre, double last,
+                             double volume, double amount) {
         return Tick.newBuilder()
-                .setMarket(Market.A_SHARE).setSymbol(symbol).setExchange("SSE")
+                .setMarket(market).setSymbol(symbol).setExchange("SSE")
                 .setTimestampMs(1788600000000L)
                 .setLastPrice(last).setPreClose(pre).setVolume(volume).setAmount(amount)
                 .build();
+    }
+
+    private static long at(String zone, int hour, int minute) {
+        return java.time.ZonedDateTime.of(2026, 12, 15, hour, minute, 0, 0,
+                java.time.ZoneId.of(zone)).toInstant().toEpochMilli();
     }
 
     private static JsonNode cond(String json) throws Exception {
@@ -218,5 +228,66 @@ class RuleConditionsTest {
                 java.time.ZoneId.of("Asia/Hong_Kong")).toInstant().toEpochMilli();
         assertTrue(RuleConditions.withinOverlayLifecycle(
                 cond("{\"session\":\"open\"}"), hkOpen, false, "HK"));
+    }
+
+    @Test
+    void tradingSessionPerMarket() throws Exception {
+        // A_SHARE：09:25-11:35 / 13:00-15:05
+        String cst = "Asia/Shanghai";
+        assertTrue(RuleConditions.withinTradingSession("A_SHARE", at(cst, 9, 25)));
+        assertFalse(RuleConditions.withinTradingSession("A_SHARE", at(cst, 12, 0)));
+        assertTrue(RuleConditions.withinTradingSession("A_SHARE", at(cst, 13, 0)));
+        assertFalse(RuleConditions.withinTradingSession("A_SHARE", at(cst, 15, 6)));
+
+        // HK：09:20-12:00 / 13:00-16:05
+        String hkt = "Asia/Hong_Kong";
+        assertTrue(RuleConditions.withinTradingSession("HK", at(hkt, 9, 20)));
+        assertFalse(RuleConditions.withinTradingSession("HK", at(hkt, 12, 30)));
+        assertTrue(RuleConditions.withinTradingSession("HK", at(hkt, 16, 0)));
+        assertFalse(RuleConditions.withinTradingSession("HK", at(hkt, 16, 6)));
+
+        // US：09:30-16:00 ET
+        String ny = "America/New_York";
+        assertFalse(RuleConditions.withinTradingSession("US", at(ny, 9, 29)));
+        assertTrue(RuleConditions.withinTradingSession("US", at(ny, 9, 30)));
+        assertTrue(RuleConditions.withinTradingSession("US", at(ny, 16, 0)));
+        assertFalse(RuleConditions.withinTradingSession("US", at(ny, 16, 1)));
+
+        // CRYPTO 7×24（含周末）
+        long saturday = java.time.Instant.parse("2026-12-19T03:00:00Z").toEpochMilli();
+        assertTrue(RuleConditions.withinTradingSession("CRYPTO", saturday));
+        assertFalse(RuleConditions.withinTradingSession("HK", saturday));
+
+        // open/close 叠加按市场时段判定：HK 尾盘 15:30 为 close 而非 open
+        long hkClose = at(hkt, 15, 30);
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"close\"}"), hkClose, false, "HK"));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), hkClose, false, "HK"));
+        // A_SHARE 午休 12:30 open/close 均不命中
+        long cstLunch = at(cst, 12, 30);
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"open\"}"), cstLunch, false, "A_SHARE"));
+        assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"close\"}"), cstLunch, false, "A_SHARE"));
+    }
+
+    @Test
+    void boardLimitOnlyAppliesToAShare() throws Exception {
+        String limitUp = "{\"limit\":true,\"direction\":\"up\"}";
+        // 港股 +20% 无涨跌停机制，不应命中
+        assertFalse(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("00700", Market.HK, 10, 12.0, 0, 0)));
+        // 美股 +20% 同样不适用
+        assertFalse(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("AAPL", Market.US, 10, 12.0, 0, 0)));
+        // 加密货币 +20% 同样不适用
+        assertFalse(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("BTC-USDT", Market.CRYPTO, 10, 12.0, 0, 0)));
+        // A_SHARE 仍按板块幅度生效
+        assertTrue(RuleConditions.match(rule("PCT_CHANGE", limitUp), cond(limitUp),
+                tick("600519", Market.A_SHARE, 10, 10.99, 0, 0)));
+        assertEquals(0, RuleConditions.boardLimitPct(Market.HK, "00700", false), 0.001);
+        assertEquals(10, RuleConditions.boardLimitPct(Market.A_SHARE, "600519", false), 0.001);
     }
 }

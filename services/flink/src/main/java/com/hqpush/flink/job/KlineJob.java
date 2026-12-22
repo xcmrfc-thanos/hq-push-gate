@@ -6,7 +6,9 @@ import com.hqpush.flink.function.KlineAggregate;
 import com.hqpush.flink.function.KlineWindowFunction;
 import com.hqpush.flink.serde.ProtoDeserializer;
 import com.hqpush.flink.serde.ProtoKafkaRecordSerializer;
+import com.hqpush.flink.serde.ProtoTypeSerializer;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
@@ -33,9 +35,12 @@ public class KlineJob {
         CheckpointConfig cpConfig = env.getCheckpointConfig();
         cpConfig.setCheckpointTimeout(120_000);
         cpConfig.setMinPauseBetweenCheckpoints(15_000);
+        cpConfig.setTolerableCheckpointFailureNumber(3);
         cpConfig.setExternalizedCheckpointRetention(
                 ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
         env.getConfig().setAutoWatermarkInterval(1000); // 周期 watermark 发射（B21 修复：fromSource 策略未被应用，须流级挂载）
+
+        TypeInformation<Tick> tickType = ProtoTypeSerializer.typeInformation(Tick.class);
 
         KafkaSource<Tick> tickSource = KafkaSource.<Tick>builder()
                 .setBootstrapServers(bootstrap)
@@ -46,7 +51,7 @@ public class KlineJob {
                 .build();
 
         DataStream<Kline> klines = buildKlines(
-                env.fromSource(tickSource, WatermarkStrategy.noWatermarks(), "tick_raw")
+                env.fromSource(tickSource, WatermarkStrategy.noWatermarks(), "tick_raw", tickType)
                         // B21 修复：策略经 fromSource 传入不生效（watermark 恒 Long.MIN_VALUE，窗口不闭合）；
                         // 改为流级 assignTimestampsAndWatermarks 挂载 + withIdleness（并行度>分区数时空闲源 subtask 不阻塞 watermark）
                         .assignTimestampsAndWatermarks(
@@ -81,9 +86,11 @@ public class KlineJob {
      */
     public static org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator<Kline> buildKlines(
             DataStream<Tick> ticks, boolean baselineOnFirstTick) {
+        TypeInformation<Kline> klineType = ProtoTypeSerializer.typeInformation(Kline.class);
         return ticks
                 .keyBy(t -> t.getMarket() + ":" + t.getSymbol())
                 .process(new KlineWindowFunction(baselineOnFirstTick))
+                .returns(klineType)
                 .name("kline-1m");
     }
 
