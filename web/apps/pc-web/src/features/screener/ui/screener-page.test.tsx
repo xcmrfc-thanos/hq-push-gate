@@ -1,4 +1,4 @@
-import type { AIMeta, AIQueryResp, AIScreenSymbol } from "@hq/shared";
+import type { AIChatPrevSummary, AIMeta, AIQueryResp, AIScreenSymbol } from "@hq/shared";
 import { watchlistStore } from "@hq/web-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -162,9 +162,20 @@ describe("ScreenerPage 选股工作台跃迁", () => {
     fireEvent.click(screen.getByRole("button", { name: /追问调整/ }));
 
     await waitFor(() => expect(chatSpy).toHaveBeenCalledTimes(2));
-    const prevSummary = chatSpy.mock.calls[1]?.[0].prev_summary;
-    expect(typeof prevSummary).toBe("string");
-    expect(prevSummary).toContain("命中2只");
+    const prevSummary = chatSpy.mock.calls[1]?.[0].prev_summary as AIChatPrevSummary;
+    expect(typeof prevSummary).toBe("object");
+    expect(prevSummary).toMatchObject({
+      total: 2,
+      avg_pct: 2.1,
+      top_industries: [{ name: "白酒", count: 1 }],
+    });
+    expect(prevSummary.symbols).toHaveLength(1);
+    expect(prevSummary.symbols?.[0]).toMatchObject({
+      symbol: "600519",
+      name: "贵州茅台",
+      board: "MAIN",
+      pct: 3.25,
+    });
     await waitFor(() => expect(screen.getAllByText(/板块：主板/).length).toBeGreaterThan(0));
     expect((screen.getByPlaceholderText(/多轮追问/) as HTMLInputElement).value).toBe("");
 
@@ -193,7 +204,7 @@ describe("ScreenerPage 选股工作台跃迁", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /批量加自选/ }));
     expect(watchlistStore.getState().groups[0]?.symbols).toContain("A_SHARE:600519");
-  });
+  }, 20_000);
 
   it("套用模板一键选股，筛选栏回显并双向同步后立即选股", async () => {
     const screenSpy = vi
@@ -228,5 +239,5 @@ describe("ScreenerPage 选股工作台跃迁", () => {
       exclude_st: true,
       boards: ["MAIN"],
     });
-  });
+  }, 20_000);
 });

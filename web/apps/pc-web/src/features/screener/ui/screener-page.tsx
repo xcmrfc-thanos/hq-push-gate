@@ -174,7 +174,7 @@ export function ScreenerPage() {
         prevCondition: cond,
         prevFilters: filters,
         prevSortBy: sortBy,
-        prevSummary: compactSummary(result?.summary),
+        prevSummary: compactSummary(result),
         market,
         limit,
       },

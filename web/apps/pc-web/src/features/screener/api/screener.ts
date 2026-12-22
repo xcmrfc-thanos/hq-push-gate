@@ -1,4 +1,4 @@
-import type { CondNode, ScreenFilters } from "@hq/shared";
+import type { AIChatPrevSummary, CondNode, ScreenFilters } from "@hq/shared";
 import { aiMetaQuery } from "@hq/web-core";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/api";
@@ -29,8 +29,8 @@ export interface ChatTurnInput {
   prevCondition: CondNode | null;
   prevFilters: ScreenFilters;
   prevSortBy: string;
-  /** 上一轮 result.summary 精简文本（冻结契约 prev_summary） */
-  prevSummary?: string | null;
+  /** 上一轮 result.summary 结构化白名单摘要（冻结契约 prev_summary） */
+  prevSummary?: AIChatPrevSummary | null;
   market: string;
   limit?: number;
 }

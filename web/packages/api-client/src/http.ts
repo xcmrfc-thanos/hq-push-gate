@@ -1,4 +1,5 @@
 import type {
+  AIChatPrevSummary,
   AIFrequencyPreviewInput,
   AIFrequencyPreviewResp,
   AIMeta,
@@ -258,7 +259,7 @@ export class ApiClient {
     prev_condition?: Record<string, unknown> | null;
     prev_filters?: ScreenFilters | null;
     prev_sort_by?: string;
-    prev_summary?: string | ScreenSummary | null;
+    prev_summary?: AIChatPrevSummary | string | ScreenSummary | null;
     market?: string;
     limit?: number;
   }) {

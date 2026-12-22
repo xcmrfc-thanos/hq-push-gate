@@ -270,7 +270,7 @@ class ChatReq(BaseModel):
     prev_condition: dict | None = None
     prev_filters: dict | None = None
     prev_sort_by: str = Field(default="pct_desc")
-    prev_summary: dict | None = None
+    prev_summary: dict | str | None = None
     market: str = Field(default="A_SHARE")
     limit: int = Field(default=50, ge=1, le=200)
 

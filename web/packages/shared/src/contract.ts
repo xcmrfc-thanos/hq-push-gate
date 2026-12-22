@@ -260,6 +260,25 @@ export interface ScreenSummary {
   disclaimer: string;
 }
 
+/** 多轮对话上一轮摘要的标的快照（后端口径白名单：symbol/name/industry/board/pct/last/amount） */
+export interface AIChatPrevSymbol {
+  symbol: string;
+  name?: string;
+  industry?: string;
+  board?: string;
+  pct?: number;
+  last?: number;
+  amount?: number;
+}
+
+/** 多轮对话上一轮摘要结构化对象（POST /api/v1/ai/chat prev_summary，字段与后端 sanitize_prev_summary 白名单一致） */
+export interface AIChatPrevSummary {
+  total?: number;
+  avg_pct?: number;
+  top_industries?: Array<{ name: string; count: number }>;
+  symbols?: AIChatPrevSymbol[];
+}
+
 export interface AIQueryResp {
   condition: Record<string, unknown>;
   explain?: string | null;
@@ -267,7 +286,7 @@ export interface AIQueryResp {
   changes?: string;
   symbols: AIScreenSymbol[];
   summary?: ScreenSummary;
-  prev_summary?: string | null;
+  prev_summary?: AIChatPrevSummary | string | null;
   sort_by?: string;
   market?: string;
   cached?: boolean;

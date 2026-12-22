@@ -1,6 +1,7 @@
 """P2-13 回归测试：AIQuery 20 条件/排序 meta、频次预览路由、基本面合并排序与结果感知多轮追问。"""
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -281,6 +282,10 @@ def test_sanitize_prev_summary_whitelists_and_truncates():
     assert "junk" not in safe
     # 超出范围的数值/非白名单类型被丢弃
     assert sanitize_prev_summary({"total": "NaN", "junk": 1, "symbols": "not-list"}) is None
+    # 兼容字符串 prev_summary：JSON 字符串解析后走白名单，普通文本安全忽略
+    parsed = sanitize_prev_summary(json.dumps(_prev_summary_payload(), ensure_ascii=False))
+    assert parsed["total"] == 12 and len(parsed["symbols"]) == 5
+    assert sanitize_prev_summary("命中12只；平均涨跌幅2.35%") is None
 
 
 def test_chat_injects_whitelisted_prev_summary_and_converts_unsupported_followup():
@@ -348,5 +353,30 @@ def test_chat_endpoint_accepts_prev_summary_and_reaches_explain():
         d = r.json()["data"]
         assert d["condition"]["mode"] == "explain"
         assert "贵州茅台" in d["explain"] and "不构成任何投资建议" in d["explain"]
+    finally:
+        app.state.svc = old
+
+
+def test_chat_endpoint_accepts_prev_summary_string_without_422():
+    """回归：旧版 PC 端传入字符串 prev_summary 不得触发 422，文本安全忽略/JSON 串解析均可用。"""
+    llm = CapturingChatLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"暂不支持"}')
+    old = getattr(app.state, "svc", None)
+    app.state.svc = AIQueryService(llm, ExtendedFakeCK(), FakeCache())
+    try:
+        c = TestClient(app)
+        plain = c.post("/api/v1/ai/chat", json={
+            "q": "刚才哪个行业最多",
+            "prev_summary": "命中12只；平均涨跌幅2.35%；热点行业半导体(5)",
+        })
+        assert plain.status_code == 200 and plain.json()["code"] == 0
+        assert "mode" in plain.json()["data"]["condition"]
+
+        llm.user_prompts.clear()
+        as_json = c.post("/api/v1/ai/chat", json={
+            "q": "对比前两只",
+            "prev_summary": json.dumps(_prev_summary_payload(), ensure_ascii=False),
+        })
+        assert as_json.status_code == 200 and as_json.json()["code"] == 0
+        assert "半导体" in llm.user_prompts[-1] and "PROMPT_INJECTION" not in llm.user_prompts[-1]
     finally:
         app.state.svc = old

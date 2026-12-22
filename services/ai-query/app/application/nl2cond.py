@@ -134,7 +134,15 @@ def _safe_number(value: object) -> float | None:
 
 
 def sanitize_prev_summary(raw: object) -> dict | None:
-    """仅保留白名单精简摘要：命中总数/平均涨跌幅/Top3 行业/前 5 只标的快照。"""
+    """仅保留白名单精简摘要：命中总数/平均涨跌幅/Top3 行业/前 5 只标的快照。
+
+    兼容旧版 PC 端传入字符串：尝试 JSON 解析；非 JSON 字符串安全忽略（不报错）。
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
     if not isinstance(raw, dict):
         return None
     out: dict = {}
@@ -333,7 +341,7 @@ class AIQueryService:
                    prev_filters: dict | None = None, prev_sort_by: str = "pct_desc",
                    market: str = "A_SHARE", limit: int = 50,
                    client_ip: str | None = None,
-                   prev_summary: dict | None = None) -> dict:
+                   prev_summary: dict | str | None = None) -> dict:
         """多轮对话式选股（docs/14 P2-2）：结合上一轮条件/过滤/排序/摘要增量编译 DSL 并产出客观摘要。"""
         q = question.strip()
         if not q or len(q) > 500:
