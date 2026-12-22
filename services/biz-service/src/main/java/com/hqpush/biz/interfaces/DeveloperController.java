@@ -32,11 +32,13 @@ public class DeveloperController {
         if (c == null) {
             return ApiResult.err(40401, "developer config not found (POST to create)");
         }
+        boolean hasSecret = c.getAppSecret() != null && !c.getAppSecret().isBlank();
         return ApiResult.ok(Map.of(
                 "access_key", c.getAccessKey(),
-                "app_secret", com.hqpush.biz.application.SecretBox.mask(c.getAppSecret()),
+                "app_secret", hasSecret ? "********" : "",
+                "has_secret", hasSecret,
                 "push_mode", c.getPushMode(),
-                "hook_url", c.getHookUrl()));
+                "hook_url", c.getHookUrl() == null ? "" : c.getHookUrl()));
     }
 
     @PostMapping("/config")

@@ -1,5 +1,7 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +29,7 @@ import java.util.Map;
 public class PrivacyService {
 
     private static final Logger log = LoggerFactory.getLogger(PrivacyService.class);
+    private static final ObjectMapper OM = new ObjectMapper();
 
     private final JdbcTemplate jdbc;
     private final TokenService tokens;
@@ -158,9 +161,40 @@ public class PrivacyService {
             }
         }
         deleted.put("open_usage_log", openUsage);
-        deleted.put("outbox_event", jdbc.update(
-                "DELETE FROM outbox_event WHERE aggregate_id IN (SELECT id FROM alert_rule WHERE user_id = ?)",
-                userId));
+        // 注销前先为全部活跃规则写 RULE_DELETE outbox 事件（Flink 广播状态同步撤销）；
+        // 不再物理删除 outbox_event，避免 Flink 遗留孤儿规则。
+        List<Map<String, Object>> activeRules = jdbc.queryForList(
+                "SELECT id::text AS id, market, symbol, COALESCE(rule_type, '') AS rule_type, "
+                        + "COALESCE(\"condition\"::text, '{}') AS condition, COALESCE(cooldown_sec, 60) AS cooldown_sec, "
+                        + "COALESCE(version, 1) AS version FROM alert_rule WHERE user_id = ? AND status = 1",
+                userId);
+        int outboxWrites = 0;
+        if (activeRules != null) {
+            for (Map<String, Object> r : activeRules) {
+                String ruleId = String.valueOf(r.get("id"));
+                String market = String.valueOf(r.get("market"));
+                String symbol = String.valueOf(r.get("symbol"));
+                String ruleType = String.valueOf(r.get("rule_type"));
+                String condition = String.valueOf(r.get("condition"));
+                int cooldown = ((Number) r.getOrDefault("cooldown_sec", 60)).intValue();
+                long newVersion = ((Number) r.getOrDefault("version", 1)).longValue() + 1;
+                ObjectNode payload = OM.createObjectNode()
+                        .put("ruleId", ruleId)
+                        .put("version", newVersion)
+                        .put("op", "DELETE")
+                        .put("market", market)
+                        .put("symbol", symbol)
+                        .put("ruleType", ruleType)
+                        .put("condition", condition)
+                        .put("cooldownSec", cooldown);
+                outboxWrites += jdbc.update(
+                        "INSERT INTO outbox_event (aggregate_type, aggregate_id, event_type, event_key, payload, "
+                                + "status, retry_count, next_retry_at) "
+                                + "VALUES ('RULE', ?, 'RULE_DELETE', ?, CAST(? AS jsonb), 'PENDING', 0, NOW())",
+                        ruleId, "rule:" + ruleId + ":v" + newVersion, payload.toString());
+            }
+        }
+        deleted.put("outbox_event", outboxWrites);
         deleted.put("radar_trigger_log", jdbc.update(
                 "DELETE FROM radar_trigger_log WHERE user_id = ?", userId));
         deleted.put("strategy_radar", jdbc.update(

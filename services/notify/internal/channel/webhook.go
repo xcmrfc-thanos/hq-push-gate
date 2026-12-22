@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/hqpush/gate/packages/secretx"
 )
 
 // WebhookTarget 开发者回调目标。
@@ -22,13 +24,9 @@ type WebhookTarget struct {
 	AppSecret string // HMAC 签名密钥
 }
 
-// webhookHTTP 包级共享出站 client：复用连接池且禁止自动跟随 HTTP 重定向（防 302 跳转到内网/云元数据 SSRF，docs/13 & docs/14 P1-4）。
-var webhookHTTP = &http.Client{
-	Timeout: 10 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
-}
+// webhookHTTP 包级共享出站 client：复用连接池、禁止自动跟随重定向，
+// 并经 secretx.SafeDialContext 阻止私网/回环/CGNAT/云元数据 SSRF（契约 K4）。
+var webhookHTTP = secretx.SafeHTTPClient(10 * time.Second)
 
 // SendWebhookProbe 发送带 v2 防重放签名的 Webhook 请求并返回对端 HTTP 状态码与耗时（ms）。
 // 签名 = HEX(HMAC-SHA256(app_secret, ts + "." + nonce + "." + SHA256_HEX(body)))；仅 2xx 视为成功。

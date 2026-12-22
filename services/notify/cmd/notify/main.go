@@ -291,7 +291,10 @@ func main() {
 	log.Info("notify started", "addr", cfg.HTTPAddr)
 
 	<-ctx.Done()
-	_ = srv.Close()
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	_ = srv.Shutdown(shutdownCtx)
+	cancelShutdown()
+	dispatcher.Wait()
 	log.Info("notify stopped")
 }
 

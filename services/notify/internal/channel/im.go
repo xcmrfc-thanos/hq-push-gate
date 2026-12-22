@@ -20,8 +20,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/hqpush/gate/packages/secretx"
 )
 
 // webhookTarget 出站目标（用户绑定信息）。
@@ -38,13 +41,7 @@ type imWebhookSender struct {
 
 func newIMWebhookSender(channelName string) *imWebhookSender {
 	return &imWebhookSender{
-		client: &http.Client{
-			Timeout: 10 * time.Second,
-			// 禁止自动跟随 HTTP 重定向，防 302 跳转 SSRF
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
+		client:  secretx.SafeHTTPClient(10 * time.Second), // SSRF 防护 + 禁止跟随重定向（契约 K4）
 		channel: channelName,
 	}
 }
@@ -83,6 +80,11 @@ func parseTarget(bound string) (webhookTarget, error) {
 	if !strings.HasPrefix(t.URL, "https://") {
 		return t, fmt.Errorf("%w: webhook url must be https", ErrChannelUnavailable)
 	}
+	safe, err := secretx.ValidateBaseURL(t.URL)
+	if err != nil {
+		return t, fmt.Errorf("%w: %v", ErrChannelUnavailable, err)
+	}
+	t.URL = safe
 	if len(parts) > 1 {
 		t.Secret = strings.TrimSpace(parts[1])
 	}
@@ -92,10 +94,16 @@ func parseTarget(bound string) (webhookTarget, error) {
 	return t, nil
 }
 
-// sign 加签（钉钉/飞书同构）：sign = base64(HMAC-SHA256(secret, fmt.Sprintf("%d\n%s", ts, secret)))
-func sign(secret string, ts int64) string {
+// signDingtalk 钉钉加签：毫秒时间戳，base64(HMAC-SHA256(key=secret, msg=fmt.Sprintf("%d\n%s", tsMs, secret)))。
+func signDingtalk(secret string, tsMs int64) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	fmt.Fprintf(mac, "%d\n%s", ts, secret)
+	fmt.Fprintf(mac, "%d\n%s", tsMs, secret)
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// signFeishu 飞书加签：秒级时间戳，base64(HMAC-SHA256(key=fmt.Sprintf("%d\n%s", tsSec, secret), msg=nil))。
+func signFeishu(secret string, tsSec int64) string {
+	mac := hmac.New(sha256.New, []byte(fmt.Sprintf("%d\n%s", tsSec, secret)))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
@@ -109,28 +117,34 @@ func (s *imWebhookSender) sendIM(ctx context.Context, bound string, text string)
 		text = t.Keyword + " " + text // 自定义关键词安全模式：自动前置关键词
 	}
 	endpoint := t.URL
-	if t.Secret != "" {
-		ts := time.Now().UnixMilli()
-		sep := "&"
-		if !strings.Contains(endpoint, "?") {
-			sep = "?"
-		}
-		endpoint = fmt.Sprintf("%s%stimestamp=%d&sign=%s", endpoint, sep, ts, url.QueryEscape(sign(t.Secret, ts)))
-	}
 
 	var payload []byte
 	switch s.channel {
 	case "feishu":
-		payload, err = json.Marshal(map[string]any{
+		body := map[string]any{
 			"msg_type": "text",
 			"content":  map[string]string{"text": text},
-		})
+		}
+		if t.Secret != "" {
+			tsSec := time.Now().Unix()
+			body["timestamp"] = strconv.FormatInt(tsSec, 10)
+			body["sign"] = signFeishu(t.Secret, tsSec)
+		}
+		payload, err = json.Marshal(body)
 	case "wecom":
 		payload, err = json.Marshal(map[string]any{
 			"msgtype":  "markdown",
 			"markdown": map[string]string{"content": text},
 		})
-	default:
+	default: // 钉钉：加签参数拼 URL query（毫秒 timestamp + sign）
+		if t.Secret != "" {
+			tsMs := time.Now().UnixMilli()
+			sep := "&"
+			if !strings.Contains(endpoint, "?") {
+				sep = "?"
+			}
+			endpoint = fmt.Sprintf("%s%stimestamp=%d&sign=%s", endpoint, sep, tsMs, url.QueryEscape(signDingtalk(t.Secret, tsMs)))
+		}
 		payload, err = json.Marshal(map[string]any{
 			"msgtype": "text",
 			"text":    map[string]string{"content": text},

@@ -101,7 +101,22 @@ public class GlobalExceptionHandler {
         return ApiResult.err(50300, e.getMessage());
     }
 
-    @ExceptionHandler(RuleService.NotFoundException.class)
+    /** 注册用户名唯一键冲突（HTTP 409）。 */
+    @ExceptionHandler(AuthService.ConflictException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
+    public Map<String, Object> conflict(Exception e) {
+        return ApiResult.err(40902, e.getMessage());
+    }
+
+    /** Redis 等认证依赖不可用（HTTP 503，不当作 JWT 非法 401）。 */
+    @ExceptionHandler(AuthController.DependencyUnavailableException.class)
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    public Map<String, Object> authDependencyUnavailable(Exception e) {
+        log.warn("auth dependency unavailable: {}", e.getMessage());
+        return ApiResult.err(50300, e.getMessage());
+    }
+
+    @ExceptionHandler({RuleService.NotFoundException.class, SubscribeService.NotFoundException.class})
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public Map<String, Object> notFound(Exception e) {
         return ApiResult.err(40401, e.getMessage());

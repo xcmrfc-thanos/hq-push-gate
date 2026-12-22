@@ -61,8 +61,10 @@ public class WebhookEndpointService {
         return out;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public Map<String, Object> create(String userId, String name, String endpointType, String url,
                                       String secret, String templateBody, boolean tradingHoursOnly) {
+        mapper.lockUser(userId); // 串行化同用户创建，防并发绕过 20 条上限
         if (mapper.countByUser(userId) >= MAX_ENDPOINTS_PER_USER) {
             throw new RuleService.QuotaExceededException("最多创建 " + MAX_ENDPOINTS_PER_USER + " 个 Hook 端点");
         }
@@ -76,7 +78,7 @@ public class WebhookEndpointService {
     public Map<String, Object> update(String userId, String id, String name, String endpointType, String url,
                                       String secret, String templateBody, boolean tradingHoursOnly, int enabled) {
         WebhookEndpoint cur = getOwned(userId, id);
-        boolean updateSecret = secret != null && !secret.isBlank() && !secret.contains("****");
+        boolean updateSecret = secret != null && !secret.isBlank() && !secret.contains("***");
         applyFields(cur, name, endpointType, url, secret, templateBody, tradingHoursOnly,
                 enabled == 1 ? 1 : 0, updateSecret);
         mapper.update(cur);
@@ -131,7 +133,7 @@ public class WebhookEndpointService {
             return SecretBox.decrypt(stored);
         } catch (Exception e) {
             log.warn("decrypt endpoint secret failed: {}", e.getMessage());
-            return "";
+            throw new SecretStorageUnavailableException("endpoint secret decrypt failed (master key unavailable or ciphertext invalid)");
         }
     }
 
@@ -144,15 +146,13 @@ public class WebhookEndpointService {
         if (!ALLOWED_TYPES.contains(type)) {
             throw new RuleService.BadRequestException("endpointType must be webhook|feishu|dd|wecom");
         }
-        if (url == null || !url.trim().startsWith("https://") || url.trim().length() > 512) {
-            throw new RuleService.BadRequestException("url must start with https:// (<=512 chars)");
-        }
+        String safeUrl = SafeUrlValidator.validateHttpsUrl(url, 512);
         if (templateBody != null && templateBody.length() > 4000) {
             throw new RuleService.BadRequestException("templateBody exceeds 4000 chars");
         }
         ep.setName(name.trim());
         ep.setEndpointType(type);
-        ep.setUrl(url.trim());
+        ep.setUrl(safeUrl);
         ep.setTemplateBody(templateBody == null || templateBody.isBlank() ? null : templateBody);
         ep.setTradingHoursOnly(tradingHoursOnly ? 1 : 0);
         ep.setEnabled(enabled);
@@ -182,7 +182,10 @@ public class WebhookEndpointService {
         m.put("name", ep.getName());
         m.put("endpointType", ep.getEndpointType());
         m.put("url", ep.getUrl());
-        m.put("secretMasked", ep.getSecret() == null || ep.getSecret().isBlank() ? "" : SecretBox.mask(ep.getSecret()));
+        boolean hasSecret = ep.getSecret() != null && !ep.getSecret().isBlank();
+        m.put("hasSecret", hasSecret);
+        // 不直接对密文 mask（会暴露 v1: 前缀）；固定脱敏标记
+        m.put("secretMasked", hasSecret ? "********" : "");
         m.put("templateBody", ep.getTemplateBody() == null ? "" : ep.getTemplateBody());
         m.put("tradingHoursOnly", ep.getTradingHoursOnly() == 1);
         m.put("enabled", ep.getEnabled() == 1);

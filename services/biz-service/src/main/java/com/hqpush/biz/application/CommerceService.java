@@ -134,12 +134,11 @@ public class CommerceService {
             return "";
         }
         String url = raw.trim();
-        if (!url.startsWith("https://")) {
-            throw new RuleService.BadRequestException("webhook must start with https://");
-        }
         if (url.length() > 512) {
             throw new RuleService.BadRequestException("webhook too long");
         }
+        String urlPart = url.contains("|") ? url.substring(0, url.indexOf('|')) : url;
+        SafeUrlValidator.validateHttpsUrl(urlPart, 512);
         return url;
     }
 

@@ -30,6 +30,50 @@ class WebhookEndpointServiceTest {
     }
 
     @Test
+    void updateWithMaskedSecretDoesNotOverwriteRealSecret() {
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        WebhookEndpoint existing = new WebhookEndpoint();
+        existing.setId("ep-1");
+        existing.setUserId("uid-1");
+        existing.setSecret("v1:k1:realsecretciphertext");
+        existing.setUrl("https://example.com/old");
+        when(mapper.findById("ep-1")).thenReturn(existing);
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+
+        svc.update("uid-1", "ep-1", "my-hook", "webhook", "https://example.com/new",
+                "abc***1234", null, false, 1);
+
+        verify(mapper).update(existing);
+        assertEquals("v1:k1:realsecretciphertext", existing.getSecret());
+        assertEquals("https://example.com/new", existing.getUrl());
+    }
+
+    @Test
+    void decryptSecretFailureThrowsFailClosed() {
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+        assertThrows(SecretStorageUnavailableException.class, () -> svc.decryptSecret("v1:k1:not-valid-ciphertext"));
+    }
+
+    @Test
+    void createRejectsPrivateAndCGNATUrls() {
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        when(mapper.countByUser("uid-1")).thenReturn(0);
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+        for (String bad : new String[]{
+                "http://example.com/hook", "https://127.0.0.1/hook", "https://10.0.0.1/hook",
+                "https://100.100.100.200/hook", "https://169.254.169.254/hook",
+                "https://user:pass@example.com/hook"}) {
+            assertThrows(RuleService.BadRequestException.class,
+                    () -> svc.create("uid-1", "hook", "webhook", bad, null, null, false));
+        }
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
     void backfillPlaintextEndpointSecretsFailsClosedWhenMasterKeysMissing() {
         if (System.getenv("HQ_MASTER_KEYS") != null && !System.getenv("HQ_MASTER_KEYS").isBlank()) {
             return;

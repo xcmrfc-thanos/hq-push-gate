@@ -97,22 +97,29 @@ func (s *MailSender) Send(ctx context.Context, msg OutboundMessage) (string, err
 	}
 	sb.WriteString("\r\n" + body)
 
-	// 头部构造完毕后按 TLSMode 建连；正文统一附加风险提示与退订说明
+	// 头部构造完毕后按 TLSMode 建连（全路径尊重 ctx 与 10s 超时）；正文统一附加风险提示与退订说明
 	auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
+	dialNet := &net.Dialer{Timeout: 10 * time.Second}
 	var conn net.Conn
 	var err error
 	switch cfg.tlsMode() {
 	case "starttls": // 587：明文连接后 STARTTLS 升级
-		conn, err = net.DialTimeout("tcp", addr, 10*time.Second)
+		conn, err = dialNet.DialContext(ctx, "tcp", addr)
 	case "plain": // 内网中继等明文场景
-		conn, err = net.DialTimeout("tcp", addr, 10*time.Second)
+		conn, err = dialNet.DialContext(ctx, "tcp", addr)
 	default: // ssl：隐式 TLS（465）
-		conn, err = tls.Dial("tcp", addr, &tls.Config{ServerName: cfg.Host})
+		dialer := &tls.Dialer{NetDialer: dialNet, Config: &tls.Config{ServerName: cfg.Host}}
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return "", fmt.Errorf("smtp dial: %w", err)
 	}
 	defer conn.Close()
+	deadline := time.Now().Add(10 * time.Second)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
 	cli, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		return "", fmt.Errorf("smtp client: %w", err)

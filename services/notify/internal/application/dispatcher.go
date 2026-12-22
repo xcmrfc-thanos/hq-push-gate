@@ -28,6 +28,7 @@ import (
 type DispatchStore interface {
 	VipByID(ctx context.Context, userID string) (*VipRow, error)
 	EmailOfUser(ctx context.Context, userID string) (string, error)
+	PhoneOfUser(ctx context.Context, userID string) (string, error)
 	InsertSendLogs(ctx context.Context, logs []*SendLogRow) error
 	DeveloperByUser(ctx context.Context, userID string) (*DeveloperRow, error)
 }
@@ -226,18 +227,42 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 		Recipient: to,
 	}
 
+	sendMail := func() {
+		if !mailAllowed {
+			d.degrad.WithLabelValues("mail_quota").Inc()
+			return
+		}
+		d.send(ctx, "mail", d.mail, msg, true)
+	}
+	sendSMS := func() {
+		phone, perr := d.store.PhoneOfUser(ctx, delivery.UserId)
+		if perr != nil || phone == "" {
+			d.degrad.WithLabelValues("sms_no_phone").Inc()
+			return
+		}
+		// 短信通道独立构造：收件人为手机号，Body 为合法 JSON 模板参数（阿里云 TemplateParam）。
+		smsMsg := channel.OutboundMessage{
+			UserID:    delivery.UserId,
+			EventID:   delivery.EventId,
+			RuleID:    ruleID,
+			Recipient: phone,
+			Body:      smsTemplateParam(delivery),
+		}
+		d.send(ctx, "sms", d.sms, smsMsg, true)
+	}
+
 	switch prefer {
 	case "sms":
 		if smsAllowed {
-			d.send(ctx, "sms", d.sms, msg, true)
-			d.send(ctx, "mail", d.mail, msg, mailAllowed) // 邮件同步备份留存
+			sendSMS()
+			sendMail() // 邮件同步备份留存
 		} else {
 			reason := "sms_quota"
 			if !vip.AllowSMS {
 				reason = "plan_denied"
 			}
 			d.degrad.WithLabelValues(reason).Inc()
-			d.send(ctx, "mail", d.mail, msg, mailAllowed) // 自动降级：仅邮件
+			sendMail() // 自动降级：仅邮件
 		}
 	case "dd", "feishu": // IM 群机器人（钉钉/飞书）：用户绑定 webhook，未绑定自动降级邮件
 		bind := vip.DingtalkWebhook
@@ -248,24 +273,37 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 		if !d.flagEnabled("notify_im_dispatch", delivery.UserId) {
 			d.degrad.WithLabelValues("feature_flag").Inc()
 			d.log.Info("im dispatch disabled by feature flag, degraded to mail", "channel", prefer, "user_id", delivery.UserId)
-			d.send(ctx, "mail", d.mail, msg, mailAllowed)
+			sendMail()
 			return
 		}
 		if bind == "" || !d.breaker.Allow(ctx, prefer, delivery.UserId) {
 			d.degrad.WithLabelValues("im_unbound_or_quota").Inc()
-			d.send(ctx, "mail", d.mail, msg, mailAllowed)
+			sendMail()
 			return
 		}
 		imDispatch := imMsg(msg)
 		imDispatch.Recipient = bind // IM 出站目标 = 用户绑定 webhook（修复：原实现误用邮箱）
 		d.send(ctx, prefer, im, imDispatch, true)
-		d.send(ctx, "mail", d.mail, msg, mailAllowed) // 邮件同步备份留存
+		sendMail() // 邮件同步备份留存
 	default: // 优先邮件（含默认值）
-		d.send(ctx, "mail", d.mail, msg, mailAllowed)
+		sendMail()
 		if majorRate(delivery.DetailJson) >= d.cfg.MajorPct && smsAllowed {
-			d.send(ctx, "sms", d.sms, msg, true) // 重大振幅补发短信
+			sendSMS() // 重大振幅补发短信
 		}
 	}
+}
+
+// smsTemplateParam 构造阿里云短信模板参数 JSON（合法 JSON，不含未转义文本）。
+func smsTemplateParam(delivery *hqv1.AlertDelivery) string {
+	b, err := json.Marshal(map[string]any{
+		"symbol": delivery.Symbol,
+		"title":  delivery.Title,
+		"market": delivery.Market.String(),
+	})
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 // maybeWebhook 开发者 webhook 投递：签名 POST 事件 JSON 到 hook_url（2xx 成功，失败仅落库）。

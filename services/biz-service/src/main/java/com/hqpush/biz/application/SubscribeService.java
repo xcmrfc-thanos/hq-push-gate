@@ -9,8 +9,11 @@ import com.hqpush.biz.domain.AlertRuleMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -28,6 +31,7 @@ public class SubscribeService {
     private final UserVipMapper vip;
     private final SymbolMetaMapper symbolMeta;
     private final VipCache cache;
+    private static final Set<String> ALLOWED_MARKETS = Set.of("A_SHARE", "HK", "US", "CRYPTO");
 
     public SubscribeService(AlertRuleMapper rules, UserVipMapper vip, SymbolMetaMapper symbolMeta, VipCache cache) {
         this.rules = rules;
@@ -52,16 +56,25 @@ public class SubscribeService {
         }
         UserVip v = vip.findByUserId(userId);
         if (v == null) {
-            v = new UserVip();
-            v.setUserId(userId);
-            v.setPlanType("free");
-            v.setH5MaxSub(5);
-            v.setApiMaxSub(20);
-            v.setAllowSms(false);
-            v.setChannelDefault("email");
+            v = freePlan(userId);
+        } else if (v.getExpireTime() != null && !v.getExpireTime().after(new Date())) {
+            // expire_time 已过期：立即按 free 处理并回填缓存
+            cache.set(userId, "free", null);
+            v = freePlan(userId);
         } else {
             cache.set(userId, v.getPlanType(), v.getExpireTime()); // 回填缓存（TTL 5min）
         }
+        return v;
+    }
+
+    private static UserVip freePlan(String userId) {
+        UserVip v = new UserVip();
+        v.setUserId(userId);
+        v.setPlanType("free");
+        v.setH5MaxSub(5);
+        v.setApiMaxSub(20);
+        v.setAllowSms(false);
+        v.setChannelDefault("email");
         return v;
     }
 
@@ -86,7 +99,8 @@ public class SubscribeService {
         }
     }
 
-    /** 创建订阅：rise/fall 阈值（小数比例，0.05=5%）→ PCT_CHANGE 规则（direction 推导）。 */
+    /** 创建订阅：rise/fall 阈值（小数比例，0.05=5%）→ PCT_CHANGE 规则（direction 推导）。
+     *  同时传入不同幅值的涨/跌阈值时用 INDICATOR/COMPOSITE any 表达，不再静默丢弃 fallThreshold。 */
     @Transactional
     public AlertRule subscribe(String userId, String stockCode, Double riseThreshold,
                                Double fallThreshold, String channelPrefer) {
@@ -99,19 +113,39 @@ public class SubscribeService {
         checkChannelPrefer(userId, channelPrefer);
         checkQuota(userId, "api");
 
-        String direction;
-        if (riseThreshold != null && riseThreshold > 0 && (fallThreshold == null || fallThreshold >= 0)) {
-            direction = "up";
-        } else if (fallThreshold != null && fallThreshold < 0 && (riseThreshold == null || riseThreshold <= 0)) {
-            direction = "down";
+        validateThreshold(riseThreshold, "riseThreshold");
+        validateThreshold(fallThreshold, "fallThreshold");
+        boolean hasRise = riseThreshold != null && riseThreshold != 0;
+        boolean hasFall = fallThreshold != null && fallThreshold != 0;
+        String ruleType;
+        String condition;
+        if (hasRise && hasFall) {
+            double risePct = Math.abs(riseThreshold) * 100.0;
+            double fallPct = Math.abs(fallThreshold) * 100.0;
+            if (Math.abs(risePct - fallPct) < 1e-9) {
+                ruleType = "PCT_CHANGE";
+                condition = "{\"threshold\":" + risePct + ",\"direction\":\"both\"}";
+            } else {
+                ruleType = "INDICATOR";
+                condition = "{\"indicator\":\"COMPOSITE\",\"any\":["
+                        + "{\"type\":\"PCT_CHANGE\",\"threshold\":" + risePct + ",\"direction\":\"up\"},"
+                        + "{\"type\":\"PCT_CHANGE\",\"threshold\":" + fallPct + ",\"direction\":\"down\"}]}";
+            }
+        } else if (hasRise) {
+            ruleType = "PCT_CHANGE";
+            condition = "{\"threshold\":" + Math.abs(riseThreshold) * 100.0 + ",\"direction\":\"up\"}";
+        } else if (hasFall) {
+            ruleType = "PCT_CHANGE";
+            condition = "{\"threshold\":" + Math.abs(fallThreshold) * 100.0 + ",\"direction\":\"down\"}";
         } else {
-            direction = "both";
+            ruleType = "PCT_CHANGE";
+            condition = "{\"threshold\":3.0,\"direction\":\"both\"}";
         }
-        double th = 3.0; // 默认 ±3%
-        if (riseThreshold != null && riseThreshold > 0) {
-            th = riseThreshold * 100;
-        } else if (fallThreshold != null && fallThreshold < 0) {
-            th = -fallThreshold * 100;
+        String canonical;
+        try {
+            canonical = RuleConditionValidator.canonicalize(ruleType, condition);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException("invalid condition: " + e.getMessage());
         }
 
         AlertRule r = new AlertRule();
@@ -119,8 +153,8 @@ public class SubscribeService {
         r.setUserId(userId);
         r.setMarket("A_SHARE");
         r.setSymbol(stockCode);
-        r.setRuleType("PCT_CHANGE");
-        r.setCondition("{\"threshold\":" + th + ",\"direction\":\"" + direction + "\"}");
+        r.setRuleType(ruleType);
+        r.setCondition(canonical);
         r.setCooldownSec(300); // 订阅类默认 5 分钟防抖（docs/10 §4.3）
         r.setStatus(1);
         r.setVersion(1);
@@ -132,11 +166,23 @@ public class SubscribeService {
         return r;
     }
 
+    private static void validateThreshold(Double v, String field) {
+        if (v == null) {
+            return;
+        }
+        if (!Double.isFinite(v) || Math.abs(v) > 1.0) {
+            throw new BadRequestException(field + " must be a finite ratio in [-1, 1]");
+        }
+    }
+
     /** 结构化条件订阅（docs/14 P1-4）：开放面与前端共用全量条件 + COMPOSITE 组合条件，经 RuleConditionValidator 规范化。 */
     @Transactional
     public AlertRule subscribeCondition(String userId, String market, String stockCode, String ruleType,
                                         String conditionJson, Integer cooldownSec, String channelPrefer) {
-        String mkt = (market == null || market.isBlank()) ? "A_SHARE" : market.trim().toUpperCase();
+        String mkt = (market == null || market.isBlank()) ? "A_SHARE" : market.trim().toUpperCase(Locale.ROOT);
+        if (!ALLOWED_MARKETS.contains(mkt)) {
+            throw new BadRequestException("unsupported market: " + mkt);
+        }
         if (stockCode == null || stockCode.isBlank()) {
             throw new BadRequestException("invalid stockCode");
         }
@@ -184,12 +230,16 @@ public class SubscribeService {
     }
 
     /** 退订：按 subscribeKey 停用（规则保留审计，status=0 + bcast 撤销）。 */
+    @Transactional
     public boolean unsubscribe(String userId, String subscribeKey) {
         AlertRule cur = rules.findBySubscribeKey(subscribeKey);
         if (cur == null || !Objects.equals(cur.getUserId(), userId)) {
             throw new NotFoundException("subscription not found");
         }
-        rules.updateStatus(cur.getId(), 0);
+        Long newVersion = rules.updateStatus(cur.getId(), userId, 0);
+        if (newVersion != null) {
+            cur.setVersion(newVersion - 1);
+        }
         outboxDelete(cur);
         return true;
     }
@@ -222,7 +272,10 @@ public class SubscribeService {
         if (cur == null || !Objects.equals(cur.getUserId(), userId)) {
             throw new NotFoundException("subscription not found");
         }
-        rules.updateStatus(cur.getId(), 0);
+        Long newVersion = rules.updateStatus(cur.getId(), userId, 0);
+        if (newVersion != null) {
+            cur.setVersion(newVersion - 1);
+        }
         outboxDelete(cur);
     }
 
@@ -275,12 +328,20 @@ public class SubscribeService {
     }
 
     private void outboxDelete(AlertRule r) {
+        long newVersion = r.getVersion() + 1;
         OutboxEvent e = new OutboxEvent();
         // id 不设置，uuidv7() 回填
         e.setAggregateId(r.getId());
         e.setEventType("RULE_DELETE");
-        e.setEventKey("rule:" + r.getId() + ":v" + (r.getVersion() + 1));
-        e.setPayload("{\"ruleId\":\"" + r.getId() + "\",\"op\":\"DELETE\"}");
+        e.setEventKey("rule:" + r.getId() + ":v" + newVersion);
+        e.setPayload("{\"ruleId\":\"" + r.getId() + "\""
+                + ",\"version\":" + newVersion
+                + ",\"op\":\"DELETE\""
+                + ",\"market\":\"" + r.getMarket()
+                + "\",\"symbol\":\"" + r.getSymbol()
+                + "\",\"ruleType\":\"" + r.getRuleType()
+                + "\",\"condition\":" + jsonQuote(r.getCondition())
+                + ",\"cooldownSec\":" + r.getCooldownSec() + "}");
         rules.insertOutbox(e);
     }
 }

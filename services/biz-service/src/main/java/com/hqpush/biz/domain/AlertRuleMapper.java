@@ -25,16 +25,18 @@ public interface AlertRuleMapper {
     List<AlertRule> listByUser(@Param("userId") String userId);
 
     @Insert("INSERT INTO alert_rule (user_id, market, symbol, rule_type, \"condition\", cooldown_sec, status, version) " +
-            "VALUES (#{userId}, #{market}, #{symbol}, #{ruleType}, CAST(#{condition} AS jsonb), #{cooldownSec}, 1, 1)")
+            "VALUES (#{userId}, #{market}, #{symbol}, #{ruleType}, CAST(#{condition} AS jsonb), #{cooldownSec}, #{status}, #{version})")
     @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insert(AlertRule rule);
 
-    @Update("UPDATE alert_rule SET \"condition\" = CAST(#{condition} AS jsonb), cooldown_sec = #{cooldownSec}, " +
-            "version = version + 1 WHERE id = #{id}")
-    int update(AlertRule rule);
+    @Select("UPDATE alert_rule SET \"condition\" = CAST(#{condition} AS jsonb), cooldown_sec = #{cooldownSec}, " +
+            "rule_type = #{ruleType}, market = #{market}, symbol = #{symbol}, " +
+            "version = version + 1 WHERE id = #{id} AND user_id = #{userId} RETURNING version")
+    Long updateReturningVersion(AlertRule rule);
 
-    @Update("UPDATE alert_rule SET status = #{status}, version = version + 1 WHERE id = #{id}")
-    int updateStatus(@Param("id") String id, @Param("status") int status);
+    @Select("UPDATE alert_rule SET status = #{status}, version = version + 1 " +
+            "WHERE id = #{id} AND user_id = #{userId} RETURNING version")
+    Long updateStatus(@Param("id") String id, @Param("userId") String userId, @Param("status") int status);
 
     @Delete("DELETE FROM alert_rule WHERE id = #{id}")
     int delete(@Param("id") String id);

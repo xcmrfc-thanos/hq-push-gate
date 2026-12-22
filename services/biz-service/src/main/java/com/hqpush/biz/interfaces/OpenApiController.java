@@ -5,6 +5,7 @@ import com.hqpush.biz.application.ApiResult;
 
 import com.hqpush.biz.application.OpenApiVerifier;
 import com.hqpush.biz.application.RuleService;
+import com.hqpush.biz.application.SubscribeService;
 import com.hqpush.biz.domain.AlertRuleMapper;
 import com.hqpush.biz.domain.DeveloperConfig;
 import jakarta.servlet.http.HttpServletRequest;
@@ -55,11 +56,15 @@ public class OpenApiController {
 
     @GetMapping("/developer/config")
     public ResponseEntity<Map<String, Object>> config(HttpServletRequest http) {
-        return wrap(http, (dev, body) -> Map.of(
-                "access_key", dev.getAccessKey(),
-                "app_secret", com.hqpush.biz.application.SecretBox.mask(dev.getAppSecret()),
-                "push_mode", dev.getPushMode(),
-                "hook_url", dev.getHookUrl()));
+        return wrap(http, (dev, body) -> {
+            boolean hasSecret = dev.getAppSecret() != null && !dev.getAppSecret().isBlank();
+            return Map.of(
+                    "access_key", dev.getAccessKey(),
+                    "app_secret", hasSecret ? "********" : "",
+                    "has_secret", hasSecret,
+                    "push_mode", dev.getPushMode(),
+                    "hook_url", dev.getHookUrl() == null ? "" : dev.getHookUrl());
+        });
     }
 
     @GetMapping("/alarm/subscriptions")
@@ -117,14 +122,24 @@ public class OpenApiController {
         Object handle(DeveloperConfig dev, String body);
     }
 
+    private static final int MAX_BODY_BYTES = 1 << 20;
+
     private ResponseEntity<Map<String, Object>> wrap(HttpServletRequest http, Handler h) {
         long t0 = System.nanoTime();
         String ak = http.getHeader("X-Access-Key");
+        String rawBody;
         try {
+            rawBody = readBody(http);
+        } catch (IllegalArgumentException e) {
+            record(ak, http, 400, t0);
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(ApiResult.err(40010, e.getMessage()));
+        }
+        try {
+            // 只读一次 body：验签与业务处理共用同一个 rawBody（修复二次读流导致业务拿到空 body）
             DeveloperConfig dev = verifier.verify(
-                    http.getMethod(), http.getRequestURI(), http.getQueryString(), readBody(http),
+                    http.getMethod(), http.getRequestURI(), http.getQueryString(), rawBody,
                     ak, http.getHeader("X-Timestamp"), http.getHeader("X-Nonce"), http.getHeader("X-Signature"));
-            Object data = h.handle(dev, readBody(http));
+            Object data = h.handle(dev, rawBody);
             record(ak, http, 200, t0);
             return ResponseEntity.ok(ApiResult.ok(data));
         } catch (OpenApiException e) {
@@ -138,6 +153,21 @@ public class OpenApiController {
         } catch (RuleService.NotFoundException e) {
             record(ak, http, 404, t0);
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResult.err(40401, e.getMessage()));
+        } catch (SubscribeService.NotFoundException e) {
+            record(ak, http, 404, t0);
+            throw e;
+        } catch (SubscribeService.QuotaExceededException e) {
+            record(ak, http, 429, t0);
+            throw e;
+        } catch (SubscribeService.SmsNotAllowedException e) {
+            record(ak, http, 403, t0);
+            throw e;
+        } catch (SubscribeService.BadRequestException e) {
+            record(ak, http, 400, t0);
+            throw e;
+        } catch (IllegalArgumentException e) {
+            record(ak, http, 400, t0);
+            throw e;
         }
     }
 
@@ -146,8 +176,14 @@ public class OpenApiController {
     }
 
     private static String readBody(HttpServletRequest http) {
-        try {
-            return new String(http.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        try (java.io.InputStream in = http.getInputStream()) {
+            byte[] data = in.readNBytes(MAX_BODY_BYTES + 1);
+            if (data.length > MAX_BODY_BYTES) {
+                throw new IllegalArgumentException("request body too large");
+            }
+            return new String(data, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (Exception e) {
             return "";
         }

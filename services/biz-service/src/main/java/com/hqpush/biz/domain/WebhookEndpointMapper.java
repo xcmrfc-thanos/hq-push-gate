@@ -44,4 +44,8 @@ public interface WebhookEndpointMapper {
     @Update("UPDATE user_webhook_endpoint SET secret = #{secret}, updated_at = NOW() "
             + "WHERE id = #{id} AND secret IS NOT NULL AND secret NOT LIKE 'v1:%'")
     int updateSecretIfPlaintext(@Param("id") String id, @Param("secret") String secret);
+
+    /** 配额串行化：事务内对 "user" 行加锁，防并发创建端点绕过 20 条上限。 */
+    @Select("SELECT id FROM \"user\" WHERE id = #{userId} FOR UPDATE")
+    String lockUser(@Param("userId") String userId);
 }

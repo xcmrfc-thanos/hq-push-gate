@@ -56,10 +56,7 @@ public class RateLimiter {
         long bucket = nowMs / (windowSeconds * 1000L);
         String key = "rl:" + scope + ":" + bucket;
         try {
-            Long n = redis.opsForValue().increment(key);
-            if (n != null && n == 1L) {
-                redis.expire(key, Duration.ofSeconds(windowSeconds));
-            }
+            Long n = RedisAtomicCounter.incrWithTtl(redis, key, windowSeconds);
             if (n != null && n > limit) {
                 long retryAfter = windowSeconds - ((nowMs / 1000L) % windowSeconds);
                 throw new RateLimitExceededException(Math.max(1, retryAfter));

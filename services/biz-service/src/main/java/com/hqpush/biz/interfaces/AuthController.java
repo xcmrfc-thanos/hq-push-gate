@@ -6,7 +6,10 @@ import com.hqpush.biz.application.ApiResult;
 import com.hqpush.biz.application.TokenService;
 import com.hqpush.biz.domain.UserMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,11 +23,14 @@ public class AuthController {
     private final AuthService auth;
     private final UserMapper users;
     private final TokenService tokens;
+    private final boolean prod;
 
-    public AuthController(AuthService auth, UserMapper users, TokenService tokens) {
+    public AuthController(AuthService auth, UserMapper users, TokenService tokens,
+                          @Value("${hq.profile:dev}") String profile) {
         this.auth = auth;
         this.users = users;
         this.tokens = tokens;
+        this.prod = "prod".equals(profile);
     }
 
     @PostMapping("/register")
@@ -76,11 +82,15 @@ public class AuthController {
         return ok(Map.of("logged_out", true));
     }
 
-    /** 演示辅助：仅用于联调生成 WS token；生产环境不允许。 */
+    /** 演示辅助：仅用于联调生成 WS token；生产环境直接 403（code 40301）。 */
     @GetMapping("/ws-token")
-    public Map<String, Object> wsToken(@RequestHeader("Authorization") String authorization) {
+    public ResponseEntity<Map<String, Object>> wsToken(@RequestHeader("Authorization") String authorization) {
+        if (prod) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResult.err(40301, "ws-token disabled in prod"));
+        }
         String uid = currentUid(authorization);
-        return ok(Map.of("ws_token", tokens.issueAccess(uid)));
+        return ResponseEntity.ok(ok(Map.of("ws_token", tokens.issueAccess(uid))));
     }
 
     String currentUid(String authorization) {
@@ -89,9 +99,16 @@ public class AuthController {
         }
         try {
             return tokens.verify(authorization.substring(7), "access");
+        } catch (DataAccessException e) {
+            throw new DependencyUnavailableException("auth dependency unavailable");
         } catch (Exception e) {
             throw new AuthService.UnauthorizedException("invalid token");
         }
+    }
+
+    /** Redis/令牌存储不可用（区别于 JWT 非法，避免瞬断踢用户下线；HTTP 503）。 */
+    public static class DependencyUnavailableException extends RuntimeException {
+        public DependencyUnavailableException(String msg) { super(msg); }
     }
 
     static Map<String, Object> ok(Map<String, Object> data) {

@@ -59,10 +59,10 @@ func (s *SmsSender) withLookup(prov SmsLookup) *SmsSender {
 	return s
 }
 
-func (s *SmsSender) resolve() SmsConfig {
+func (s *SmsSender) resolve(ctx context.Context) SmsConfig {
 	cfg := s.fallback
 	if s.prov != nil {
-		if c, ok := s.prov.SMS(context.Background()); ok {
+		if c, ok := s.prov.SMS(ctx); ok {
 			if c.Endpoint == "" {
 				c.Endpoint = "https://dysmsapi.aliyuncs.com"
 			}
@@ -75,8 +75,8 @@ func (s *SmsSender) resolve() SmsConfig {
 func (s *SmsSender) Name() string { return "sms" }
 
 // Send 发送短信；msg.Recipient=手机号，msg.Body=模板参数 JSON（{"code":"xxx"}）。
-func (s *SmsSender) Send(_ context.Context, msg OutboundMessage) (string, error) {
-	cfg := s.resolve()
+func (s *SmsSender) Send(ctx context.Context, msg OutboundMessage) (string, error) {
+	cfg := s.resolve(ctx)
 	switch strings.ToLower(cfg.Provider) {
 	case "", "aliyun":
 		// 阿里云 dysmsapi（唯一实装；docs/12 B16 多商预留）
@@ -109,7 +109,7 @@ func (s *SmsSender) Send(_ context.Context, msg OutboundMessage) (string, error)
 	signature := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
 	endpoint := cfg.Endpoint + "/?Signature=" + url.QueryEscape(signature) + "&" + query
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}

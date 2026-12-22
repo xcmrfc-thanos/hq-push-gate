@@ -92,6 +92,15 @@ class PrivacyServiceTest {
         when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
         when(jdbc.queryForList(contains("SELECT access_key FROM api_developer_config"), eq(UID)))
                 .thenReturn(List.of(Map.of("access_key", "ak_1")));
+        when(jdbc.queryForList(contains("FROM alert_rule WHERE user_id = ? AND status = 1"), eq(UID)))
+                .thenReturn(List.of(Map.of(
+                        "id", "01900000-0000-7000-8000-000000000005",
+                        "market", "A_SHARE",
+                        "symbol", "600519",
+                        "rule_type", "PRICE_ABOVE",
+                        "condition", "{\"threshold\":1500.0}",
+                        "cooldown_sec", 60,
+                        "version", 2)));
         when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
         when(notify.deleteUserData(UID)).thenReturn(Map.of("deleted", Map.of("notify_send_log", 2, "alert_record", 3)));
 
@@ -109,7 +118,11 @@ class PrivacyServiceTest {
         assertTrue(deleted.containsKey("notify"));
         verify(notify).deleteUserData(UID);
         verify(jdbc).update(contains("DELETE FROM open_usage_log WHERE access_key"), eq("ak_1"));
-        verify(jdbc).update(contains("DELETE FROM outbox_event"), eq(UID));
+        verify(jdbc).update(contains("INSERT INTO outbox_event"),
+                eq("01900000-0000-7000-8000-000000000005"),
+                eq("rule:01900000-0000-7000-8000-000000000005:v3"),
+                contains("\"op\":\"DELETE\""));
+        verify(jdbc, never()).update(contains("DELETE FROM outbox_event"), any(Object[].class));
         verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
         verify(tokens).revokeAllForUser(UID);
         verify(vipCache).evict(UID);

@@ -72,23 +72,29 @@ public class OpenApiVerifier {
         if (accessKey == null || accessKey.isBlank() || ts == null || nonce == null || signature == null) {
             throw new OpenApiException(40104, 401, "missing auth headers");
         }
-        DeveloperConfig dev = devs.findByAccessKey(accessKey.trim());
+        String ak = accessKey.trim();
+        String nonceTrim = nonce.trim();
+        String tsTrim = ts.trim();
+        String sigTrim = signature.trim();
+        // 参数/nonce 长度上限先于 Redis 访问（防未鉴权大参数撑爆内存与键空间）
+        if (ak.isEmpty() || ak.length() > 64 || nonceTrim.isEmpty() || nonceTrim.length() > 64
+                || tsTrim.isEmpty() || tsTrim.length() > 32 || sigTrim.isEmpty() || sigTrim.length() > 256) {
+            throw new OpenApiException(40104, 401, "invalid auth parameters");
+        }
+        // 限流先于时间窗与签名（未鉴权恶意请求不消耗 nonce 存储）
+        rateLimit(ak);
+        DeveloperConfig dev = devs.findByAccessKey(ak);
         if (dev == null) {
             throw new OpenApiException(40104, 401, "unknown access key");
         }
         long tsMs;
         try {
-            tsMs = Long.parseLong(ts.trim());
+            tsMs = Long.parseLong(tsTrim);
         } catch (NumberFormatException e) {
             throw new OpenApiException(40105, 401, "bad timestamp");
         }
         if (Math.abs(System.currentTimeMillis() - tsMs) > TS_WINDOW_MS) {
             throw new OpenApiException(40105, 401, "timestamp out of window");
-        }
-        String nonceKey = "open:nonce:" + accessKey.trim() + ":" + nonce.trim();
-        Boolean first = redis.opsForValue().setIfAbsent(nonceKey, "1", java.time.Duration.ofSeconds(300));
-        if (!Boolean.TRUE.equals(first)) {
-            throw new OpenApiException(40106, 401, "nonce replayed");
         }
 
         String appSecret = dev.getAppSecret();
@@ -96,22 +102,24 @@ public class OpenApiVerifier {
             appSecret = SecretBox.decrypt(appSecret); // v1: 密文（HQ_MASTER_KEYS 已配）
         }
         String expected = hmacSha256Hex(appSecret,
-                stringToSign(method, path, canonicalQuery(rawQuery), ts.trim(), nonce.trim(), body == null ? "" : body));
-        if (!signatureEquals(expected, signature.trim())) {
+                stringToSign(method, path, canonicalQuery(rawQuery), tsTrim, nonceTrim, body == null ? "" : body));
+        if (!signatureEquals(expected, sigTrim)) {
             throw new OpenApiException(40104, 401, "signature mismatch");
         }
-        rateLimit(accessKey.trim());
+        // 验签通过后才写 nonce（防未鉴权请求刷爆 Redis）
+        String nonceKey = "open:nonce:" + ak + ":" + nonceTrim;
+        Boolean first = redis.opsForValue().setIfAbsent(nonceKey, "1", java.time.Duration.ofSeconds(300));
+        if (!Boolean.TRUE.equals(first)) {
+            throw new OpenApiException(40106, 401, "nonce replayed");
+        }
         return dev;
     }
 
-    /** per-AK 分钟级限流（Redis INCR + 60s 窗口；docs/12 B18 per-developer 限流）。 */
+    /** per-AK 分钟级限流（Redis 原子 Lua INCR+EXPIRE 60s 窗口；docs/12 B18 per-developer 限流）。 */
     private void rateLimit(String accessKey) {
         String window = String.valueOf(System.currentTimeMillis() / 60_000);
         String key = "open:rl:" + accessKey + ":" + window;
-        Long n = redis.opsForValue().increment(key);
-        if (n != null && n == 1L) {
-            redis.expire(key, java.time.Duration.ofSeconds(60));
-        }
+        Long n = RedisAtomicCounter.incrWithTtl(redis, key, 60);
         if (n != null && n > rateLimitPerMin) {
             throw new OpenApiException(42901, 429, "rate limit exceeded", 60); // 60s 滑窗配额
         }

@@ -2,20 +2,28 @@
 package application
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
 	"testing"
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/featureflags"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/channel"
+	"github.com/redis/go-redis/v9"
 )
 
 // fakeDispatchStore 决策器持久化桩。
 type fakeDispatchStore struct {
 	vip       *VipRow
 	email     string
+	phone     string
 	logs      []*SendLogRow
 	logErr    error
 	developer *DeveloperRow
@@ -28,6 +36,9 @@ func (f *fakeDispatchStore) VipByID(context.Context, string) (*VipRow, error) {
 	return f.vip, nil
 }
 func (f *fakeDispatchStore) EmailOfUser(context.Context, string) (string, error) { return f.email, nil }
+func (f *fakeDispatchStore) PhoneOfUser(context.Context, string) (string, error) {
+	return f.phone, nil
+}
 func (f *fakeDispatchStore) InsertSendLogs(_ context.Context, logs []*SendLogRow) error {
 	f.logs = append(f.logs, logs...)
 	return f.logErr
@@ -40,11 +51,13 @@ func (f *fakeDispatchStore) DeveloperByUser(context.Context, string) (*Developer
 type fakeChSender struct {
 	name string
 	n    int
+	msgs []channel.OutboundMessage
 }
 
 func (f *fakeChSender) Name() string { return f.name }
-func (f *fakeChSender) Send(context.Context, channel.OutboundMessage) (string, error) {
+func (f *fakeChSender) Send(_ context.Context, msg channel.OutboundMessage) (string, error) {
 	f.n++
+	f.msgs = append(f.msgs, msg)
 	return f.name + "-id", nil
 }
 
@@ -289,5 +302,141 @@ func TestFeatureFlagPercentageRolloutDeterministicPerUser(t *testing.T) {
 	u1 := "01900000-0000-7000-8000-000000000007"
 	if d.flagEnabled("notify_webhook_dispatch", u1) != d.flagEnabled("notify_webhook_dispatch", u1) {
 		t.Fatal("rollout must be deterministic for same user")
+	}
+}
+
+// fakeRedisCounter 启动最小 RESP 服务，GET 恒返回 value（用于触发 CircuitBreaker 日额度拒绝）。
+func fakeRedisCounter(t *testing.T, value int64) *redis.Client {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				for {
+					args, err := readRESPCommand(br)
+					if err != nil {
+						return
+					}
+					if len(args) == 0 {
+						continue
+					}
+					switch strings.ToUpper(args[0]) {
+					case "HELLO":
+						_, _ = conn.Write([]byte("*0\r\n"))
+					case "GET":
+						v := strconv.FormatInt(value, 10)
+						fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(v), v)
+					case "PING":
+						_, _ = conn.Write([]byte("+PONG\r\n"))
+					default:
+						_, _ = conn.Write([]byte("+OK\r\n"))
+					}
+				}
+			}(c)
+		}
+	}()
+	rdb := redis.NewClient(&redis.Options{
+		Addr: ln.Addr().String(), Protocol: 2, DisableIdentity: true, MaxRetries: -1,
+	})
+	t.Cleanup(func() { _ = rdb.Close() })
+	return rdb
+}
+
+func readRESPCommand(br *bufio.Reader) ([]string, error) {
+	line, err := br.ReadString('\n')
+	if err != nil {
+		return nil, err
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if !strings.HasPrefix(line, "*") {
+		return strings.Fields(line), nil
+	}
+	n, err := strconv.Atoi(line[1:])
+	if err != nil {
+		return nil, err
+	}
+	args := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		hdr, err := br.ReadString('\n')
+		if err != nil {
+			return nil, err
+		}
+		hdr = strings.TrimRight(hdr, "\r\n")
+		if !strings.HasPrefix(hdr, "$") {
+			return nil, fmt.Errorf("unexpected resp %q", hdr)
+		}
+		l, err := strconv.Atoi(hdr[1:])
+		if err != nil {
+			return nil, err
+		}
+		buf := make([]byte, l+2)
+		if _, err := ioReadFull(br, buf); err != nil {
+			return nil, err
+		}
+		args = append(args, string(buf[:l]))
+	}
+	return args, nil
+}
+
+func ioReadFull(br *bufio.Reader, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := br.Read(buf[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func TestMailQuotaExceededSkipsMailSend(t *testing.T) {
+	rdb := fakeRedisCounter(t, 1)
+	breaker := channel.NewCircuitBreaker(rdb, channel.Limits{MailDaily: 1})
+	store := &fakeDispatchStore{vip: &VipRow{PlanType: "free", ChannelDefault: "email"}, email: "u@example.com"}
+	mail := &fakeChSender{name: "mail"}
+	d := NewDispatcher(store, mail, nil, nil, nil, breaker, DispatchConfig{MajorPct: 9.8},
+		obs.NewLogger("test"), obs.NewMetrics())
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "")
+	if mail.n != 0 {
+		t.Fatalf("mail quota exceeded must not call mail.Send, got %d", mail.n)
+	}
+}
+
+func TestSMSSendsToPhoneWithJSONTemplateParams(t *testing.T) {
+	sms, mail := &fakeChSender{name: "sms"}, &fakeChSender{name: "mail"}
+	store := &fakeDispatchStore{
+		vip:   &VipRow{PlanType: "vip1", ChannelDefault: "sms", AllowSMS: true},
+		email: "u@example.com", phone: "13800138000",
+	}
+	d := NewDispatcher(store, mail, sms, nil, nil, channel.NewCircuitBreaker(nil, channel.Limits{}),
+		DispatchConfig{MajorPct: 9.8}, obs.NewLogger("test"), obs.NewMetrics())
+	d.Dispatch(context.Background(), delivery(), "01900000-0000-7000-8000-000000000005", "")
+	if sms.n != 1 || mail.n != 1 {
+		t.Fatalf("sms=%d mail=%d, want 1/1", sms.n, mail.n)
+	}
+	msg := sms.msgs[0]
+	if msg.Recipient != "13800138000" {
+		t.Fatalf("sms recipient = %q, want phone", msg.Recipient)
+	}
+	if !json.Valid([]byte(msg.Body)) {
+		t.Fatalf("sms body must be valid JSON, got %q", msg.Body)
+	}
+	var params map[string]any
+	if err := json.Unmarshal([]byte(msg.Body), &params); err != nil {
+		t.Fatalf("unmarshal sms body: %v", err)
+	}
+	if params["symbol"] != "600000" {
+		t.Fatalf("sms params missing symbol: %+v", params)
 	}
 }

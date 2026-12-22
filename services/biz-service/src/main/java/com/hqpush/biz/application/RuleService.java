@@ -10,8 +10,10 @@ import com.hqpush.biz.domain.UserVipMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 预警规则用例：CRUD 与 outbox 写入同事务（docs/08 §7.2：规则广播过大 -> RuleMsg 不带 user_ids）。
@@ -23,6 +25,7 @@ public class RuleService {
     private final AlertRuleMapper mapper;
     private final UserVipMapper vip;
     private final ObjectMapper om = new ObjectMapper();
+    private static final Set<String> ALLOWED_MARKETS = Set.of("A_SHARE", "HK", "US", "CRYPTO");
 
     public RuleService(AlertRuleMapper mapper, UserVipMapper vip) {
         this.mapper = mapper;
@@ -32,7 +35,8 @@ public class RuleService {
     /** H5 入口配额（docs/10 §3.2）：共享总量+1 ≤ h5_max_sub（防 H5/API 叠加绕过）。 */
     private void checkH5Quota(String userId) {
         UserVip p = vip.findByUserId(userId);
-        int h5Max = p == null ? 5 : p.getH5MaxSub();
+        boolean expired = p == null || (p.getExpireTime() != null && !p.getExpireTime().after(new Date()));
+        int h5Max = expired ? 5 : p.getH5MaxSub();
         int total = mapper.countActiveByUser(userId);
         if (total + 1 > h5Max) {
             throw new QuotaExceededException("超出当前套餐最大订阅数量");
@@ -62,6 +66,7 @@ public class RuleService {
             in.setCooldownSec(60);
         }
         in.setStatus(1);
+        in.setVersion(1L);
         mapper.insert(in); // useGeneratedKeys=true，insert 后 in.getId() 有值
         outbox(in.getId(), "RULE_UPSERT", in);
         return in;
@@ -73,10 +78,23 @@ public class RuleService {
         if (in.getRuleType() == null || in.getRuleType().isBlank()) {
             in.setRuleType(cur.getRuleType());
         }
+        if (in.getMarket() == null || in.getMarket().isBlank()) {
+            in.setMarket(cur.getMarket());
+        }
+        if (in.getSymbol() == null || in.getSymbol().isBlank()) {
+            in.setSymbol(cur.getSymbol());
+        }
+        if (in.getCondition() == null || in.getCondition().isBlank()) {
+            in.setCondition(cur.getCondition());
+        }
         validate(in);
+        cur.setMarket(in.getMarket());
+        cur.setSymbol(in.getSymbol());
+        cur.setRuleType(in.getRuleType());
         cur.setCondition(in.getCondition());
         cur.setCooldownSec(in.getCooldownSec() > 0 ? in.getCooldownSec() : cur.getCooldownSec());
-        mapper.update(cur);
+        Long newVersion = mapper.updateReturningVersion(cur);
+        cur.setVersion(newVersion != null ? newVersion : cur.getVersion() + 1);
         outbox(id, "RULE_UPSERT", cur);
         return cur;
     }
@@ -84,22 +102,24 @@ public class RuleService {
     @Transactional
     public AlertRule updateStatus(String userId, String id, int status) {
         AlertRule cur = get(userId, id);
-        mapper.updateStatus(id, status == 1 ? 1 : 0);
-        cur.setStatus(status == 1 ? 1 : 0);
-        outbox(id, "RULE_UPSERT", cur);
+        int next = status == 1 ? 1 : 0;
+        if (next == 1) {
+            mapper.lockUser(userId);
+            checkH5Quota(userId);
+        }
+        Long newVersion = mapper.updateStatus(id, userId, next);
+        cur.setStatus(next);
+        cur.setVersion(newVersion != null ? newVersion : cur.getVersion() + 1);
+        outbox(id, next == 0 ? "RULE_DELETE" : "RULE_UPSERT", cur);
         return cur;
     }
 
     @Transactional
     public void delete(String userId, String id) {
-        get(userId, id);
+        AlertRule cur = get(userId, id);
+        cur.setVersion(cur.getVersion() + 1);
         mapper.delete(id);
-        OutboxEvent e = new OutboxEvent();
-        e.setAggregateId(id);
-        e.setEventType("RULE_DELETE");
-        e.setEventKey("rule:" + id + ":v" + System.currentTimeMillis());
-        e.setPayload("{\"ruleId\":\"" + id + "\",\"op\":\"DELETE\"}");
-        mapper.insertOutbox(e);
+        outbox(id, "RULE_DELETE", cur);
     }
 
     private void validate(AlertRule in) {
@@ -108,6 +128,14 @@ public class RuleService {
         }
         if (in.getMarket() == null || in.getSymbol() == null) {
             throw new BadRequestException("market/symbol required");
+        }
+        String market = in.getMarket().trim().toUpperCase(java.util.Locale.ROOT);
+        if (!ALLOWED_MARKETS.contains(market)) {
+            throw new BadRequestException("unsupported market: " + in.getMarket());
+        }
+        in.setMarket(market);
+        if (in.getRuleType() != null) {
+            in.setRuleType(in.getRuleType().trim().toUpperCase(java.util.Locale.ROOT));
         }
         // ADR-042：条件 schema 校验 + 规范化（畸形 400 拒绝；canonical 形态入库并经 outbox 下发）
         try {

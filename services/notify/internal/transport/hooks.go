@@ -87,6 +87,15 @@ func RegisterHooks(r *gin.Engine, store *repository.PGStore, bcast RuleBcastPubl
 	})
 
 	r.POST("/internal/hooks/sms", func(c *gin.Context) {
+		body, err := readBody(c)
+		if err != nil {
+			httpx.GinErr(c, http.StatusBadRequest, 40006, "read body failed")
+			return
+		}
+		if !authHookBody(c, body, internalToken, hookSecret) {
+			httpx.GinErr(c, http.StatusUnauthorized, 40102, "unauthorized")
+			return
+		}
 		httpx.GinOK(c, http.StatusOK, gin.H{})
 	})
 }

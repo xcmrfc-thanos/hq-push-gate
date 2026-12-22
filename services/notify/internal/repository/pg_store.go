@@ -115,33 +115,31 @@ func (s *PGStore) insertAlertRecords(ctx context.Context, records []*domain.Aler
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 单语句加行锁并预留本批 cursor 区间（保持提交顺序单调，避免客户端游标越过未提交记录）；
+	// 使用 V4 原生序列按行分配单调 cursor_id（不再 UPDATE alert_cursor_seq 单行热点锁）；
 	// 冲突跳过的 delivery_id 留下游标空洞无害（Pull 按 cursor_id > cursor 读取）。
-	var next int64
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE alert_cursor_seq SET next_cursor_id = next_cursor_id + $1
-		 WHERE id = 1 RETURNING next_cursor_id - $1`, int64(len(records))).Scan(&next); err != nil {
-		return 0, fmt.Errorf("alloc cursor: %w", err)
-	}
 	inserted := int64(0)
 	for _, rec := range records {
+		var cursorID int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT nextval('alert_record_cursor_seq')`).Scan(&cursorID); err != nil {
+			return 0, fmt.Errorf("alloc cursor: %w", err)
+		}
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO alert_record
 			 (delivery_id, event_id, rule_id, user_id, market, symbol, title, trigger_at, status, cursor_id)
 			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 			 ON CONFLICT (delivery_id) DO NOTHING`,
 			rec.DeliveryID, rec.EventID, rec.RuleID, rec.UserID, rec.Market, rec.Symbol,
-			rec.Title, rec.TriggerAt, domain.StatusPending, next)
+			rec.Title, rec.TriggerAt, domain.StatusPending, cursorID)
 		if err != nil {
 			return 0, err
 		}
 		n, _ := res.RowsAffected()
 		inserted += n
 		if n > 0 {
-			rec.CursorID = next
+			rec.CursorID = cursorID
 			rec.Status = domain.StatusPending
 		}
-		next++
 	}
 	return inserted, tx.Commit()
 }
@@ -225,6 +223,20 @@ func (s *PGStore) EmailOfUser(ctx context.Context, userID string) (string, error
 		return nil
 	})
 	return email, err
+}
+
+// PhoneOfUser 查用户手机号（"user".phone，短信收件人）。
+func (s *PGStore) PhoneOfUser(ctx context.Context, userID string) (string, error) {
+	var phone string
+	err := s.do(ctx, func(cctx context.Context) error {
+		err := s.db.QueryRowContext(cctx,
+			`SELECT COALESCE(phone, '') FROM "user" WHERE id = $1`, userID).Scan(&phone)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	return phone, err
 }
 
 // InsertSendLogs 批量写通知发送记录（notify_send_log，docs/10 §8）。
@@ -311,11 +323,14 @@ func (s *PGStore) unsubscribeByEmail(ctx context.Context, email string) (*UnsubR
 	return out, nil
 }
 
-// RecordDeliveryReceipt 投递回执落库：按收件地址更新 mail 记录状态（docs/10 §5.2）。
+// RecordDeliveryReceipt 投递回执落库：仅更新该收件地址最近一条 mail 记录状态（docs/10 §5.2）。
 func (s *PGStore) RecordDeliveryReceipt(ctx context.Context, email, status string) error {
 	return s.do(ctx, func(cctx context.Context) error {
 		_, err := s.db.ExecContext(cctx,
-			`UPDATE notify_send_log SET status = $1 WHERE channel = 'mail' AND recipient = $2`,
+			`UPDATE notify_send_log SET status = $1
+			 WHERE id = (SELECT id FROM notify_send_log
+			             WHERE channel = 'mail' AND recipient = $2
+			             ORDER BY created_at DESC LIMIT 1)`,
 			status, email)
 		return err
 	})
@@ -346,13 +361,14 @@ func (s *PGStore) markSent(ctx context.Context, deliveryIDs []string) error {
 	return tx.Commit()
 }
 
-// Ack 客户端 ACK：PENDING/SENT -> ACKED（幂等）。
-func (s *PGStore) Ack(ctx context.Context, deliveryID string) (bool, error) {
+// Ack 客户端 ACK：PENDING/SENT -> ACKED（幂等，强制 user_id 防 IDOR，契约 K3）。
+func (s *PGStore) Ack(ctx context.Context, userID, deliveryID string) (bool, error) {
 	var ok bool
 	err := s.do(ctx, func(cctx context.Context) error {
 		res, err := s.db.ExecContext(cctx,
-			`UPDATE alert_record SET status = 'ACKED' WHERE delivery_id = $1 AND status IN ('PENDING','SENT')`,
-			deliveryID)
+			`UPDATE alert_record SET status = 'ACKED'
+			 WHERE delivery_id = $1 AND user_id = $2 AND status IN ('PENDING','SENT')`,
+			deliveryID, userID)
 		if err != nil {
 			return err
 		}

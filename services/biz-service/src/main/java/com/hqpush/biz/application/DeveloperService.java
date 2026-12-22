@@ -95,20 +95,28 @@ public class DeveloperService {
         if (!"ws".equals(pushMode) && !"webhook".equals(pushMode)) {
             throw new RuleService.BadRequestException("push_mode must be ws|webhook");
         }
-        if ("webhook".equals(pushMode) && (hookUrl == null || !hookUrl.startsWith("https://"))) {
+        String safeHook = "";
+        if (hookUrl != null && !hookUrl.isBlank()) {
+            safeHook = SafeUrlValidator.validateHttpsUrl(hookUrl, 512);
+        }
+        if ("webhook".equals(pushMode) && safeHook.isBlank()) {
             throw new RuleService.BadRequestException("webhook push_mode requires https hook_url");
         }
-        devs.updatePush(userId, pushMode, hookUrl == null ? "" : hookUrl);
+        devs.updatePush(userId, pushMode, safeHook);
     }
 
     private Issued doIssue(String userId, String pushMode, String hookUrl, boolean rotate) {
+        String safeHook = "";
+        if (hookUrl != null && !hookUrl.isBlank()) {
+            safeHook = SafeUrlValidator.validateHttpsUrl(hookUrl, 512);
+        }
         String plain = newAppSecret();
         DeveloperConfig c = new DeveloperConfig();
         c.setUserId(userId);
         c.setAccessKey("ak_" + randomHex(12));
         c.setAppSecret(storeSecret(plain));
         c.setPushMode(pushMode == null ? "ws" : pushMode);
-        c.setHookUrl(hookUrl == null ? "" : hookUrl);
+        c.setHookUrl(safeHook);
         devs.insert(c);
         return new Issued(c, plain);
     }

@@ -62,10 +62,7 @@ public class LoginAttemptService {
     public void recordFailure(String username) {
         String key = failKey(username);
         try {
-            Long n = redis.opsForValue().increment(key);
-            if (n != null && n == 1L) {
-                redis.expire(key, failureWindow);
-            }
+            Long n = RedisAtomicCounter.incrWithTtl(redis, key, failureWindow.getSeconds());
             if (n != null && n >= maxFailures) {
                 redis.opsForValue().set(lockKey(username), "1", lockDuration);
                 redis.delete(key);

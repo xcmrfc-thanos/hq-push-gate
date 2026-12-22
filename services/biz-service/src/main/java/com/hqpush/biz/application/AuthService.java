@@ -2,6 +2,7 @@ package com.hqpush.biz.application;
 
 import com.hqpush.biz.domain.User;
 import com.hqpush.biz.domain.UserMapper;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
@@ -38,7 +39,8 @@ public class AuthService {
     public Map<String, Object> register(String username, String password, String captchaToken, String clientIp) {
         captcha.verify(captchaToken, clientIp);
         rateLimiter.checkAuthAccount(username);
-        if (username == null || username.isBlank() || password == null || password.length() < 6) {
+        if (username == null || !username.matches("^[A-Za-z0-9_.-]{3,64}$")
+                || password == null || password.length() < 6) {
             throw new RuleService.BadRequestException("invalid username or password");
         }
         if (users.findByUsername(username) != null) {
@@ -48,7 +50,11 @@ public class AuthService {
         // id 由 PostgreSQL uuidv7() 默认值回填
         u.setUsername(username);
         u.setPasswordHash(BCryptHash.of(password));
-        users.insert(u);
+        try {
+            users.insert(u);
+        } catch (DuplicateKeyException e) {
+            throw new ConflictException("username exists");
+        }
         return session(u.getId());
     }
 
@@ -111,5 +117,10 @@ public class AuthService {
 
     public static class UnauthorizedException extends RuntimeException {
         public UnauthorizedException(String msg) { super(msg); }
+    }
+
+    /** 注册并发唯一键冲突（HTTP 409）。 */
+    public static class ConflictException extends RuntimeException {
+        public ConflictException(String msg) { super(msg); }
     }
 }

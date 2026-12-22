@@ -26,7 +26,7 @@ const rfc3339Milli = "2006-01-02T15:04:05.000Z07:00"
 // Puller 补拉与 ACK 用例接口。
 type Puller interface {
 	Pull(ctx context.Context, userID string, cursor int64, limit int) ([]*domain.AlertRecord, error)
-	Ack(ctx context.Context, deliveryID string) (bool, error)
+	Ack(ctx context.Context, userID, deliveryID string) (bool, error)
 }
 
 // Stats 投递统计用例接口（B28 条件质量报表）。
@@ -534,12 +534,13 @@ func registerInternalAPI(r *gin.Engine, p Puller, stats Stats, token string) {
 	internal.POST("/alerts/ack", func(c *gin.Context) {
 		var req struct {
 			DeliveryID string `json:"delivery_id"`
+			UserID     string `json:"user_id"`
 		}
-		if err := c.ShouldBindJSON(&req); err != nil || req.DeliveryID == "" {
-			httpx.GinErr(c, http.StatusBadRequest, 40005, "delivery_id required")
+		if err := c.ShouldBindJSON(&req); err != nil || req.DeliveryID == "" || req.UserID == "" {
+			httpx.GinErr(c, http.StatusBadRequest, 40005, "delivery_id and user_id required")
 			return
 		}
-		ok, err := p.Ack(c.Request.Context(), req.DeliveryID)
+		ok, err := p.Ack(c.Request.Context(), req.UserID, req.DeliveryID)
 		if err != nil {
 			httpx.GinErr(c, http.StatusServiceUnavailable, 50303, "ack failed")
 			return

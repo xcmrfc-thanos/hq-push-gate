@@ -21,8 +21,13 @@ final class BCryptHash {
 
     /** 校验密码；兼容旧 SHA-256 哈希（前缀 "sha256:"）以支持存量迁移。 */
     static boolean verify(String password, String hash) {
-        if (hash != null && hash.startsWith("sha256:")) {
-            return legacySha256(password).equals(hash.substring(7));
+        if (password == null || hash == null) {
+            return false;
+        }
+        if (hash.startsWith("sha256:")) {
+            byte[] expected = legacySha256(password).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] actual = hash.substring(7).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return java.security.MessageDigest.isEqual(expected, actual);
         }
         return ENCODER.matches(password, hash);
     }
