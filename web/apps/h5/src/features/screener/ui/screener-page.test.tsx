@@ -1,0 +1,182 @@
+import type { AIMeta, AIQueryResp } from "@hq/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ScreenerPage } from "./screener-page";
+
+const META: AIMeta = {
+  condition_version: 2,
+  groups: { max_depth: 2, max_items: 10 },
+  sort_options: [
+    { value: "pct_desc", label: "涨幅↓" },
+    { value: "amount_desc", label: "成交额↓" },
+  ],
+  filter_options: {
+    boards: [
+      { value: "MAIN", label: "主板" },
+      { value: "CHINEXT", label: "创业板" },
+    ],
+  },
+  query_types: [
+    { type: "MA_BULL", label: "均线多头", rule_type: "", scope: "daily", fields: [] },
+    {
+      type: "PCT_CHANGE",
+      label: "涨跌幅",
+      rule_type: "PCT_CHANGE",
+      fields: [
+        { name: "threshold", label: "阈值", type: "float" },
+        { name: "direction", label: "方向", type: "enum", values: ["up", "down"] },
+      ],
+    },
+  ],
+};
+
+const DAILY_RESP: AIQueryResp = {
+  condition: { type: "MA_BULL" },
+  filters: { exclude_st: true, boards: ["MAIN"] },
+  changes: "已叠加均线多头与主板过滤",
+  symbols: [
+    {
+      symbol: "600000",
+      name: "浦发银行",
+      last: 10.2,
+      pct: 1.5,
+      volume: 100000,
+      amount: 1.02e8,
+      hit_reason: "MA5>MA10",
+    },
+  ],
+  summary: {
+    total: 1,
+    avg_pct: 1.5,
+    up_count: 1,
+    down_count: 0,
+    total_amount: 1.02e8,
+    top_gainer: { symbol: "600000", name: "浦发银行", pct: 1.5 },
+    top_industries: [],
+    highlights: ["均线多头 1 只"],
+    disclaimer: "客观盘面汇总，不构成投资建议",
+  },
+  sort_by: "pct_desc",
+  market: "A_SHARE",
+  condition_version: 2,
+};
+
+const mocks = vi.hoisted(() => ({
+  aiMeta: vi.fn(),
+  aiChat: vi.fn(),
+  aiScreen: vi.fn(),
+  createRadar: vi.fn(async (input: unknown) => input),
+  createRule: vi.fn(async (input: unknown) => input),
+}));
+
+vi.mock("@/shared/ui/toast", () => ({
+  toast: { info: vi.fn(), success: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock("@/shared/api", () => ({
+  api: {
+    aiMeta: (...args: unknown[]) => mocks.aiMeta(...args),
+    aiChat: (...args: unknown[]) => mocks.aiChat(...args),
+    aiScreen: (...args: unknown[]) => mocks.aiScreen(...args),
+    createRadar: (input: unknown) => mocks.createRadar(input),
+    createRule: (input: unknown) => mocks.createRule(input),
+  },
+}));
+
+function renderScreener() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <ScreenerPage />
+    </QueryClientProvider>,
+  );
+}
+
+describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("走 api.aiChat 展示盘面总结/筛选器，日频结果禁用订阅并可保存为策略雷达", async () => {
+    mocks.aiMeta.mockResolvedValue(META);
+    mocks.aiChat.mockResolvedValue(DAILY_RESP);
+
+    const { container } = renderScreener();
+    await screen.findByText("积木条件（可选微调）");
+
+    const input = container.querySelector('input[placeholder^="AI 选股"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "均线多头" } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 选股" }));
+
+    await screen.findByText("盘面客观汇总");
+    expect(mocks.aiChat).toHaveBeenCalledWith({
+      q: "均线多头",
+      prev_condition: null,
+      prev_filters: undefined,
+      prev_sort_by: "pct_desc",
+      market: "A_SHARE",
+      limit: 20,
+    });
+    expect(screen.getByText("客观盘面汇总，不构成投资建议")).toBeTruthy();
+    expect(screen.getByText(/均线多头 1 只/)).toBeTruthy();
+    expect(screen.getAllByText("含日频指标，仅支持策略雷达").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "订阅" })).toBeNull();
+    expect(screen.getByText("仅雷达")).toBeTruthy();
+
+    // 多轮追问：携带上一轮条件/筛选/排序
+    mocks.aiChat.mockResolvedValueOnce({ ...DAILY_RESP, changes: "已按成交额排序", sort_by: "amount_desc" });
+    fireEvent.change(input, { target: { value: "按成交额排序" } });
+    fireEvent.click(screen.getByRole("button", { name: "追问" }));
+    await waitFor(() =>
+      expect(mocks.aiChat).toHaveBeenLastCalledWith({
+        q: "按成交额排序",
+        prev_condition: { type: "MA_BULL" },
+        prev_filters: { exclude_st: true, boards: ["MAIN"] },
+        prev_sort_by: "pct_desc",
+        market: "A_SHARE",
+        limit: 20,
+      }),
+    );
+
+    // 保存为策略雷达弹窗 → api.createRadar
+    fireEvent.click(screen.getByRole("button", { name: "保存为策略雷达" }));
+    const saveButtons = await screen.findAllByRole("button", { name: "保存" });
+    fireEvent.click(saveButtons[saveButtons.length - 1] as HTMLButtonElement);
+    await waitFor(() =>
+      expect(mocks.createRadar).toHaveBeenCalledWith({
+        name: "均线多头排列",
+        market: "A_SHARE",
+        condition: { type: "MA_BULL" },
+        filters: { exclude_st: true, boards: ["MAIN"] },
+        sortBy: "amount_desc",
+        intervalSec: 60,
+        channelPrefer: "webhook",
+        tradingHoursOnly: true,
+      }),
+    );
+  });
+
+  it("市场切换为港股后按当前条件重新选股", async () => {
+    mocks.aiMeta.mockResolvedValue(META);
+    mocks.aiChat.mockResolvedValue(DAILY_RESP);
+    mocks.aiScreen.mockResolvedValue({ ...DAILY_RESP, market: "HK" });
+
+    const { container } = renderScreener();
+    await screen.findByText("积木条件（可选微调）");
+    const input = container.querySelector('input[placeholder^="AI 选股"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "均线多头" } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 选股" }));
+    await screen.findByText("盘面客观汇总");
+
+    fireEvent.click(screen.getByRole("option", { name: "港股" }));
+    await waitFor(() =>
+      expect(mocks.aiScreen).toHaveBeenCalledWith({ type: "MA_BULL" }, 20, {
+        market: "HK",
+        sortBy: "pct_desc",
+        filters: { exclude_st: true, boards: ["MAIN"] },
+      }),
+    );
+  });
+});
