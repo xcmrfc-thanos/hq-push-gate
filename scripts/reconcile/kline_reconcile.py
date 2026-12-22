@@ -34,7 +34,7 @@ DAILY_SQL = ("SELECT toStartOfDay(toDateTime(intDiv(begin_ts,1000),'Asia/Shangha
              " FROM kline_local WHERE market='A_SHARE' AND symbol={sym:String}"
              " AND period_min=1 GROUP BY d ORDER BY d DESC LIMIT {lim:UInt32} FORMAT JSON")
 
-PERIOD_SQL = ("SELECT toDateTime(intDiv(begin_ts,1000)) AS t,"
+PERIOD_SQL = ("SELECT toDateTime(intDiv(begin_ts,1000),'Asia/Shanghai') AS t,"
               " argMin(open, begin_ts) AS open, max(high) AS high, min(low) AS low,"
               " argMax(close, begin_ts) AS close"
               " FROM kline_local WHERE market='A_SHARE' AND symbol={sym:String}"

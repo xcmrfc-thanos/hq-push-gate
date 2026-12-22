@@ -101,6 +101,8 @@ def test_replay_main_dry_run_offline_emits_json(capsys):
 
 def test_kline_reconcile_parse_periods_and_compare_and_aggregate():
     mod = _load("kline_reconcile_test", "scripts/reconcile/kline_reconcile.py")
+    assert "toDateTime(intDiv(begin_ts,1000),'Asia/Shanghai')" in mod.PERIOD_SQL
+    assert "'Asia/Shanghai'" in mod.DAILY_SQL
     assert mod.parse_periods("") == ["1d"]
     assert mod.parse_periods("1m, 5m,15m,60m,1d,5m") == ["1m", "5m", "15m", "60m", "1d"]
     assert mod.parse_periods("1h,1") == ["60m", "1m"]
