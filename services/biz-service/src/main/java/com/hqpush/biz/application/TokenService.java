@@ -1,5 +1,6 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import org.slf4j.Logger;
@@ -42,6 +43,7 @@ public class TokenService {
     private static final String PREFIX_REFRESH_FAMILY = "refresh:fam:";
     private static final String PREFIX_REFRESH_REVOKED = "refresh:revoked:";
     private static final String PREFIX_USER_DELETED = "auth:deleted:";
+    private static final String PREFIX_USER_DISABLED = "auth:disabled:";
 
     /** 原子比较并轮换当前 refresh 哈希；返回 1=成功, 0=无当前会话, 2=不匹配（重用/并发）。 */
     private static final RedisScript<Long> ROTATE_SCRIPT = new DefaultRedisScript<>(
@@ -68,16 +70,30 @@ public class TokenService {
                         @Value("${hq.jwt.previous-key-id:k0}") String previousKeyId,
                         @Value("${hq.jwt.consumer-key:hqweb-key}") String consumerKey,
                         @Value("${hq.profile:dev}") String profile,
-                        StringRedisTemplate redis) {
-        this.keyRing = new JwtKeyRing(keysSpec, secret, keyId, previousSecret, previousKeyId, profile);
+                        StringRedisTemplate redis,
+                        ObjectMapper objectMapper) {
+        this.keyRing = new JwtKeyRing(keysSpec, secret, keyId, previousSecret, previousKeyId, profile,
+                objectMapper == null ? new ObjectMapper() : objectMapper);
         this.consumerKey = consumerKey;
         this.redis = redis;
+    }
+
+    /** 兼容旧 8 参构造（未注入容器 ObjectMapper 时使用默认实例）。 */
+    public TokenService(@Value("${hq.jwt.secret:dev-jwt-secret}") String secret,
+                        @Value("${hq.jwt.key-id:k1}") String keyId,
+                        @Value("${hq.jwt.keys:}") String keysSpec,
+                        @Value("${hq.jwt.previous-secret:}") String previousSecret,
+                        @Value("${hq.jwt.previous-key-id:k0}") String previousKeyId,
+                        @Value("${hq.jwt.consumer-key:hqweb-key}") String consumerKey,
+                        @Value("${hq.profile:dev}") String profile,
+                        StringRedisTemplate redis) {
+        this(secret, keyId, keysSpec, previousSecret, previousKeyId, consumerKey, profile, redis, new ObjectMapper());
     }
 
     /** 单钥测试/嵌入便捷构造（等价于 HQ_JWT_SECRET + 默认 kid=k1）。 */
     public TokenService(String secret, String consumerKey, String profile, StringRedisTemplate redis) {
         this(secret, JwtKeyRing.DEFAULT_KEY_ID, "", "", JwtKeyRing.DEFAULT_PREVIOUS_KEY_ID,
-                consumerKey, profile, redis);
+                consumerKey, profile, redis, new ObjectMapper());
     }
 
     public String issueAccess(String uid) {
@@ -111,8 +127,8 @@ public class TokenService {
         if (uid == null || uid.isBlank()) {
             throw new IllegalArgumentException("missing uid");
         }
-        if (Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))) {
-            throw new IllegalArgumentException("account deleted");
+        if (isBlocked(uid)) {
+            throw new IllegalArgumentException("account deleted or disabled");
         }
         return uid;
     }
@@ -130,8 +146,8 @@ public class TokenService {
         if (uid == null || uid.isBlank()) {
             throw new IllegalArgumentException("missing uid");
         }
-        if (Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))) {
-            throw new IllegalArgumentException("account deleted");
+        if (isBlocked(uid)) {
+            throw new IllegalArgumentException("account deleted or disabled");
         }
         String stored = redis.opsForValue().get(PREFIX_REFRESH + uid);
         String hash = sha256(token);
@@ -159,8 +175,8 @@ public class TokenService {
         if (uid == null || uid.isBlank()) {
             throw new IllegalArgumentException("missing uid");
         }
-        if (Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))) {
-            throw new IllegalArgumentException("account deleted");
+        if (isBlocked(uid)) {
+            throw new IllegalArgumentException("account deleted or disabled");
         }
         String fid = claims.get("fid", String.class);
         String hash = sha256(refreshToken);
@@ -235,6 +251,18 @@ public class TokenService {
     public void revokeAllForUser(String uid) {
         revokeRefresh(uid);
         redis.opsForValue().set(PREFIX_USER_DELETED + uid, "1", accessTtl);
+    }
+
+    /** 账号禁用：吊销 refresh 并写禁用墓碑，已签发 access/refresh 立即失效（O(1) Redis 拦截）。 */
+    public void revokeAllForDisabled(String uid) {
+        revokeRefresh(uid);
+        redis.opsForValue().set(PREFIX_USER_DISABLED + uid, "1", accessTtl);
+    }
+
+    /** 账号删除/禁用墓碑检查（任一命中即拒绝）。 */
+    private boolean isBlocked(String uid) {
+        return Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))
+                || Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DISABLED + uid));
     }
 
     /** 吊销整个 refresh 会话族（reuse detection）。 */

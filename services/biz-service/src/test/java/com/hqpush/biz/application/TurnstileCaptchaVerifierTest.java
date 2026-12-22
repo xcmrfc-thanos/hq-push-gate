@@ -1,5 +1,6 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -72,5 +73,15 @@ class TurnstileCaptchaVerifierTest {
         String url = startServer(500, "{}", null);
         TurnstileCaptchaVerifier v = new TurnstileCaptchaVerifier("s", url, 2000);
         assertThrows(RuleService.BadRequestException.class, () -> v.verify("tok", null));
+    }
+
+    @Test
+    void injectedObjectMapperParsesVerificationResponse() throws Exception {
+        AtomicReference<String> received = new AtomicReference<>();
+        String url = startServer(200, "{\"success\":true}", received);
+        TurnstileCaptchaVerifier v = new TurnstileCaptchaVerifier(
+                "turnstile-secret", url, 2000, new ObjectMapper());
+        assertDoesNotThrow(() -> v.verify("token-xyz", "203.0.113.7"));
+        assertTrue(received.get().contains("remoteip=203.0.113.7"));
     }
 }

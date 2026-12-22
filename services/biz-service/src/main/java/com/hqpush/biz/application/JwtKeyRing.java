@@ -24,15 +24,23 @@ import java.util.Map;
  */
 public final class JwtKeyRing {
 
-    private static final ObjectMapper OM = new ObjectMapper();
     private static final String DEV_DEFAULT = "dev-jwt-secret";
     public static final String DEFAULT_KEY_ID = "k1";
     public static final String DEFAULT_PREVIOUS_KEY_ID = "k0";
 
     private final Map<String, SecretKey> keys = new LinkedHashMap<>();
+    private final ObjectMapper om;
 
+    /** 兼容旧 6 参构造（无容器 ObjectMapper 注入时使用默认实例）。 */
     public JwtKeyRing(String keysSpec, String secret, String keyId,
                       String previousSecret, String previousKeyId, String profile) {
+        this(keysSpec, secret, keyId, previousSecret, previousKeyId, profile, new ObjectMapper());
+    }
+
+    public JwtKeyRing(String keysSpec, String secret, String keyId,
+                      String previousSecret, String previousKeyId, String profile,
+                      ObjectMapper objectMapper) {
+        this.om = objectMapper == null ? new ObjectMapper() : objectMapper;
         Map<String, String> raw = new LinkedHashMap<>();
         if (keysSpec != null && !keysSpec.isBlank()) {
             for (String part : keysSpec.split(",")) {
@@ -116,14 +124,14 @@ public final class JwtKeyRing {
         return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
     }
 
-    private static String extractKid(String token) {
+    private String extractKid(String token) {
         try {
             String[] parts = token.split("\\.");
             if (parts.length < 2) {
                 return null;
             }
             byte[] header = Base64.getUrlDecoder().decode(parts[0]);
-            JsonNode node = OM.readTree(header);
+            JsonNode node = om.readTree(header);
             JsonNode kid = node.get("kid");
             return kid == null || kid.isNull() ? null : kid.asText();
         } catch (Exception e) {

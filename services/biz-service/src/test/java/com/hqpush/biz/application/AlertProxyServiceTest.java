@@ -17,6 +17,7 @@ class AlertProxyServiceTest {
     private HttpServer server;
     private volatile String lastRequestPath;
     private volatile String lastRequestBody;
+    private volatile String lastInternalToken;
 
     @AfterEach
     void tearDown() {
@@ -25,10 +26,11 @@ class AlertProxyServiceTest {
         }
     }
 
-    private AlertProxyService start(String path, int status, String json) throws Exception {
+    private String startServer(String path, int status, String json) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext(path, exchange -> {
             lastRequestPath = exchange.getRequestURI().toString();
+            lastInternalToken = exchange.getRequestHeaders().getFirst("X-Internal-Token");
             lastRequestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             byte[] resp = json.getBytes(StandardCharsets.UTF_8);
@@ -38,7 +40,11 @@ class AlertProxyServiceTest {
             }
         });
         server.start();
-        return new AlertProxyService("http://127.0.0.1:" + server.getAddress().getPort(), "internal-token");
+        return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+
+    private AlertProxyService start(String path, int status, String json) throws Exception {
+        return new AlertProxyService(startServer(path, status, json), "internal-token");
     }
 
     @Test
@@ -115,5 +121,67 @@ class AlertProxyServiceTest {
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
                 () -> svc.ack("uid-9", "delivery-1"));
         assertTrue(ex.getMessage().contains("user_id required"));
+    }
+
+    @Test
+    void outboundRequestsUseCurrentTokenFromInternalTokenService() throws Exception {
+        String url = startServer("/internal/v1/hooks/test", 200, "{\"code\":0,\"msg\":\"ok\"}");
+        AlertProxyService svc = new AlertProxyService(url,
+                new InternalTokenService("new-token", "old-token", "dev"));
+        Map<String, Object> resp = svc.testWebhook("uid-1");
+        assertEquals(0, resp.get("code"));
+        assertEquals("new-token", lastInternalToken);
+    }
+
+    @Test
+    void testWebhookDownstream4xxMapsToBadRequest() throws Exception {
+        AlertProxyService svc = start("/internal/v1/hooks/test", 400,
+                "{\"code\":40010,\"msg\":\"user_id required\"}");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> svc.testWebhook("uid-1"));
+        assertTrue(ex.getMessage().contains("user_id required"));
+    }
+
+    @Test
+    void testWebhookDownstream502MapsToDependencyUnavailableInsteadOfHttp200() throws Exception {
+        AlertProxyService svc = start("/internal/v1/hooks/test", 502,
+                "{\"code\":50312,\"msg\":\"webhook unreachable\"}");
+        PrivacyDependencyException ex = assertThrows(PrivacyDependencyException.class,
+                () -> svc.testWebhook("uid-1"));
+        assertTrue(ex.getMessage().contains("webhook unreachable"));
+    }
+
+    @Test
+    void testEndpointEmptyResponseMapsToDependencyUnavailable() throws Exception {
+        AlertProxyService svc = start("/internal/v1/hooks/endpoint-test", 200, "null");
+        assertThrows(PrivacyDependencyException.class,
+                () -> svc.testEndpoint(Map.of("user_id", "uid-1")));
+    }
+
+    @Test
+    void pushRadarHookDownstream5xxMapsToDependencyUnavailable() throws Exception {
+        AlertProxyService svc = start("/internal/v1/hooks/radar", 503,
+                "{\"code\":50313,\"msg\":\"radar store unavailable\"}");
+        PrivacyDependencyException ex = assertThrows(PrivacyDependencyException.class,
+                () -> svc.pushRadarHook(Map.of("user_id", "uid-1")));
+        assertTrue(ex.getMessage().contains("radar store unavailable"));
+    }
+
+    @Test
+    void exportDownstream503MapsToDependencyUnavailable() throws Exception {
+        AlertProxyService svc = start("/internal/v1/users/uid-1/export", 503,
+                "{\"code\":50313,\"msg\":\"notify store down\"}");
+        PrivacyDependencyException ex = assertThrows(PrivacyDependencyException.class,
+                () -> svc.exportUserData("uid-1"));
+        assertTrue(ex.getMessage().contains("notify store down"));
+    }
+
+    @Test
+    void deleteDownstream4xxMapsToSemanticBadRequest() throws Exception {
+        AlertProxyService svc = start("/internal/v1/users/uid-1/data", 400,
+                "{\"code\":40010,\"msg\":\"invalid uid\"}");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> svc.deleteUserData("uid-1"));
+        assertTrue(ex.getMessage().contains("invalid uid"));
     }
 }

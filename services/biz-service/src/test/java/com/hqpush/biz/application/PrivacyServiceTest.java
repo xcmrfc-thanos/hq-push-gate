@@ -1,19 +1,26 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-/** 数据导出 + 注销：覆盖 biz 表删除、notify 内部端点聚合、令牌吊销与缓存清理。 */
+/** 数据导出 + 注销：覆盖 biz 表删除、notify 事务后补偿、Redis 残留清理与导出上限。 */
 class PrivacyServiceTest {
 
     private static final String UID = "01900000-0000-7000-8000-000000000042";
@@ -21,6 +28,7 @@ class PrivacyServiceTest {
     private TokenService tokens;
     private VipCache vipCache;
     private AlertProxyService notify;
+    private StringRedisTemplate redis;
     private PrivacyService svc;
 
     @BeforeEach
@@ -29,7 +37,9 @@ class PrivacyServiceTest {
         tokens = Mockito.mock(TokenService.class);
         vipCache = Mockito.mock(VipCache.class);
         notify = Mockito.mock(AlertProxyService.class);
-        svc = new PrivacyService(jdbc, tokens, vipCache, notify, false);
+        redis = Mockito.mock(StringRedisTemplate.class);
+        svc = new PrivacyService(jdbc, tokens, vipCache, notify, false,
+                new ObjectMapper(), redis, Runnable::run);
     }
 
     @Test
@@ -69,6 +79,9 @@ class PrivacyServiceTest {
                 && q.contains("endpoint_ids_json::text AS endpoint_ids_json")));
         assertTrue(sqls.stream().anyMatch(q -> q.contains("FROM radar_trigger_log")
                 && q.contains("symbols_json::text AS symbols_json")));
+        // 安全上限：全部导出查询必须带 LIMIT，防止单账号历史数据无限膨胀
+        assertTrue(sqls.stream().allMatch(q -> q.toUpperCase(Locale.ROOT).contains("LIMIT")),
+                "all export queries must be bounded: " + sqls);
     }
 
     @Test
@@ -81,15 +94,17 @@ class PrivacyServiceTest {
 
     @Test
     void exportFailsClosedWhenNotifyRequired() {
-        PrivacyService strict = new PrivacyService(jdbc, tokens, vipCache, notify, true);
+        PrivacyService strict = new PrivacyService(jdbc, tokens, vipCache, notify, true,
+                new ObjectMapper(), redis, Runnable::run);
         when(jdbc.queryForList(anyString(), any(Object[].class))).thenReturn(List.of());
         when(notify.exportUserData(UID)).thenThrow(new RuntimeException("notify down"));
         assertThrows(PrivacyDependencyException.class, () -> strict.exportUserData(UID));
     }
 
-    @Test
-    void deleteAccountRemovesAllUserRowsAndRevokesIdentity() {
+    private void stubDeleteHappyPath() {
         when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
+        when(jdbc.queryForList(contains("SELECT username, phone FROM \"user\""), eq(UID)))
+                .thenReturn(List.of(Map.of("username", "Alice", "phone", "13800008000")));
         when(jdbc.queryForList(contains("SELECT access_key FROM api_developer_config"), eq(UID)))
                 .thenReturn(List.of(Map.of("access_key", "ak_1")));
         when(jdbc.queryForList(contains("FROM alert_rule WHERE user_id = ? AND status = 1"), eq(UID)))
@@ -103,6 +118,12 @@ class PrivacyServiceTest {
                         "version", 2)));
         when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
         when(notify.deleteUserData(UID)).thenReturn(Map.of("deleted", Map.of("notify_send_log", 2, "alert_record", 3)));
+        when(redis.keys(anyString())).thenReturn(Set.of("rl:phone:13800008000:495000"));
+    }
+
+    @Test
+    void deleteAccountRemovesAllUserRowsAndRevokesIdentity() {
+        stubDeleteHappyPath();
 
         Map<String, Object> deleted = svc.deleteAccount(UID);
         assertEquals(1, deleted.get("user"));
@@ -115,39 +136,105 @@ class PrivacyServiceTest {
         assertEquals(1, deleted.get("user_webhook_endpoint"));
         assertEquals(1, deleted.get("api_developer_config"));
         assertEquals(1, deleted.get("user_vip"));
-        assertTrue(deleted.containsKey("notify"));
+        assertEquals("scheduled_after_commit", deleted.get("notify"));
+
         verify(notify).deleteUserData(UID);
         verify(jdbc).update(contains("DELETE FROM open_usage_log WHERE access_key"), eq("ak_1"));
-        verify(jdbc).update(contains("INSERT INTO outbox_event"),
+        ArgumentCaptor<String> outboxSql = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).update(outboxSql.capture(),
                 eq("01900000-0000-7000-8000-000000000005"),
                 eq("rule:01900000-0000-7000-8000-000000000005:v3"),
                 contains("\"op\":\"DELETE\""));
+        assertTrue(outboxSql.getValue().contains("ON CONFLICT (event_key) DO NOTHING"), outboxSql.getValue());
         verify(jdbc, never()).update(contains("DELETE FROM outbox_event"), any(Object[].class));
         verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
         verify(tokens).revokeAllForUser(UID);
         verify(vipCache).evict(UID);
+
+        // Redis 残留键清理：登录失败/锁定（原始 + 归一化用户名）与手机号限流
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<String>> keysCap = ArgumentCaptor.forClass(Collection.class);
+        verify(redis).delete(keysCap.capture());
+        Collection<String> cleaned = keysCap.getValue();
+        assertTrue(cleaned.contains("auth:fail:alice"), cleaned.toString());
+        assertTrue(cleaned.contains("auth:lock:alice"), cleaned.toString());
+        assertTrue(cleaned.contains("auth:fail:Alice"), cleaned.toString());
+        assertTrue(cleaned.contains("auth:lock:Alice"), cleaned.toString());
+        assertTrue(cleaned.contains("rl:phone:13800008000:495000"), cleaned.toString());
     }
 
     @Test
-    void deleteAccountFailsClosedBeforeLocalDeletesWhenNotifyRequired() {
-        PrivacyService strict = new PrivacyService(jdbc, tokens, vipCache, notify, true);
-        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
+    void deleteAccountRunsLocalDeletesBeforeNotifyCompensation() {
+        stubDeleteHappyPath();
+        Map<String, Object> deleted = svc.deleteAccount(UID);
+        assertEquals(1, deleted.get("user"));
+
+        InOrder order = inOrder(jdbc, notify);
+        order.verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
+        order.verify(notify).deleteUserData(UID);
+    }
+
+    @Test
+    void deleteAccountSchedulesNotifyAfterCommitAsynchronously() {
+        List<Runnable> queued = new ArrayList<>();
+        PrivacyService asyncSvc = new PrivacyService(jdbc, tokens, vipCache, notify, false,
+                new ObjectMapper(), redis, queued::add);
+        stubDeleteHappyPath();
+
+        Map<String, Object> deleted = asyncSvc.deleteAccount(UID);
+        assertEquals(1, deleted.get("user"));
+        // 本地短事务已完成，notify 仅入队等待事务提交后异步补偿
+        verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
+        verify(notify, never()).deleteUserData(UID);
+        assertEquals(1, queued.size());
+        queued.forEach(Runnable::run);
+        verify(notify).deleteUserData(UID);
+    }
+
+    @Test
+    void deleteAccountCompensationFailureIsAlertedNotRolledBack() {
+        PrivacyService strict = new PrivacyService(jdbc, tokens, vipCache, notify, true,
+                new ObjectMapper(), redis, Runnable::run);
+        stubDeleteHappyPath();
         when(notify.deleteUserData(UID)).thenThrow(new RuntimeException("notify down"));
-        assertThrows(PrivacyDependencyException.class, () -> strict.deleteAccount(UID));
-        verify(jdbc, never()).update(anyString(), any(Object[].class));
-        verify(tokens, never()).revokeAllForUser(anyString());
+
+        Map<String, Object> deleted = assertDoesNotThrow(() -> strict.deleteAccount(UID));
+        assertEquals(1, deleted.get("user"));
+        assertEquals("scheduled_after_commit", deleted.get("notify"));
+        verify(jdbc).update(contains("DELETE FROM \"user\" WHERE id"), eq(UID));
+        verify(notify).deleteUserData(UID);
+        verify(tokens).revokeAllForUser(UID);
     }
 
     @Test
     void deleteAccountDegradesWhenNotifyOptional() {
-        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
-        when(jdbc.queryForList(contains("SELECT access_key FROM api_developer_config"), eq(UID)))
-                .thenReturn(List.of());
-        when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+        stubDeleteHappyPath();
         when(notify.deleteUserData(UID)).thenThrow(new RuntimeException("notify down"));
         Map<String, Object> deleted = svc.deleteAccount(UID);
-        assertEquals("service unavailable", deleted.get("notify_error"));
+        assertEquals("scheduled_after_commit", deleted.get("notify"));
         assertEquals(1, deleted.get("user"));
+        verify(notify).deleteUserData(UID);
+    }
+
+    @Test
+    void deleteAccountRequiresCurrentPasswordAndRejectsWrongPassword() {
+        when(jdbc.queryForList(contains("SELECT password_hash FROM"), eq(UID)))
+                .thenReturn(List.of(Map.of("password_hash", BCryptHash.of("rightpass"))));
+
+        assertThrows(RuleService.BadRequestException.class, () -> svc.deleteAccount(UID, " "));
+        assertThrows(AuthService.UnauthorizedException.class, () -> svc.deleteAccount(UID, "wrongpass"));
+        verify(jdbc, never()).update(anyString(), any(Object[].class));
+        verify(notify, never()).deleteUserData(anyString());
+    }
+
+    @Test
+    void deleteAccountWithCorrectPasswordPerformsDeletion() {
+        when(jdbc.queryForList(contains("SELECT password_hash FROM"), eq(UID)))
+                .thenReturn(List.of(Map.of("password_hash", BCryptHash.of("rightpass"))));
+        stubDeleteHappyPath();
+        Map<String, Object> deleted = svc.deleteAccount(UID, "rightpass");
+        assertEquals(1, deleted.get("user"));
+        verify(notify).deleteUserData(UID);
     }
 
     @Test

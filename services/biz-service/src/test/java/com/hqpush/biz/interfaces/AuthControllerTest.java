@@ -3,6 +3,7 @@ package com.hqpush.biz.interfaces;
 import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.TokenService;
 import com.hqpush.biz.domain.UserMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -90,5 +91,46 @@ class AuthControllerTest {
         ResponseEntity<Map<String, Object>> resp = c.wsTicket("Bearer access-token");
         assertEquals(503, resp.getStatusCode().value());
         assertEquals(50300, resp.getBody().get("code"));
+    }
+
+    @Test
+    void clientIpUsesXffWhenRemoteIsTrustedProxy() {
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("127.0.0.1");
+        when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.5");
+        assertEquals("203.0.113.5", AuthController.clientIp(req));
+    }
+
+    @Test
+    void clientIpIgnoresSpoofedXffFromUntrustedRemote() {
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("198.51.100.7");
+        when(req.getHeader("X-Forwarded-For")).thenReturn("1.2.3.4");
+        assertEquals("198.51.100.7", AuthController.clientIp(req));
+    }
+
+    @Test
+    void clientIpWalksRightToLeftPastTrustedProxies() {
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("127.0.0.1");
+        when(req.getHeader("X-Forwarded-For")).thenReturn("1.2.3.4, 203.0.113.5, 10.0.0.8");
+        assertEquals("203.0.113.5", AuthController.clientIp(req));
+    }
+
+    @Test
+    void loginPassesTrustedClientIpToCaptchaVerifier() {
+        AuthService auth = mock(AuthService.class);
+        TokenService tokens = mock(TokenService.class);
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("127.0.0.1");
+        when(req.getHeader("X-Forwarded-For")).thenReturn("203.0.113.9");
+        when(auth.login("alice", "secret1", "tok-1", "203.0.113.9"))
+                .thenReturn(Map.of("user_id", "uid-1", "access_token", "a", "refresh_token", "r"));
+        AuthController c = new AuthController(auth, tokens, "dev", null, AuthController.DEFAULT_TRUSTED_PROXIES);
+
+        Map<String, Object> resp = c.login(Map.of(
+                "username", "alice", "password", "secret1", "captcha_token", "tok-1"), req);
+        assertEquals(0, resp.get("code"));
+        verify(auth).login("alice", "secret1", "tok-1", "203.0.113.9");
     }
 }

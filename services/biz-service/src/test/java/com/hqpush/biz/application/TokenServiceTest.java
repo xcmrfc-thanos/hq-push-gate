@@ -1,5 +1,6 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.BeforeEach;
@@ -109,5 +110,30 @@ class TokenServiceTest {
         System.arraycopy(raw, 0, out, 0, Math.min(raw.length, 32));
         for (int i = raw.length; i < 32; i++) out[i] = '0';
         return out;
+    }
+
+    @Test
+    void disabledAccountKeyInvalidatesAccessAndRefreshTokens() {
+        String access = tokens.issueAccess(UID);
+        String refresh = tokens.issueRefresh(UID);
+        when(redis.hasKey("auth:disabled:" + UID)).thenReturn(true);
+        assertThrows(IllegalArgumentException.class, () -> tokens.verify(access, "access"));
+        assertThrows(IllegalArgumentException.class, () -> tokens.verifyRefresh(refresh));
+        assertThrows(IllegalArgumentException.class, () -> tokens.rotateRefresh(refresh));
+    }
+
+    @Test
+    void revokeAllForDisabledWritesDisabledTombstone() {
+        tokens.revokeAllForDisabled(UID);
+        verify(redis).delete("refresh:" + UID);
+        verify(ops).set(eq("auth:disabled:" + UID), eq("1"), any(Duration.class));
+    }
+
+    @Test
+    void containerObjectMapperConstructorVerifiesAccessToken() {
+        TokenService injected = new TokenService("test-jwt-secret-0123456789abcdef", "k1", "",
+                "", "k0", "hqweb-key", "dev", redis, new ObjectMapper());
+        String access = injected.issueAccess(UID);
+        assertEquals(UID, injected.verify(access, "access"));
     }
 }

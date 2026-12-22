@@ -1,5 +1,6 @@
 package com.hqpush.biz.application;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.Test;
@@ -74,5 +75,15 @@ class JwtKeyRingTest {
                 .header().keyId(ring.primaryKid()).and()
                 .signWith(ring.primaryKey())
                 .compact();
+    }
+
+    @Test
+    void injectedObjectMapperWorksForKidExtraction() {
+        JwtKeyRing ring = new JwtKeyRing("k2=" + NEW + ",k1=" + OLD, "", "", "", "", "dev", new ObjectMapper());
+        String token = sign(ring, "uid-injected");
+        assertEquals("uid-injected", ring.parse(token).getSubject());
+        JwtKeyRing oldRing = new JwtKeyRing("", OLD, "k1", "", "k0", "dev", new ObjectMapper());
+        String oldToken = sign(oldRing, "uid-old");
+        assertEquals("uid-old", ring.parse(oldToken).getSubject());
     }
 }

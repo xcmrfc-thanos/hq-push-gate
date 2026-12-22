@@ -2,6 +2,7 @@ package com.hqpush.biz.application;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -17,15 +18,21 @@ import java.time.Duration;
  */
 public class TurnstileCaptchaVerifier implements CaptchaVerifier {
 
-    private static final ObjectMapper OM = new ObjectMapper();
     public static final String DEFAULT_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
     private final String secret;
     private final URI verifyUri;
     private final HttpClient http;
     private final Duration timeout;
+    private ObjectMapper mapper;
 
+    /** 兼容旧 3 参构造（非容器场景使用默认 ObjectMapper）。 */
     public TurnstileCaptchaVerifier(String secret, String verifyUrl, long timeoutMs) {
+        this(secret, verifyUrl, timeoutMs, new ObjectMapper());
+    }
+
+    /** 支持注入 Spring 容器统一配置的 ObjectMapper；null 时回退默认实例。 */
+    public TurnstileCaptchaVerifier(String secret, String verifyUrl, long timeoutMs, ObjectMapper objectMapper) {
         if (secret == null || secret.isBlank()) {
             throw new IllegalArgumentException("turnstile secret required");
         }
@@ -33,6 +40,15 @@ public class TurnstileCaptchaVerifier implements CaptchaVerifier {
         this.verifyUri = URI.create(verifyUrl == null || verifyUrl.isBlank() ? DEFAULT_VERIFY_URL : verifyUrl.trim());
         this.timeout = Duration.ofMillis(Math.max(500, timeoutMs));
         this.http = HttpClient.newBuilder().connectTimeout(this.timeout).build();
+        this.mapper = objectMapper == null ? new ObjectMapper() : objectMapper;
+    }
+
+    /** 由 Spring 容器装配（CaptchaConfig @Bean 返回实例同样会走 BeanPostProcessor 注入）。 */
+    @Autowired(required = false)
+    public void setObjectMapper(ObjectMapper objectMapper) {
+        if (objectMapper != null) {
+            this.mapper = objectMapper;
+        }
     }
 
     @Override
@@ -56,7 +72,7 @@ public class TurnstileCaptchaVerifier implements CaptchaVerifier {
             if (resp.statusCode() != 200) {
                 throw new RuleService.BadRequestException("captcha verification failed");
             }
-            JsonNode root = OM.readTree(resp.body() == null ? "{}" : resp.body());
+            JsonNode root = mapper.readTree(resp.body() == null ? "{}" : resp.body());
             if (!root.path("success").asBoolean(false)) {
                 throw new RuleService.BadRequestException("captcha verification failed");
             }
