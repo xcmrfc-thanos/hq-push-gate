@@ -101,9 +101,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: 校验 PG/CK/Doris 迁移脚本与版本元数据
+      - name: 校验 PG/CK/Doris 迁移脚本、文档断链与版本元数据
         run: |
           python3 scripts/migrate/verify_migrations.py
+          python3 scripts/docs/check-links.py
           bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit
 
   manifests:

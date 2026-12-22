@@ -12,7 +12,7 @@
 |---|---|
 | [00-总览](architecture/00-总览.md) | 项目定位、目标指标、业务边界与系统全景 |
 | [02-总体架构设计](architecture/02-总体架构设计.md) | 七层架构、数据流、高可用/高性能/高并发专题 |
-| [03-架构决策记录-ADR](architecture/03-架构决策记录-ADR.md) | ADR-001 ~ ADR-047 全部关键技术选型与取舍理由 |
+| [03-架构决策记录-ADR](architecture/03-架构决策记录-ADR.md) | ADR-001 ~ ADR-048 全部关键技术选型、演进边界与 2026-12 全栈升级封板 |
 | [04-数据模型与接口契约](architecture/04-数据模型与接口契约.md) | Protobuf、Kafka Topic、PG/CK/Doris DDL、REST API、WS 协议、事件幂等与回放 |
 | [05-容量规划与性能压测方案](architecture/05-容量规划与性能压测方案.md) | 容量模型、集群资源预算与压测场景 |
 | [07-设计基线与验收口径](architecture/07-设计基线与验收口径.md) | 冻结基线、资源档位、投递语义与 U3 验收口径 |
@@ -45,7 +45,7 @@
 
 > 活跃计划位于 `plans/active/`，执行完结后整体移入 `plans/archive/` 只读归档。
 
-- **进行中**：无（当前无进行中计划）
+- **进行中**：[plans/active/product-powerup-2026-12/SPEC.md](plans/active/product-powerup-2026-12/SPEC.md) — 双核产品跃迁（AIQuery 95 分 + 订阅推送/Hooks 引擎）与全栈协同优化（2 × 12 路并行 Swarm 计划）
 - **已归档**：[plans/archive/deep-hardening-2026-12/SPEC.md](plans/archive/deep-hardening-2026-12/SPEC.md) — 全栈深层漏洞清零、功能补全与设计模式重构（2 × 12 路并行 Swarm 计划，已完成并归档）
 - **已归档**：[plans/archive/stack-upgrade-2026-12/SPEC.md](plans/archive/stack-upgrade-2026-12/SPEC.md) — 全栈运行时升级、OpenTelemetry 对齐与第三方漏洞清零（Swarm 2-Wave 计划，已完成并归档）
 - **已归档**：[plans/archive/audit-remediation-2026-12/SPEC.md](plans/archive/audit-remediation-2026-12/SPEC.md) — 2026-12 全栈审核整改四波次计划（已全部合入并收口）

@@ -234,6 +234,8 @@
 
 ### ADR-031 运行时与中间件版本基线
 
+> **状态注记（2026-12-22）**：本 ADR 记录 2026-09 首发基线，**已被文末 [ADR-048](#adr-0482026-12-全栈运行时大升级flink-keyedcoprocess-与供应链安全硬门禁) 正式取代**（历史记录保留只读）。
+
 - **状态**：已采纳
 - **决策**：最终实施基线采用 Go 1.27.4、Java 21 LTS、Flink 1.20.x、Kafka 4.1.x、ClickHouse 26.3.x LTS、Doris 3.x LTS、Redis 7.4.x、React 19.x、Node.js 24.x LTS。Flink 2.x、Doris 4.1.x、Redis 8.x 不作为首发基线，只有完成兼容矩阵、回归压测、状态恢复和 Operator 验证后，才能新增 ADR 升级。
 - **理由**：原基线中的 Go 1.22、Flink 1.18、Kafka 3.7、ClickHouse 24.x、Doris 2.1 和 React 18 对新项目偏旧；但直接追逐所有最新大版本会增加状态恢复、客户端、Operator 和前端生态风险。采用成熟运行时与保守大版本组合，兼顾维护周期、性能和论文复现性。
@@ -510,4 +512,20 @@
   8. **未来低延迟内部扇出触发条件**：只有在**受控内网/同机房部署**且集群 benchmark 证明现有 `Kafka → quote-push → ws_push` 内部扇出路径的延迟/吞吐成为瓶颈（例如 benchmark-small/large 实测 P99、背压或出口带宽无法通过现有水平扩容满足验收线）时，才单独立项评估 Aeron（或 UDP Multicast）作为内部低延迟 fanout 方案；评估必须含对比压测、丢包/乱序/重传与组播网络运维方案、故障域隔离，并通过新 ADR；**永不用于公网/客户端推送**。
 - **理由**：评审中最有价值的可借鉴点是存储职责分层与事件日志驱动，而不是“把交易/量化基础设施整套搬来”。当前项目核心是行情预警/AI 选股/Hooks 订阅，规模瓶颈和一致性需求尚未达到引入 OceanBase、StarRocks 或 Aeron 的触发条件；提前引入会显著抬高运维、论文可比性和故障面，且违反既有冻结项（单 OLTP、Kafka 唯一总线、对外 WSS）。把边界和触发条件写明，既吸收原则又防止后续“为了架构而架构”。
 - **后果/约束**：本 ADR 不改变任何代码、部署或契约；当前已实现能力与未采用组件需在文档中明确区分（docs/04 §9、docs/09 §3.8、docs/13 文末、docs/14 §6）。任何触发条件成立后的引入必须先做 POC/基准与新 ADR，不得直接在生产路径切换；对象存储冷归档、受控 replay 脚本、CK-vs-实时 K 线对账、队列背压/慢消费者指标与事件排序/去重审计列入演进待办（docs/13 架构演进待办）。
+
+---
+
+## ADR-048：2026-12 全栈运行时大升级、Flink KeyedCoProcess 与供应链安全硬门禁
+
+- **状态**：已实施并全量验收通过（2026-12-22，取代 ADR-031 运行时基线）
+- **背景**：截至 2026-12，原基线中 Spring Boot `3.5.x`、`alpine:3.20`、`redis:8.0`、`grafana/tempo:2.6.1` 已进入或临近 EOL，`otel-collector-contrib:0.120.0` 落后社区 50+ 个版本，`flink` 仍停留在 JDK 17 目标与 `1.20.x`；同时全栈代码审核与深层加固暴露出规则广播状态膨胀、`rule_bcast` 非压缩冷重启丢规则、以及第三方安全审计未设为 CI 硬门禁等问题。
+- **决策**：
+  1. **全栈运行时与中间件升级至 2026-12 最新稳定安全组合**：
+     - **Java 统一 21 LTS**：`biz-service` 升级至 **Spring Boot `4.1.4`** + `mybatis-spring-boot-starter 4.1.0` + `jjwt 0.13.0` + `spring-boot-jackson2` 兼容层 + **OTel Java Agent `2.34.0`**（SHA-256 校验落盘）；`services/flink` 升级至 **Apache Flink `2.3.1`** + `flink-connector-kafka 5.1.0-2.3` + **Java 21 LTS**（消除 17/21 混用）+ `Jackson 2.23.1` + `Log4j 2.26.1` + `protobuf 4.37.1` + `lz4-java 1.11.4`；
+     - **Go / Python / Web**：Go `1.27.4` + `alpine:3.23`（含 `tzdata` 修复美股 DST）；Python `3.13-slim` + `FastAPI 0.168.4` + `Starlette 1.11.2` + `cryptography 51.0.1`；Web 保持 Node `24 LTS` + React `19` + 统一 `react-router-dom ^7.18.7`；
+     - **中间件与观测栈**：PostgreSQL `18`（迁移升至 **V5**，扩宽 `user_vip` 密文列）、Redis `8.2`、Apache Kafka `4.4.0` KRaft、ClickHouse `26.8` LTS、APISIX `3.21.0`、`otel-collector-contrib:0.167.0`、`tempo:3.1.2`、`prometheus:v3.13.7` LTS、`loki:3.7.11`、`alloy:v1.23.0`、`grafana:13.4.0`。
+  2. **Flink 规则计算与容错定型**：`TickRuleJob` 采用 `ticks.keyBy(market:symbol).connect(rules.withIdleness.keyBy(market:symbol))` 的 `KeyedCoProcessFunction` 分片状态模型（取代早期 `BroadcastState`）；全流切换 `ProtoTypeSerializer` 彻底消除 Java 21 下 Kryo 反射回退；`rule_bcast` 启用 `cleanup.policy=compact` 保障无 savepoint 冷重启不丢历史活跃规则；补齐 `deploy/docker/flink.Dockerfile` 并纳入 14 镜像发布矩阵。
+  3. **供应链与安全审计转正为 CI 硬门禁**：全仓 **8 个生产 Dockerfile** 全部通过 `scripts/security/verify-pins.sh` 钉不可变 `@sha256:` digest；新增 `.github/dependabot.yml` 覆盖 7 个生态；`.github/workflows/ci.yml` 的 `security` 任务（`govulncheck` / `npm audit` / `pip-audit` / `osv-scanner`）在漏洞清零后移除 `continue-on-error`，正式阻断合并；凭据统一走跨语言 `SecretBox`（AES-256-GCM）加解密。
+  4. **仓库结构与文档防漂移**：采用四象限文档目录（`architecture/`、`product/`、`ops/`、`plans/`）与独立 `web/` Monorepo，移除 `.gitee/`，引入文档相对链接自动校验门禁（`scripts/docs/check-links.py`）。
+- **代价/约束**：K8s 集群侧 Flink Kubernetes Operator 须确认支持 `flinkVersion: v2_3`；Spring Boot 4 现阶段通过 `spring-boot-jackson2` 兼容 `jjwt-jackson` 与内部 `ObjectMapper`，待下游生态全面迁至 Jackson 3 后再移除兼容层。
 

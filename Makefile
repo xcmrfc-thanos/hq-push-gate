@@ -104,6 +104,7 @@ migrate-verify:
 	bash scripts/migrate/apply.sh --target all --verify
 release-check:
 	python3 scripts/migrate/verify_migrations.py
+	python3 scripts/docs/check-links.py
 	bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
 
 ## 选股数据宽表日常同步（基本面/资金流/概念 + 收盘技术指标）
