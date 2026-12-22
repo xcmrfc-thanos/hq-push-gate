@@ -303,3 +303,115 @@ func TestSnapshotFailedPrimaryProbeResetsFallbackTimer(t *testing.T) {
 		t.Fatalf("expected primary probe first, got %v", seen)
 	}
 }
+
+func TestSnapshotPrimaryProbeClientTimeoutResetsFallbackAndUsesBackup(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	primaryRequests := 0
+	now := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	c := newClientWith(rtFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen = append(seen, r.URL.Host)
+		isPrimary := r.URL.Host == hosts[0]
+		if isPrimary {
+			primaryRequests++
+			n := primaryRequests
+			mu.Unlock()
+			if n == 1 {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			// 模拟 http.Client.Timeout：请求上下文到期，但调用方 ctx 仍有效。
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		mu.Unlock()
+		return respJSON(snapshotOK)
+	}))
+	c.now = func() time.Time { return now }
+	c.http.Timeout = 20 * time.Millisecond
+
+	ctx := context.Background()
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("initial fallback snapshot: %v", err)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（备源）", got)
+	}
+
+	// 超过探活间隔后主域探活发生 client timeout：应视为普通失败，重置 fallbackSince 并回退备源。
+	now = now.Add(fallbackProbeInterval + time.Second)
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); err != nil {
+		t.Fatalf("client timeout should fall back to backup, got err: %v", err)
+	}
+	mu.Lock()
+	gotPrimary := primaryRequests
+	gotSeen := append([]string(nil), seen...)
+	mu.Unlock()
+	if gotPrimary != 2 {
+		t.Fatalf("primaryRequests=%d want 2（探活一次）", gotPrimary)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（探活超时后留在备源）", got)
+	}
+	if got := time.Unix(0, c.fallbackSince.Load()); !got.Equal(now) {
+		t.Fatalf("fallbackSince=%v want %v（client timeout 后应重置）", got, now)
+	}
+	if len(gotSeen) == 0 || gotSeen[0] != hosts[0] {
+		t.Fatalf("expected primary probe first, got %v", gotSeen)
+	}
+}
+
+func TestSnapshotCallerCancelDuringPrimaryProbeDoesNotResetFallback(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	primaryRequests := 0
+	now := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	c := newClientWith(rtFunc(func(r *http.Request) (*http.Response, error) {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		seen = append(seen, r.URL.Host)
+		isPrimary := r.URL.Host == hosts[0]
+		if isPrimary {
+			primaryRequests++
+		}
+		mu.Unlock()
+		if isPrimary {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return respJSON(snapshotOK)
+	}))
+	c.now = func() time.Time { return now }
+
+	if _, _, err := c.Snapshot(context.Background(), []string{"600000"}); err != nil {
+		t.Fatalf("initial fallback snapshot: %v", err)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（备源）", got)
+	}
+	oldSince := c.fallbackSince.Load()
+
+	mu.Lock()
+	seen = nil
+	mu.Unlock()
+	now = now.Add(fallbackProbeInterval + time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := c.Snapshot(ctx, []string{"600000"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("caller cancel should return context.Canceled, got %v", err)
+	}
+	if got := c.fallbackSince.Load(); got != oldSince {
+		t.Fatalf("caller cancel must not reset fallbackSince, got %d want %d", got, oldSince)
+	}
+	if got := c.active.Load(); got != 1 {
+		t.Fatalf("active=%d want 1（调用方取消不应切换镜像）", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, h := range seen {
+		if h == hosts[1] {
+			t.Fatalf("caller cancel must not fall back to backup, seen %v", seen)
+		}
+	}
+}

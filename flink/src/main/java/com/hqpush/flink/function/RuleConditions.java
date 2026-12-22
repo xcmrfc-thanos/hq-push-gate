@@ -241,7 +241,8 @@ public final class RuleConditions {
     }
 
     /**
-     * 按市场时区的叠加生命周期校验：CRYPTO 恒开市；其余市场周末拒绝（SATURDAY/SUNDAY false），
+     * 按市场时区的叠加生命周期校验：CRYPTO 恒开市；其余市场仅在显式 open/close session
+     * 时于周末拒绝（SATURDAY/SUNDAY false），session=all（默认）周末放行以支持压测/模拟。
      * A_SHARE=Asia/Shanghai、HK=Asia/Hong_Kong、US=America/New_York。
      */
     public static boolean withinOverlayLifecycle(
@@ -261,11 +262,11 @@ public final class RuleConditions {
             return true; // CRYPTO 恒开市
         }
         ZonedDateTime zdt = Instant.ofEpochMilli(tsMs).atZone(zone);
+        String session = c.path("session").asText("all");
         DayOfWeek dow = zdt.getDayOfWeek();
-        if (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY) {
+        if (!"all".equals(session) && (dow == DayOfWeek.SATURDAY || dow == DayOfWeek.SUNDAY)) {
             return false;
         }
-        String session = c.path("session").asText("all");
         LocalTime t = zdt.toLocalTime();
         if ("open".equals(session)) {
             return !t.isBefore(LocalTime.of(9, 25)) && !t.isAfter(LocalTime.of(11, 35));

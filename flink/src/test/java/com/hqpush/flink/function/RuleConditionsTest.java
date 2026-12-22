@@ -187,13 +187,22 @@ class RuleConditionsTest {
     void overlayLifecycleWeekendAndMarketTimezone() throws Exception {
         // 2026-12-19（周六）12:00 UTC：A_SHARE/HK 20:00、US 07:00 均为周六
         long saturday = java.time.Instant.parse("2026-12-19T12:00:00Z").toEpochMilli();
-        // 非 CRYPTO 市场周末拒绝
+        // 显式 open/close session：非 CRYPTO 市场周末拒绝
         assertFalse(RuleConditions.withinOverlayLifecycle(
                 cond("{\"session\":\"open\"}"), saturday, false, "A_SHARE"));
         assertFalse(RuleConditions.withinOverlayLifecycle(
-                cond("{\"session\":\"all\"}"), saturday, false, "HK"));
+                cond("{\"session\":\"open\"}"), saturday, false, "HK"));
         assertFalse(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"close\"}"), saturday, false, "US"));
+        // session=all：支持周末压测/模拟，各市场均放行
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"all\"}"), saturday, false, "A_SHARE"));
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{\"session\":\"all\"}"), saturday, false, "HK"));
+        assertTrue(RuleConditions.withinOverlayLifecycle(
                 cond("{\"session\":\"all\"}"), saturday, false, "US"));
+        assertTrue(RuleConditions.withinOverlayLifecycle(
+                cond("{}"), saturday, false, "A_SHARE"));
         // CRYPTO 恒开市
         assertTrue(RuleConditions.withinOverlayLifecycle(
                 cond("{\"session\":\"open\"}"), saturday, false, "CRYPTO"));

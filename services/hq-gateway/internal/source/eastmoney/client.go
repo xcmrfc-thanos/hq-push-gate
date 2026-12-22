@@ -5,7 +5,6 @@ package eastmoney
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -234,7 +233,9 @@ func (c *Client) doMirror(ctx context.Context, path, rawQuery string) ([]byte, e
 				}
 				return body, nil
 			}
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// 仅调用方主动取消/超时才早退；http.Client.Timeout 触发的 context.DeadlineExceeded
+			// 属于普通探活失败，不能跳过重置计时器与后续备源逻辑。
+			if ctx.Err() != nil {
 				return nil, err
 			}
 			// 主域探活失败也重置计时器：避免 5 分钟后每次请求都重复撞挂掉的主域多等 4s 超时。
@@ -264,7 +265,8 @@ func (c *Client) doMirror(ctx context.Context, path, rawQuery string) ([]byte, e
 			return body, nil
 		}
 		lastErr = err
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		// 仅调用方主动取消/超时早退；单次 HTTP client timeout 继续尝试其余镜像。
+		if ctx.Err() != nil {
 			return nil, err
 		}
 	}

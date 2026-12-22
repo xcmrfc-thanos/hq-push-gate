@@ -116,6 +116,25 @@ func main() {
 	log.Info("ingest-worker stopped")
 }
 
+// deadLetterWriter 抽象死信投递，便于单测验证毒丸消息顺序与失败分支。
+type deadLetterWriter interface {
+	DeadLetter(ctx context.Context, sourceTopic string, orig kafka.Message, reason error)
+}
+
+// handlePoisonMessage 处理无法解码的毒丸消息：先 Flush 当前 batcher（同分区更早的有效消息），
+// 只有 Flush 成功后才投递 DLQ 并提交该毒丸消息的 offset；Flush 失败时不投递也不提交，返回 false。
+func handlePoisonMessage(ctx context.Context, sourceTopic string, m kafka.Message, decodeErr error,
+	flush func(context.Context) bool, dlq deadLetterWriter, commit func([]kafka.Message)) bool {
+	if !flush(ctx) {
+		return false
+	}
+	dlq.DeadLetter(ctx, sourceTopic, m, decodeErr)
+	if commit != nil {
+		commit([]kafka.Message{m})
+	}
+	return true
+}
+
 // runTickIngest tick_raw → ClickHouse 主消费链路（由 WaitGroup 管理，退出时执行最终 Flush）。
 func runTickIngest(ctx context.Context, cfg config.Config, holder *ckHolder, ckBreaker *resilience.Breaker,
 	deadWriter *kafkax.Writer, log *slog.Logger,
@@ -174,8 +193,11 @@ func runTickIngest(ctx context.Context, cfg config.Config, holder *ckHolder, ckB
 		var t hqv1.Tick
 		if err := proto.Unmarshal(m.Value, &t); err != nil {
 			log.Error("bad tick payload", "err", err)
-			deadWriter.DeadLetter(ctx, contract.TopicTickRaw, m, err)
-			_ = reader.CommitMessages(context.Background(), m)
+			if !handlePoisonMessage(ctx, contract.TopicTickRaw, m, err,
+				func(fctx context.Context) bool { return tickWriter.FlushWithRetry(fctx, commit) },
+				deadWriter, commit) {
+				break
+			}
 			continue
 		}
 		msgCtx := traceCtx(ctx, m, t.GetTraceId())
@@ -306,8 +328,11 @@ func runKlineArchive(ctx context.Context, cfg config.Config, holder *ckHolder, d
 		var k hqv1.Kline
 		if err := proto.Unmarshal(m.Value, &k); err != nil {
 			log.Error("bad snapshot_kline payload", "err", err)
-			deadWriter.DeadLetter(ctx, contract.TopicSnapshotKline, m, err)
-			_ = reader.CommitMessages(context.Background(), m)
+			if !handlePoisonMessage(ctx, contract.TopicSnapshotKline, m, err,
+				func(fctx context.Context) bool { return b.FlushWithRetry(fctx, commit) },
+				deadWriter, commit) {
+				break
+			}
 			continue
 		}
 		msgCtx := traceCtx(ctx, m, k.GetTraceId())
@@ -369,8 +394,11 @@ func runAlertArchive(ctx context.Context, cfg config.Config, doris *repository.D
 		var evt hqv1.AlertEvent
 		if err := proto.Unmarshal(m.Value, &evt); err != nil {
 			log.Error("bad alert_event payload", "err", err)
-			deadWriter.DeadLetter(ctx, contract.TopicAlertEvent, m, err)
-			_ = reader.CommitMessages(context.Background(), m)
+			if !handlePoisonMessage(ctx, contract.TopicAlertEvent, m, err,
+				func(fctx context.Context) bool { return b.FlushWithRetry(fctx, commit) },
+				deadWriter, commit) {
+				break
+			}
 			continue
 		}
 		msgCtx := traceCtx(ctx, m, evt.GetTraceId())
