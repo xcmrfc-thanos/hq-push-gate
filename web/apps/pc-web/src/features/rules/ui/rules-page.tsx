@@ -1,12 +1,15 @@
-import { type AlertRule, describeCondition, MARKETS, marketLabel, type WebhookEndpointView } from "@hq/shared";
+import { type AlertRule, type DryRunRuleResp, MARKETS, marketLabel, type WebhookEndpointView } from "@hq/shared";
 import { useQuery } from "@tanstack/react-query";
 import {
   AutoComplete,
   Button,
   Card,
+  Checkbox,
+  Descriptions,
   Empty,
   Form,
   InputNumber,
+  Modal,
   Popconfirm,
   Radio,
   Select,
@@ -20,11 +23,21 @@ import { useDeferredValue, useMemo, useState } from "react";
 import { useHookEndpoints } from "@/features/hooks";
 import { api } from "@/shared/api";
 import { useNotify } from "@/shared/ui/notify";
-import { useCreateRule, useDeleteRule, useRules, useUpdateRule, useUpdateRuleStatus } from "../api/rules";
 import {
+  useBatchToggleRules,
+  useCreateRule,
+  useDeleteRule,
+  useDryRunRule,
+  useRules,
+  useUpdateRule,
+  useUpdateRuleStatus,
+} from "../api/rules";
+import {
+  buildDryRunInput,
   buildRulePayload,
   COMPOSITE_LEAF_OPTIONS,
   type CompositeLeafKind,
+  describeRuleCondition,
   PCT_DIRECTION_OPTIONS,
   parseRuleToForm,
   RULE_CONDITION_OPTIONS,
@@ -155,6 +168,44 @@ function ConditionFields({
           </Form.Item>
         </>
       );
+    case "AMPLITUDE_ABOVE":
+      return (
+        <Form.Item
+          name={fieldName(prefix, "threshold")}
+          rules={[
+            { required: true, message: "请输入振幅阈值" },
+            {
+              validator: (_, v) =>
+                v == null || (v > 0 && v <= 100)
+                  ? Promise.resolve()
+                  : Promise.reject(new Error("振幅阈值需在 (0, 100] 内")),
+            },
+          ]}
+        >
+          <InputNumber placeholder="振幅阈值(%)" min={0} max={100} style={{ width: 140 }} />
+        </Form.Item>
+      );
+    case "LIMIT_UP":
+      return (
+        <>
+          <Form.Item
+            name={fieldName(prefix, "threshold")}
+            rules={[
+              {
+                validator: (_, v) =>
+                  v == null || (v > 0 && v <= 100)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("涨停阈值需在 (0, 100] 内")),
+              },
+            ]}
+          >
+            <InputNumber placeholder="涨停阈值(%) 默认 9.8" min={0} max={100} style={{ width: 170 }} />
+          </Form.Item>
+          <Form.Item name={fieldName(prefix, "st")} valuePropName="checked" style={{ marginBottom: 0 }}>
+            <Checkbox>ST（5% 涨停）</Checkbox>
+          </Form.Item>
+        </>
+      );
     default:
       return null;
   }
@@ -222,7 +273,12 @@ export function RulesPage() {
   const update = useUpdateRule();
   const updateStatus = useUpdateRuleStatus();
   const remove = useDeleteRule();
+  const batchToggle = useBatchToggleRules();
+  const dryRun = useDryRunRule();
   const [editing, setEditing] = useState<AlertRule | null>(null);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [dryRunTarget, setDryRunTarget] = useState<AlertRule | null>(null);
+  const [dryRunResult, setDryRunResult] = useState<DryRunRuleResp | null>(null);
   const [symbolKeyword, setSymbolKeyword] = useState("");
   const deferredKeyword = useDeferredValue(symbolKeyword.trim());
   const kind = Form.useWatch("kind", form);
@@ -253,6 +309,44 @@ export function RulesPage() {
     setEditing(rule);
     setSymbolKeyword("");
     form.setFieldsValue(parseRuleToForm(rule));
+  };
+
+  const startClone = (rule: AlertRule) => {
+    setEditing(null);
+    setSymbolKeyword("");
+    form.resetFields();
+    form.setFieldsValue(parseRuleToForm(rule));
+    notify.success("已克隆规则参数，修改后点击新增保存");
+  };
+
+  const startDryRun = (rule: AlertRule) => {
+    setDryRunTarget(rule);
+    setDryRunResult(null);
+    dryRun.mutate(buildDryRunInput(rule), {
+      onSuccess: (res) => setDryRunResult(res),
+      onError: (e) => {
+        setDryRunTarget(null);
+        notify.error(e);
+      },
+    });
+  };
+
+  const toggleBatch = (status: number) => {
+    if (selectedRowKeys.length === 0) return;
+    if (selectedRowKeys.length > 50) {
+      notify.warning("单次批量操作最多 50 条规则");
+      return;
+    }
+    batchToggle.mutate(
+      { ids: selectedRowKeys, status },
+      {
+        onSuccess: (res) => {
+          notify.success(`已${status === 1 ? "启用" : "暂停"} ${res.updated} 条规则`);
+          setSelectedRowKeys([]);
+        },
+        onError: (e) => notify.error(e),
+      },
+    );
   };
 
   const onSubmit = (v: RuleFormValues) => {
@@ -371,8 +465,22 @@ export function RulesPage() {
         </Button>
       </Form>
 
+      <Space style={{ marginBottom: 8 }} wrap>
+        <Button disabled={selectedRowKeys.length === 0} loading={batchToggle.isPending} onClick={() => toggleBatch(1)}>
+          批量启用
+        </Button>
+        <Button disabled={selectedRowKeys.length === 0} loading={batchToggle.isPending} onClick={() => toggleBatch(0)}>
+          批量暂停
+        </Button>
+        <Typography.Text type="secondary">已选 {selectedRowKeys.length} 条</Typography.Text>
+      </Space>
+
       <Table<AlertRule>
         rowKey="id"
+        rowSelection={{
+          selectedRowKeys,
+          onChange: (keys) => setSelectedRowKeys(keys.map((k) => String(k))),
+        }}
         size="middle"
         loading={rules.isPending}
         pagination={{
@@ -403,14 +511,7 @@ export function RulesPage() {
             title: "条件",
             dataIndex: "condition",
             ellipsis: true,
-            render: (c: string, r) => {
-              try {
-                // 规则侧 type 在 ruleType 字段，条件 JSON 无 type（docs/04 RuleMsg 契约）
-                return describeCondition({ type: r.ruleType, ...JSON.parse(c) });
-              } catch {
-                return c;
-              }
-            },
+            render: (_: string, r) => describeRuleCondition(r),
           },
           {
             title: "绑定端点",
@@ -439,11 +540,21 @@ export function RulesPage() {
           },
           {
             title: "操作",
-            width: 150,
+            width: 320,
             render: (_, r) => (
-              <Space size={4}>
+              <Space size={4} wrap>
                 <Button size="small" onClick={() => startEdit(r)}>
                   编辑
+                </Button>
+                <Button size="small" onClick={() => startClone(r)}>
+                  克隆
+                </Button>
+                <Button
+                  size="small"
+                  loading={dryRun.isPending && dryRunTarget?.id === r.id}
+                  onClick={() => startDryRun(r)}
+                >
+                  试跑 Dry-Run
                 </Button>
                 <Popconfirm
                   title="删除该规则？"
@@ -466,6 +577,41 @@ export function RulesPage() {
           },
         ]}
       />
+
+      <Modal
+        title={`规则试跑 · ${dryRunTarget?.symbol ?? ""}`}
+        open={dryRunTarget !== null}
+        onCancel={() => setDryRunTarget(null)}
+        footer={<Button onClick={() => setDryRunTarget(null)}>关闭</Button>}
+      >
+        {dryRunTarget && (
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            <Descriptions size="small" column={1} bordered>
+              <Descriptions.Item label="规则条件">{describeRuleCondition(dryRunTarget)}</Descriptions.Item>
+              <Descriptions.Item label="是否立即命中">
+                {dryRunResult ? (
+                  <Tag color={dryRunResult.matched ? "green" : "default"}>
+                    {dryRunResult.matched ? "立即命中" : "未命中"}
+                  </Tag>
+                ) : (
+                  "试跑中..."
+                )}
+              </Descriptions.Item>
+            </Descriptions>
+            {dryRunResult && (
+              <Descriptions size="small" column={2} bordered title="当前实时快照 vs 阈值">
+                <Descriptions.Item label="当前价">{dryRunResult.currentPrice}</Descriptions.Item>
+                <Descriptions.Item label="当前涨跌幅">{dryRunResult.currentPct}%</Descriptions.Item>
+                <Descriptions.Item label="当前成交量">{dryRunResult.currentVolume}</Descriptions.Item>
+                <Descriptions.Item label="当前成交额">{dryRunResult.currentAmount}</Descriptions.Item>
+                <Descriptions.Item label="评估原因" span={2}>
+                  {dryRunResult.reason || "-"}
+                </Descriptions.Item>
+              </Descriptions>
+            )}
+          </Space>
+        )}
+      </Modal>
     </Card>
   );
 }

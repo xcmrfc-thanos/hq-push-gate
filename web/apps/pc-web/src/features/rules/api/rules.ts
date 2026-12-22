@@ -1,6 +1,6 @@
-import type { AlertRule } from "@hq/shared";
+import type { AlertRule, DryRunRuleInput } from "@hq/shared";
 import { queryKeys, rulesQuery, useInvalidatingMutation } from "@hq/web-core";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/shared/api";
 
 export const useRules = () => useQuery(rulesQuery(api));
@@ -21,3 +21,11 @@ export const useUpdateRuleStatus = () =>
   );
 
 export const useDeleteRule = () => useInvalidatingMutation((id: string) => api.deleteRule(id), [queryKeys.rules()]);
+
+export const useDryRunRule = () => useMutation({ mutationFn: (input: DryRunRuleInput) => api.dryRunRule(input) });
+
+export const useBatchToggleRules = () =>
+  useInvalidatingMutation(
+    ({ ids, status }: { ids: string[]; status: number }) => api.batchToggleRules(ids, status),
+    [queryKeys.rules()],
+  );

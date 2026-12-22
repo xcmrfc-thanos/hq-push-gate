@@ -1,4 +1,4 @@
-import type { AlertRule, QuoteSearchItem } from "@hq/shared";
+import { type AlertRule, type DryRunRuleInput, describeCondition, type QuoteSearchItem } from "@hq/shared";
 
 /** 表单可选的全部实时规则条件类型（docs/14 P1-2 + ADR-042 schema v2）。 */
 export type RuleConditionKind =
@@ -10,6 +10,8 @@ export type RuleConditionKind =
   | "VOLUME_BELOW"
   | "AMOUNT_ABOVE"
   | "PCT_RANGE"
+  | "AMPLITUDE_ABOVE"
+  | "LIMIT_UP"
   | "COMPOSITE";
 
 export type CompositeLeafKind = Exclude<RuleConditionKind, "COMPOSITE">;
@@ -25,6 +27,8 @@ export const RULE_CONDITION_OPTIONS: { value: RuleConditionKind; label: string }
   { value: "VOLUME_BELOW", label: "成交量 <" },
   { value: "AMOUNT_ABOVE", label: "成交额 >" },
   { value: "PCT_RANGE", label: "涨跌幅区间" },
+  { value: "AMPLITUDE_ABOVE", label: "振幅 ≥" },
+  { value: "LIMIT_UP", label: "涨停" },
   { value: "COMPOSITE", label: "组合条件（且/或）" },
 ];
 
@@ -47,6 +51,7 @@ export interface CompositeLeafForm {
   lowPct?: number;
   highPct?: number;
   direction?: PctDirection;
+  st?: boolean;
 }
 
 export interface RuleFormValues {
@@ -60,6 +65,7 @@ export interface RuleFormValues {
   lowPct?: number;
   highPct?: number;
   direction?: PctDirection;
+  st?: boolean;
   compositeMode?: "all" | "any";
   compositeItems?: CompositeLeafForm[];
   cooldownSec?: number;
@@ -100,6 +106,13 @@ function leafToCondition(leaf: CompositeLeafForm): Record<string, unknown> {
       if (leaf.direction) out.direction = leaf.direction;
       return out;
     }
+    case "AMPLITUDE_ABOVE":
+      return { type: kind, threshold: leaf.threshold };
+    case "LIMIT_UP": {
+      const out: Record<string, unknown> = { type: kind, threshold: leaf.threshold ?? 9.8 };
+      if (leaf.st === true) out.st = true;
+      return out;
+    }
   }
 }
 
@@ -129,6 +142,16 @@ export function toRuleInput(v: RuleFormValues): ConditionPair {
         high_pct: v.highPct,
       };
       if (v.direction) condition.direction = v.direction;
+      return { ruleType: "INDICATOR", condition };
+    }
+    case "AMPLITUDE_ABOVE":
+      return {
+        ruleType: "INDICATOR",
+        condition: { indicator: "AMPLITUDE", op: ">", value: v.threshold },
+      };
+    case "LIMIT_UP": {
+      const condition: Record<string, unknown> = { indicator: "LIMIT_UP", threshold: v.threshold ?? 9.8 };
+      if (v.st === true) condition.st = true;
       return { ruleType: "INDICATOR", condition };
     }
     case "COMPOSITE": {
@@ -173,6 +196,14 @@ function parseLeaf(raw: unknown): CompositeLeafForm | null {
         lowPct: asNumber(c.low_pct),
         highPct: asNumber(c.high_pct),
         direction: asDirection(c.direction),
+      };
+    case "AMPLITUDE_ABOVE":
+      return { kind: "AMPLITUDE_ABOVE", threshold: asNumber(c.threshold ?? c.value) };
+    case "LIMIT_UP":
+      return {
+        kind: "LIMIT_UP",
+        threshold: asNumber(c.threshold ?? c.value),
+        st: c.st === true ? true : undefined,
       };
     default:
       return null;
@@ -225,6 +256,17 @@ export function parseRuleToForm(rule: AlertRule): RuleFormValues {
       direction: asDirection(cond.direction),
     };
   }
+  if (ruleType === "AMPLITUDE_ABOVE") {
+    return { ...base, kind: "AMPLITUDE_ABOVE", threshold: asNumber(cond.threshold ?? cond.value) };
+  }
+  if (ruleType === "LIMIT_UP") {
+    return {
+      ...base,
+      kind: "LIMIT_UP",
+      threshold: asNumber(cond.threshold ?? cond.value),
+      st: cond.st === true ? true : undefined,
+    };
+  }
   if (ruleType === "INDICATOR") {
     const indicator = typeof cond.indicator === "string" ? cond.indicator : "";
     if (indicator === "VOLUME") {
@@ -244,6 +286,17 @@ export function parseRuleToForm(rule: AlertRule): RuleFormValues {
         lowPct: asNumber(cond.low_pct),
         highPct: asNumber(cond.high_pct),
         direction: asDirection(cond.direction),
+      };
+    }
+    if (indicator === "AMPLITUDE") {
+      return { ...base, kind: "AMPLITUDE_ABOVE", threshold: asNumber(cond.value ?? cond.threshold) };
+    }
+    if (indicator === "LIMIT_UP") {
+      return {
+        ...base,
+        kind: "LIMIT_UP",
+        threshold: asNumber(cond.threshold ?? cond.value),
+        st: cond.st === true ? true : undefined,
       };
     }
     if (indicator === "COMPOSITE") {
@@ -293,6 +346,39 @@ export function buildRulePayload(values: RuleFormValues, editing?: AlertRule | n
     ...(editing?.version != null ? { version: editing.version } : {}),
     endpointIds,
     endpointIdsJson: JSON.stringify(endpointIds),
+  };
+}
+
+/** 规则条件中文化：兼容 INDICATOR 包装的振幅/涨停条件，未知形状回退原文。 */
+export function describeRuleCondition(rule: AlertRule): string {
+  let cond: Record<string, unknown>;
+  try {
+    cond = asRecord(JSON.parse(rule.condition));
+  } catch {
+    return rule.condition;
+  }
+  if (rule.ruleType === "INDICATOR") {
+    if (cond.indicator === "AMPLITUDE") {
+      return describeCondition({ type: "AMPLITUDE_ABOVE", threshold: cond.value ?? cond.threshold });
+    }
+    if (cond.indicator === "LIMIT_UP") {
+      return describeCondition({
+        type: "LIMIT_UP",
+        threshold: cond.threshold ?? cond.value,
+        ...(cond.st === true ? { st: true } : {}),
+      });
+    }
+  }
+  return describeCondition({ type: rule.ruleType, ...cond });
+}
+
+/** 规则 → Dry-Run 试跑入参（严格对齐冻结契约字段）。 */
+export function buildDryRunInput(rule: AlertRule): DryRunRuleInput {
+  return {
+    market: rule.market,
+    symbol: rule.symbol,
+    ruleType: rule.ruleType,
+    condition: rule.condition,
   };
 }
 

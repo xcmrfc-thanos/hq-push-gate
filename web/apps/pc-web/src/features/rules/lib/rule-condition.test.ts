@@ -1,9 +1,12 @@
 import type { AlertRule } from "@hq/shared";
 import { describe, expect, it } from "vitest";
 import {
+  buildDryRunInput,
   buildRulePayload,
+  describeRuleCondition,
   parseRuleEndpointIds,
   parseRuleToForm,
+  RULE_CONDITION_OPTIONS,
   type RuleFormValues,
   toRuleInput,
   toSymbolOptions,
@@ -171,5 +174,114 @@ describe("toSymbolOptions", () => {
       { value: "600519", label: "600519 贵州茅台" },
       { value: "00700", label: "00700 腾讯控股" },
     ]);
+  });
+});
+
+describe("新增条件类型 AMPLITUDE_ABOVE / LIMIT_UP", () => {
+  it("选项列表包含振幅与涨停", () => {
+    const values = RULE_CONDITION_OPTIONS.map((o) => o.value);
+    expect(values).toContain("AMPLITUDE_ABOVE");
+    expect(values).toContain("LIMIT_UP");
+  });
+
+  it("toRuleInput 生成 INDICATOR 形态（对齐共享契约）", () => {
+    expect(toRuleInput({ ...base, kind: "AMPLITUDE_ABOVE", threshold: 5.5 })).toEqual({
+      ruleType: "INDICATOR",
+      condition: { indicator: "AMPLITUDE", op: ">", value: 5.5 },
+    });
+    expect(toRuleInput({ ...base, kind: "LIMIT_UP", threshold: undefined })).toEqual({
+      ruleType: "INDICATOR",
+      condition: { indicator: "LIMIT_UP", threshold: 9.8 },
+    });
+    expect(toRuleInput({ ...base, kind: "LIMIT_UP", threshold: 4.8, st: true })).toEqual({
+      ruleType: "INDICATOR",
+      condition: { indicator: "LIMIT_UP", threshold: 4.8, st: true },
+    });
+  });
+
+  it("parseRuleToForm 可回显 INDICATOR 包装的振幅/涨停", () => {
+    const amp = parseRuleToForm({
+      market: "A_SHARE",
+      symbol: "600519",
+      ruleType: "INDICATOR",
+      condition: '{"indicator":"AMPLITUDE","op":">","value":5.5}',
+      cooldownSec: 60,
+      status: 1,
+    });
+    expect(amp.kind).toBe("AMPLITUDE_ABOVE");
+    expect(amp.threshold).toBe(5.5);
+
+    const limitUp = parseRuleToForm({
+      market: "A_SHARE",
+      symbol: "000001",
+      ruleType: "INDICATOR",
+      condition: '{"indicator":"LIMIT_UP","threshold":4.8,"st":true}',
+      cooldownSec: 60,
+      status: 1,
+    });
+    expect(limitUp.kind).toBe("LIMIT_UP");
+    expect(limitUp.threshold).toBe(4.8);
+    expect(limitUp.st).toBe(true);
+  });
+
+  it("COMPOSITE 支持振幅/涨停叶子条件", () => {
+    expect(
+      toRuleInput({
+        ...base,
+        kind: "COMPOSITE",
+        compositeMode: "all",
+        compositeItems: [
+          { kind: "AMPLITUDE_ABOVE", threshold: 6 },
+          { kind: "LIMIT_UP", threshold: 9.8, st: true },
+        ],
+      }),
+    ).toEqual({
+      ruleType: "INDICATOR",
+      condition: {
+        indicator: "COMPOSITE",
+        all: [
+          { type: "AMPLITUDE_ABOVE", threshold: 6 },
+          { type: "LIMIT_UP", threshold: 9.8, st: true },
+        ],
+      },
+    });
+  });
+
+  it("describeRuleCondition 中文化新条件", () => {
+    const amp: AlertRule = {
+      market: "A_SHARE",
+      symbol: "600519",
+      ruleType: "INDICATOR",
+      condition: '{"indicator":"AMPLITUDE","op":">","value":5.5}',
+      cooldownSec: 60,
+      status: 1,
+    };
+    expect(describeRuleCondition(amp)).toBe("振幅 ≥ 5.5%");
+    expect(
+      describeRuleCondition({
+        ...amp,
+        condition: '{"indicator":"LIMIT_UP","threshold":9.8}',
+      }),
+    ).toContain("涨停");
+  });
+});
+
+describe("buildDryRunInput", () => {
+  it("严格透传冻结契约字段", () => {
+    const rule: AlertRule = {
+      id: "r1",
+      market: "A_SHARE",
+      symbol: "600519",
+      ruleType: "INDICATOR",
+      condition: '{"indicator":"LIMIT_UP","threshold":9.8}',
+      cooldownSec: 60,
+      status: 1,
+    };
+    expect(buildDryRunInput(rule)).toEqual({
+      market: "A_SHARE",
+      symbol: "600519",
+      ruleType: "INDICATOR",
+      condition: '{"indicator":"LIMIT_UP","threshold":9.8}',
+    });
   });
 });
