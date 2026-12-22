@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/hqpush/gate/scripts/bench/tick-source/internal/config"
 	"github.com/hqpush/gate/packages/obs"
+	"github.com/hqpush/gate/scripts/bench/tick-source/internal/config"
 )
 
 type tick struct {
