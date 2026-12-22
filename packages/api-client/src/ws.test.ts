@@ -245,6 +245,105 @@ describe("QuoteSocket", () => {
     expect(FakeWS.instances.length).toBe(n);
   });
 
+  it("断网期间连续快速断线不触发 onAuthFailure，按普通退避重连", () => {
+    const onAuthFailure = vi.fn(async () => null);
+    const states: string[] = [];
+    const socket = new QuoteSocket(
+      "ws://gw.test/ws",
+      { onStateChange: (s) => states.push(s) },
+      {
+        onAuthFailure,
+        isOnline: () => false,
+        createSocket: (u) => new FakeWS(u) as unknown as WebSocket,
+        random: () => 0,
+      },
+    );
+    socket.open();
+    FakeWS.instances[0].close();
+    vi.advanceTimersByTime(600);
+    expect(FakeWS.instances.length).toBe(2);
+    FakeWS.instances[1].close();
+    expect(onAuthFailure).not.toHaveBeenCalled();
+    expect(socket.getState()).toBe("closed");
+    expect(states).not.toContain("auth_expired");
+    vi.advanceTimersByTime(5000);
+    expect(FakeWS.instances.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("onAuthFailure 抛网络异常时不进入 auth_expired，按退避继续重连", async () => {
+    const onAuthFailure = vi.fn(async () => {
+      throw new TypeError("network down");
+    });
+    const states: string[] = [];
+    const socket = new QuoteSocket(
+      "ws://gw.test/ws",
+      { onStateChange: (s) => states.push(s) },
+      { onAuthFailure, createSocket: (u) => new FakeWS(u) as unknown as WebSocket, random: () => 0 },
+    );
+    socket.open();
+    FakeWS.instances[0].close();
+    vi.advanceTimersByTime(600);
+    FakeWS.instances[1].close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    expect(socket.getState()).toBe("closed");
+    expect(states).not.toContain("auth_expired");
+    const before = FakeWS.instances.length;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(FakeWS.instances.length).toBe(before);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(FakeWS.instances.length).toBe(before + 1);
+  });
+
+  it("持续 error 401 帧按指数退避受控重试，超过上限停在 auth_expired，无 0ms 紧循环", async () => {
+    let seq = 0;
+    const onAuthFailure = vi.fn(async () => `tk_retry_${++seq}`);
+    const socket = new QuoteSocket(
+      "ws://gw.test/ws",
+      {},
+      { onAuthFailure, createSocket: (u) => new FakeWS(u) as unknown as WebSocket, random: () => 0 },
+    );
+    socket.open();
+    FakeWS.instances[0].serverOpen();
+    FakeWS.instances[0].serverPush({ type: "error", data: { code: 40101, msg: "token expired" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    // 不会在 0ms 立即重连：首个退避窗口 1000ms
+    expect(FakeWS.instances.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(FakeWS.instances.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWS.instances.length).toBe(2);
+
+    FakeWS.instances[1].serverOpen();
+    FakeWS.instances[1].serverPush({ type: "error", data: { code: 40101, msg: "token expired" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuthFailure).toHaveBeenCalledTimes(2);
+    expect(FakeWS.instances.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(FakeWS.instances.length).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWS.instances.length).toBe(3);
+
+    FakeWS.instances[2].serverOpen();
+    FakeWS.instances[2].serverPush({ type: "error", data: { code: 40101, msg: "token expired" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuthFailure).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(FakeWS.instances.length).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWS.instances.length).toBe(4);
+
+    FakeWS.instances[3].serverOpen();
+    FakeWS.instances[3].serverPush({ type: "error", data: { code: 40101, msg: "token expired" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuthFailure).toHaveBeenCalledTimes(3);
+    expect(socket.getState()).toBe("auth_expired");
+    const n = FakeWS.instances.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeWS.instances.length).toBe(n);
+  });
+
   it("error 认证帧触发 onAuthFailure，非认证 error 帧仅回调 onError", async () => {
     const onError = vi.fn();
     const onAuthFailure = vi.fn(async () => null);

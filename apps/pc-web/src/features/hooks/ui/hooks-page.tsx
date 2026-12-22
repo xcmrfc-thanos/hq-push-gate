@@ -48,7 +48,12 @@ import {
   useUpdateHookEndpoint,
   useUpdateWebhookBindings,
 } from "../api/hooks";
-import { buildWebhookBindingPayload, validateHttpsHookUrl } from "../lib/forms";
+import {
+  buildWebhookBindingPayload,
+  type ImBindingFormValues,
+  isWebhookBindingFieldDirty,
+  validateHttpsHookUrl,
+} from "../lib/forms";
 
 const CHANNEL_LABEL: Record<string, string> = {
   webhook: "Webhook",
@@ -518,6 +523,11 @@ function OpenPlatformTab() {
 
   const cfg = devCfg.data;
   const plan = myPlan.data;
+  const imOriginal: ImBindingFormValues = {
+    feishu: plan?.feishuWebhook ?? "",
+    dingtalk: plan?.dingtalkWebhook ?? "",
+    channelDefault: plan?.channelDefault,
+  };
 
   useEffect(() => {
     if (!cfg) return;
@@ -674,12 +684,16 @@ function OpenPlatformTab() {
           onValuesChange={(changed: Record<string, unknown>) =>
             setImDirty((prev) => {
               const next = new Set(prev);
-              for (const k of Object.keys(changed)) next.add(k);
+              for (const [k, value] of Object.entries(changed)) {
+                const field = k as keyof ImBindingFormValues;
+                if (isWebhookBindingFieldDirty(field, value as string | undefined, imOriginal)) next.add(field);
+                else next.delete(field);
+              }
               return next;
             })
           }
           onFinish={(v) => {
-            const payload = buildWebhookBindingPayload(v, imDirty);
+            const payload = buildWebhookBindingPayload(v, imDirty, imOriginal);
             updateIM.mutate(payload, {
               onSuccess: () => {
                 setImDirty(new Set());

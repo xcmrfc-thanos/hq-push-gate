@@ -1,4 +1,4 @@
-import type { ApiClient } from "@hq/api-client";
+import { type ApiClient, ApiError } from "@hq/api-client";
 import type { AlertRecord, QuoteSnapshot } from "@hq/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRealtime } from "./realtime";
@@ -119,5 +119,42 @@ describe("createRealtime", () => {
     await connect();
     expect(api.wsTicket).toHaveBeenCalledTimes(1);
     expect(FakeWS.last.url).toBe("ws://gw.test/ws?token=tk_live");
+  });
+
+  it("换票遇到网络异常不判 auth_expired，按退避继续重连", async () => {
+    const { rt, api } = setup();
+    rt.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = FakeWS.last;
+    first.close();
+    await vi.advanceTimersByTimeAsync(600);
+    const second = FakeWS.last;
+    expect(second).not.toBe(first);
+    api.wsTicket.mockRejectedValueOnce(new TypeError("network down"));
+    second.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rt.store.getState().connection).toBe("closed");
+    const before = FakeWS.last;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(FakeWS.last).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(FakeWS.last).not.toBe(before);
+  });
+
+  it("换票接口明确 401 时停在 auth_expired 并停止重连", async () => {
+    const { rt, api } = setup();
+    rt.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = FakeWS.last;
+    first.close();
+    await vi.advanceTimersByTimeAsync(600);
+    const second = FakeWS.last;
+    api.wsTicket.mockRejectedValueOnce(new ApiError(401, 40101, "unauthorized"));
+    second.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rt.store.getState().connection).toBe("auth_expired");
+    const stopped = FakeWS.last;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeWS.last).toBe(stopped);
   });
 });

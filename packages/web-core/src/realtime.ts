@@ -1,6 +1,8 @@
 import {
   type ApiClient,
+  ApiError,
   DeliveryDeduper,
+  isUnauthorized,
   QuoteSocket,
   type QuoteSocketOptions,
   type SocketState,
@@ -143,12 +145,14 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     mergedOptions.getTicket = () => api.wsTicket().then((r) => r.ticket);
   }
   if (!mergedOptions.onAuthFailure && typeof api.wsTicket === "function") {
-    // 重新换票会通过 ApiClient 单飞换发 access token；失败返回 null 交由 QuoteSocket 停在 auth_expired
+    // 重新换票会通过 ApiClient 单飞换发 access token；仅明确 401/40101 视为认证失败返回 null，
+    // 网络断开/超时/5xx 抛回给 QuoteSocket 走普通退避重连，避免断网被误判 auth_expired
     mergedOptions.onAuthFailure = async () => {
       try {
         return (await api.wsTicket()).ticket;
-      } catch {
-        return null;
+      } catch (err) {
+        if (err instanceof ApiError && isUnauthorized(err.status, err.code)) return null;
+        throw err;
       }
     };
   }

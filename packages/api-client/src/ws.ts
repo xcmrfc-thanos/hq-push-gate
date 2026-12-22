@@ -24,8 +24,18 @@ export interface QuoteSocketOptions {
   random?: () => number;
   /** 一次性 WS 票据获取（返回 404 时降级为原 token 模式） */
   getTicket?: () => Promise<string>;
-  /** 连续快速断线/认证帧后刷新 token 或重新换票；返回 null 表示刷新失败并停止重连 */
+  /**
+   * 连续快速断线/认证帧后刷新 token 或重新换票：
+   * - 返回 token 字符串：继续连接；
+   * - 返回 null：确认认证失败，停止重连并切到 auth_expired；
+   * - 抛出异常：网络/临时错误，不判 auth_expired，交由普通退避重连。
+   */
   onAuthFailure?: () => Promise<string | null>;
+  /**
+   * 当前是否联网（默认读取 navigator.onLine）。断网期间的快速握手失败按普通断线退避重连，
+   * 不触发 onAuthFailure / auth_expired。
+   */
+  isOnline?: () => boolean;
 }
 
 /** ACK 发送速率：上行帧上限的一半（超限服务端直接断连，docs/04 §7） */
@@ -39,8 +49,16 @@ const SUB_FLUSH_MS = 50;
 const AUTH_CLOSE_WINDOW_MS = 2000;
 /** 超过 2.5 个心跳周期未收到任何合法服务端帧，判定半开僵尸连接 */
 const RECV_STALE_MS = WS_LIMITS.HEARTBEAT_SEC * 1000 * 2.5;
+/** 连续认证恢复上限：超过后停止自动重连并提示重新登录，避免 401 帧/快速断线紧循环 */
+const MAX_AUTH_RECOVERIES = 3;
 /** WebSocket.OPEN（不依赖全局 WebSocket，便于在非浏览器环境测试） */
 const WS_OPEN = 1;
+
+type AuthRecoveryTrigger = "rapid-close" | "error-frame";
+
+function defaultIsOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
 
 function isNotFound(err: unknown): boolean {
   return (
@@ -77,6 +95,7 @@ export class QuoteSocket {
   private readonly random: () => number;
   private readonly getTicket?: () => Promise<string>;
   private readonly onAuthFailure?: () => Promise<string | null>;
+  private readonly isOnline: () => boolean;
   private heartbeat?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private ackTimer?: ReturnType<typeof setInterval>;
@@ -90,6 +109,7 @@ export class QuoteSocket {
   private lastRecvAt = 0;
   private connectStartedAt = 0;
   private rapidCloseCount = 0;
+  private authRetries = 0;
   private authRecovering = false;
   private pendingToken: string | null = null;
   private connectSeq = 0;
@@ -103,6 +123,7 @@ export class QuoteSocket {
     this.random = options.random ?? Math.random;
     this.getTicket = options.getTicket;
     this.onAuthFailure = options.onAuthFailure;
+    this.isOnline = options.isOnline ?? defaultIsOnline;
   }
 
   /** 更新连接 token（换发后调用；下次重连生效，已建立的连接不受影响）。 */
@@ -123,6 +144,7 @@ export class QuoteSocket {
     if (!this.closedByUser) return;
     this.closedByUser = false;
     this.authRecovering = false;
+    this.authRetries = 0;
     this.rapidCloseCount = 0;
     this.hidden = this.doc?.visibilityState === "hidden";
     this.doc?.addEventListener("visibilitychange", this.onVisibility);
@@ -149,6 +171,7 @@ export class QuoteSocket {
     this.ackQueue.clear();
     this.attempt = 0;
     this.rapidCloseCount = 0;
+    this.authRetries = 0;
     this.lastRecvAt = 0;
   }
 
@@ -263,9 +286,16 @@ export class QuoteSocket {
       if (this.closedByUser) return;
       if (this.authRecovering) return;
       const rapid = Date.now() - this.connectStartedAt < AUTH_CLOSE_WINDOW_MS;
+      // 断网（浏览器离线）导致的快速失败按普通网络断线退避重连，不误判认证失败
+      if (rapid && !this.isOnline()) {
+        this.rapidCloseCount = 0;
+        this.setState("closed");
+        this.scheduleReconnect();
+        return;
+      }
       this.rapidCloseCount = rapid ? this.rapidCloseCount + 1 : 0;
       if (this.rapidCloseCount >= 2) {
-        this.beginAuthRecovery();
+        this.beginAuthRecovery("rapid-close");
         return;
       }
       this.setState("closed");
@@ -294,11 +324,14 @@ export class QuoteSocket {
     switch (msg.type) {
       case "pong":
       case "kline":
+        this.authRetries = 0;
         break;
       case "quote":
+        this.authRetries = 0;
         if (Array.isArray(msg.data)) this.cb.onQuotes?.(msg.data as QuotePush[]);
         break;
       case "alert": {
+        this.authRetries = 0;
         const a = msg.data as AlertPush | undefined;
         if (!a?.deliveryId) break;
         this.ack(a.deliveryId);
@@ -306,6 +339,7 @@ export class QuoteSocket {
         break;
       }
       case "sys": {
+        this.authRetries = 0;
         const sys = (msg.data ?? {}) as SysData;
         if (sys.code === "drain") {
           // 实例缩容：关闭当前连接，onclose 按 attempt=0 立即退避重连到其它实例
@@ -320,7 +354,7 @@ export class QuoteSocket {
       case "error": {
         const err = (msg.data ?? { code: 0, msg: "" }) as ErrorData;
         this.cb.onError?.(err);
-        if (isAuthErrorFrame(err)) this.beginAuthRecovery();
+        if (isAuthErrorFrame(err)) this.beginAuthRecovery("error-frame");
         break;
       }
       default:
@@ -328,43 +362,74 @@ export class QuoteSocket {
     }
   }
 
-  private beginAuthRecovery() {
+  private beginAuthRecovery(trigger: AuthRecoveryTrigger) {
     if (this.authRecovering || this.closedByUser) return;
+    this.authRetries++;
+    if (this.authRetries > MAX_AUTH_RECOVERIES) {
+      this.stopForAuthExpired();
+      return;
+    }
     this.authRecovering = true;
     const ws = this.ws;
     this.ws = null; // 摘除旧连接，onclose 不再触发普通重连
     this.clearTimers();
     this.syncedSymbols.clear();
     ws?.close();
-    void this.finishAuthRecovery();
+    void this.finishAuthRecovery(trigger);
   }
 
-  private async finishAuthRecovery() {
+  private async finishAuthRecovery(trigger: AuthRecoveryTrigger) {
     let next: string | null = null;
+    let transientFailure = false;
     try {
       next = this.onAuthFailure ? await this.onAuthFailure() : null;
     } catch {
-      next = null;
+      // 网络异常/超时不等于认证失败：不进入 auth_expired，回退普通退避重连
+      transientFailure = true;
     }
     if (this.closedByUser) {
       this.authRecovering = false;
       return;
     }
     this.authRecovering = false;
-    if (next) {
+    if (transientFailure) {
+      this.authRetries = Math.max(0, this.authRetries - 1);
       this.rapidCloseCount = 0;
-      this.attempt = 0;
-      if (!this.getTicket) this.token = next;
-      this.pendingToken = next;
-      this.connect();
+      this.setState("closed");
+      this.scheduleReconnect();
       return;
     }
-    // 刷新/换票失败：停止重连死循环并提示重新登录
+    if (next) {
+      this.rapidCloseCount = 0;
+      if (trigger === "rapid-close" && this.authRetries <= 1) {
+        this.attempt = 0;
+        if (!this.getTicket) this.token = next;
+        this.pendingToken = next;
+        this.connect();
+        return;
+      }
+      // 认证错误帧或连续多次认证恢复：指数退避重连，避免持续 401 帧造成 0ms 紧循环
+      if (!this.getTicket) this.token = next;
+      this.pendingToken = next;
+      this.setState("closed");
+      this.attempt = Math.max(this.attempt, this.authRetries);
+      this.scheduleReconnect();
+      return;
+    }
+    // 刷新/换票明确失败：停止重连死循环并提示重新登录
+    this.stopForAuthExpired();
+  }
+
+  private stopForAuthExpired() {
+    this.authRecovering = false;
     this.closedByUser = true;
     this.connectSeq++;
     this.doc?.removeEventListener("visibilitychange", this.onVisibility);
     this.clearTimers();
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
+    this.syncedSymbols.clear();
     this.setState("auth_expired");
   }
 
