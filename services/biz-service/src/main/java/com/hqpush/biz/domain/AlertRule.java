@@ -1,5 +1,7 @@
 package com.hqpush.biz.domain;
 
+import java.util.List;
+
 /** 预警规则实体（alert_rule）。 */
 public class AlertRule {
     private String id;
@@ -11,9 +13,11 @@ public class AlertRule {
     private int cooldownSec;
     private int status;
     private long version;
-    private String channelPrefer; // sms|email|NULL（NULL=继承套餐默认，docs/10 §3.3）
+    private String channelPrefer; // sms|email|dd|feishu|wecom|webhook|NULL（NULL=继承套餐默认，docs/10 §3.3）
     private String source;        // h5|api
     private String subscribeKey;  // subscribe API 订阅标识
+    private String endpointIdsJson; // alert_rule.endpoint_ids_json（JSONB 数组字符串）
+    private List<String> endpointIds; // 请求/响应便捷字段（非 DB 列，由 RuleService 规范化写入 endpointIdsJson）
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -39,4 +43,8 @@ public class AlertRule {
     public void setSource(String source) { this.source = source; }
     public String getSubscribeKey() { return subscribeKey; }
     public void setSubscribeKey(String subscribeKey) { this.subscribeKey = subscribeKey; }
+    public String getEndpointIdsJson() { return endpointIdsJson; }
+    public void setEndpointIdsJson(String endpointIdsJson) { this.endpointIdsJson = endpointIdsJson; }
+    public List<String> getEndpointIds() { return endpointIds; }
+    public void setEndpointIds(List<String> endpointIds) { this.endpointIds = endpointIds; }
 }

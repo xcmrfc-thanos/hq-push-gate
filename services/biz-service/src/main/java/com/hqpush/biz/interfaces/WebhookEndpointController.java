@@ -1,7 +1,13 @@
 package com.hqpush.biz.interfaces;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.biz.application.ApiResult;
+import com.hqpush.biz.application.RateLimiter;
 import com.hqpush.biz.application.WebhookEndpointService;
+import com.hqpush.biz.config.CurrentUserId;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -12,25 +18,34 @@ import java.util.Map;
 public class WebhookEndpointController {
 
     private final WebhookEndpointService endpoints;
-    private final AuthController authHelper;
+    private final RateLimiter rateLimiter;
+    private final ObjectMapper om;
 
-    public WebhookEndpointController(WebhookEndpointService endpoints, AuthController authHelper) {
+    public WebhookEndpointController(WebhookEndpointService endpoints) {
+        this(endpoints, null, new ObjectMapper());
+    }
+
+    public WebhookEndpointController(WebhookEndpointService endpoints, RateLimiter rateLimiter) {
+        this(endpoints, rateLimiter, new ObjectMapper());
+    }
+
+    @Autowired
+    public WebhookEndpointController(WebhookEndpointService endpoints, RateLimiter rateLimiter, ObjectMapper om) {
         this.endpoints = endpoints;
-        this.authHelper = authHelper;
+        this.rateLimiter = rateLimiter;
+        this.om = om == null ? new ObjectMapper() : om;
     }
 
     @GetMapping
-    public Map<String, Object> list(@RequestHeader("Authorization") String authorization) {
-        String uid = authHelper.currentUid(authorization);
-        return ApiResult.ok(endpoints.listMasked(uid));
+    public Map<String, Object> list(@CurrentUserId String userId) {
+        return ApiResult.ok(endpoints.listMasked(userId));
     }
 
     @PostMapping
-    public Map<String, Object> create(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> create(@CurrentUserId String userId,
                                       @RequestBody Map<String, Object> body) {
-        String uid = authHelper.currentUid(authorization);
         return ApiResult.ok(endpoints.create(
-                uid,
+                userId,
                 str(body.get("name")),
                 str(body.get("endpointType")),
                 str(body.get("url")),
@@ -40,35 +55,60 @@ public class WebhookEndpointController {
     }
 
     @PutMapping("/{id}")
-    public Map<String, Object> update(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> update(@CurrentUserId String userId,
                                       @PathVariable("id") String id,
                                       @RequestBody Map<String, Object> body) {
-        String uid = authHelper.currentUid(authorization);
         int enabled = Boolean.FALSE.equals(body.get("enabled")) ? 0 : 1;
+        boolean clearSecret = Boolean.TRUE.equals(body.get("clearSecret"));
         return ApiResult.ok(endpoints.update(
-                uid, id,
+                userId, id,
                 str(body.get("name")),
                 str(body.get("endpointType")),
                 str(body.get("url")),
                 str(body.get("secret")),
                 str(body.get("templateBody")),
                 Boolean.TRUE.equals(body.get("tradingHoursOnly")),
-                enabled));
+                enabled,
+                clearSecret));
     }
 
     @DeleteMapping("/{id}")
-    public Map<String, Object> delete(@RequestHeader("Authorization") String authorization,
+    public Map<String, Object> delete(@CurrentUserId String userId,
                                       @PathVariable("id") String id) {
-        String uid = authHelper.currentUid(authorization);
-        endpoints.delete(uid, id);
+        endpoints.delete(userId, id);
         return ApiResult.ok();
     }
 
+    /** 一键连通性测试：按账号动作限流，4xx/5xx 返回真实 HTTP 状态码。 */
     @PostMapping("/{id}/test")
-    public Map<String, Object> test(@RequestHeader("Authorization") String authorization,
-                                    @PathVariable("id") String id) {
-        String uid = authHelper.currentUid(authorization);
-        return endpoints.testEndpoint(uid, id);
+    public ResponseEntity<Map<String, Object>> test(@CurrentUserId String userId,
+                                                    @PathVariable("id") String id) {
+        if (rateLimiter != null) {
+            rateLimiter.checkAccountAction(userId);
+        }
+        Map<String, Object> result = endpoints.testEndpoint(userId, id);
+        return ResponseEntity.status(statusOf(result)).body(result);
+    }
+
+    private static HttpStatus statusOf(Map<String, Object> result) {
+        Object codeObj = result == null ? null : result.get("code");
+        int code = codeObj instanceof Number n ? n.intValue() : 0;
+        if (code == 0) {
+            return HttpStatus.OK;
+        }
+        if (code == 40010) {
+            return HttpStatus.BAD_REQUEST;
+        }
+        if (code == 50313) {
+            return HttpStatus.SERVICE_UNAVAILABLE;
+        }
+        if (code >= 50000) {
+            return HttpStatus.BAD_GATEWAY;
+        }
+        if (code >= 40000) {
+            return HttpStatus.BAD_REQUEST;
+        }
+        return HttpStatus.OK;
     }
 
     private static String str(Object o) {

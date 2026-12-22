@@ -5,8 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.biz.domain.AlertRule;
 import com.hqpush.biz.domain.AlertRuleMapper;
 import com.hqpush.biz.domain.OutboxEvent;
+import com.hqpush.biz.domain.SymbolMetaMapper;
 import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.domain.UserVipMapper;
+import com.hqpush.biz.domain.WebhookEndpoint;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Options;
 import org.apache.ibatis.annotations.Select;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.util.Date;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -282,6 +286,225 @@ class RuleServiceTest {
         }
         assertTrue(String.join(" ", deleteM.getAnnotation(Select.class).value())
                 .contains("AND user_id = #{userId}"));
+    }
+
+
+    @Test
+    void createPersistsWecomAndNormalizedEndpointIdsJson() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om);
+        when(mapper.lockUser(UID)).thenReturn(UID);
+        when(vipMapper.findByUserId(UID)).thenReturn(null);
+        when(mapper.countActiveByUser(UID)).thenReturn(0);
+        when(endpointService.resolveOwnedEnabled(eq(UID), eq(List.of("ep-1", "ep-2"))))
+                .thenReturn(List.of(new WebhookEndpoint(), new WebhookEndpoint()));
+        doAnswer(inv -> {
+            inv.<AlertRule>getArgument(0).setId(RID);
+            return 1;
+        }).when(mapper).insert(any(AlertRule.class));
+
+        AlertRule in = new AlertRule();
+        in.setMarket("A_SHARE");
+        in.setSymbol("600519");
+        in.setRuleType("PRICE_ABOVE");
+        in.setCondition("{\"threshold\":1500}");
+        in.setCooldownSec(60);
+        in.setChannelPrefer(" WECOM ");
+        in.setEndpointIds(List.of("ep-1", "ep-2", "ep-1"));
+
+        AlertRule created = service.create(UID, in);
+        assertEquals("wecom", created.getChannelPrefer());
+        assertEquals("[\"ep-1\",\"ep-2\"]", created.getEndpointIdsJson());
+        verify(endpointService).resolveOwnedEnabled(UID, List.of("ep-1", "ep-2"));
+    }
+
+    @Test
+    void createRejectsInvalidChannelPreferAndForeignEndpoint() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om);
+
+        AlertRule badChannel = new AlertRule();
+        badChannel.setMarket("A_SHARE");
+        badChannel.setSymbol("600519");
+        badChannel.setRuleType("PRICE_ABOVE");
+        badChannel.setCondition("{\"threshold\":1500}");
+        badChannel.setChannelPrefer("telegram");
+        assertThrows(RuleService.BadRequestException.class, () -> service.create(UID, badChannel));
+
+        AlertRule badEndpoint = new AlertRule();
+        badEndpoint.setMarket("A_SHARE");
+        badEndpoint.setSymbol("600519");
+        badEndpoint.setRuleType("PRICE_ABOVE");
+        badEndpoint.setCondition("{\"threshold\":1500}");
+        badEndpoint.setEndpointIds(List.of("ep-foreign"));
+        when(endpointService.resolveOwnedEnabled(eq(UID), eq(List.of("ep-foreign")))).thenReturn(List.of());
+        assertThrows(RuleService.BadRequestException.class, () -> service.create(UID, badEndpoint));
+        verify(mapper, never()).insert(any());
+    }
+
+    @Test
+    void updatePreservesEndpointsWhenAbsentAndUpdatesWhenProvided() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        RuleService service = new RuleService(mapper, vipMapper, endpointService, om);
+
+        AlertRule cur = rule(3, 1);
+        cur.setEndpointIdsJson("[\"ep-1\"]");
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.updateReturningVersion(any(AlertRule.class))).thenReturn(4L);
+
+        AlertRule patch = new AlertRule();
+        patch.setCondition("{\"threshold\":1600}");
+        patch.setCooldownSec(90);
+        AlertRule updated = service.update(UID, RID, patch);
+        assertEquals("[\"ep-1\"]", updated.getEndpointIdsJson());
+        verify(endpointService, never()).resolveOwnedEnabled(anyString(), anyList());
+
+        AlertRule cur2 = rule(4, 1);
+        cur2.setEndpointIdsJson("[\"ep-1\"]");
+        when(mapper.findById(RID)).thenReturn(cur2);
+        when(endpointService.resolveOwnedEnabled(eq(UID), eq(List.of("ep-2"))))
+                .thenReturn(List.of(new WebhookEndpoint()));
+        when(mapper.updateReturningVersion(any(AlertRule.class))).thenReturn(5L);
+        AlertRule patch2 = new AlertRule();
+        patch2.setEndpointIds(List.of("ep-2"));
+        AlertRule updated2 = service.update(UID, RID, patch2);
+        assertEquals("[\"ep-2\"]", updated2.getEndpointIdsJson());
+    }
+
+    @Test
+    void mapperReadsWritesEndpointIdsJsonAndKeepsBackwardCompatibleListByUser() throws Exception {
+        assertNotNull(AlertRuleMapper.class.getMethod("listByUser", String.class));
+        var paged = AlertRuleMapper.class.getMethod("listByUserPaged", String.class, int.class, int.class);
+        String pagedSql = String.join(" ", paged.getAnnotation(Select.class).value());
+        assertTrue(pagedSql.contains("LIMIT #{limit}"));
+        assertTrue(pagedSql.contains("OFFSET #{offset}"));
+        assertTrue(pagedSql.contains("endpoint_ids_json"));
+
+        String insertSql = String.join(" ", AlertRuleMapper.class
+                .getMethod("insert", AlertRule.class).getAnnotation(Insert.class).value());
+        assertTrue(insertSql.contains("endpoint_ids_json"));
+        String updSql = String.join(" ", AlertRuleMapper.class
+                .getMethod("updateReturningVersion", AlertRule.class).getAnnotation(Select.class).value());
+        assertTrue(updSql.contains("endpoint_ids_json"));
+        assertTrue(AlertRule.class.getMethod("getEndpointIdsJson") != null);
+    }
+
+    @Test
+    void subscribeConditionRejectsIllegalStockCodeAcrossAllMarkets() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        SymbolMetaMapper symbolMeta = Mockito.mock(SymbolMetaMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        SubscribeService subscribe = new SubscribeService(mapper, vipMapper, symbolMeta, cache);
+        String[][] bad = {
+                {"HK", "00700;DROP"}, {"US", "AAPL\"x"}, {"CRYPTO", "BTC/USDT"},
+                {"A_SHARE", "600519<script>"}, {"HK", "  "}
+        };
+        for (String[] pair : bad) {
+            assertThrows(SubscribeService.BadRequestException.class, () ->
+                    subscribe.subscribeCondition(UID, pair[0], pair[1], "PRICE_ABOVE",
+                            "{\"threshold\":100}", 60, "email"));
+        }
+        verify(mapper, never()).insertSubscribe(any());
+    }
+
+    @Test
+    void subscribeConditionPersistsWecomEndpointIdsAndValidJacksonOutbox() throws Exception {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        SymbolMetaMapper symbolMeta = Mockito.mock(SymbolMetaMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        WebhookEndpointService endpointService = Mockito.mock(WebhookEndpointService.class);
+        RuleService ruleService = new RuleService(mapper, vipMapper, endpointService, om);
+        SubscribeService subscribe = new SubscribeService(mapper, vipMapper, symbolMeta, cache,
+                ruleService, endpointService, om);
+        when(mapper.lockUser(UID)).thenReturn(UID);
+        when(mapper.countActiveByUser(UID)).thenReturn(0);
+        when(cache.planType(UID)).thenReturn("free");
+        when(endpointService.resolveOwnedEnabled(eq(UID), eq(List.of("ep-1"))))
+                .thenReturn(List.of(new WebhookEndpoint()));
+        doAnswer(inv -> {
+            inv.<AlertRule>getArgument(0).setId(RID);
+            return 1;
+        }).when(mapper).insertSubscribe(any(AlertRule.class));
+
+        AlertRule r = subscribe.subscribeCondition(UID, "HK", "00700.HK", "PRICE_ABOVE",
+                "{\"threshold\":400}", 60, "wecom", List.of("ep-1"));
+        assertEquals("00700.HK", r.getSymbol());
+        assertEquals("wecom", r.getChannelPrefer());
+        assertEquals("[\"ep-1\"]", r.getEndpointIdsJson());
+        assertEquals("api", r.getSource());
+        OutboxEvent e = captureSingleOutboxFor(mapper);
+        assertEquals("RULE_UPSERT", e.getEventType());
+        JsonNode payload = om.readTree(e.getPayload());
+        assertEquals("UPSERT", payload.get("op").asText());
+        assertEquals("00700.HK", payload.get("symbol").asText());
+        assertEquals("[\"ep-1\"]", payload.get("endpointIdsJson").asText());
+    }
+
+    @Test
+    void subscribeConditionRejectsInvalidChannelPrefer() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        SymbolMetaMapper symbolMeta = Mockito.mock(SymbolMetaMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        SubscribeService subscribe = new SubscribeService(mapper, vipMapper, symbolMeta, cache);
+        when(mapper.lockUser(UID)).thenReturn(UID);
+        assertThrows(SubscribeService.BadRequestException.class, () ->
+                subscribe.subscribeCondition(UID, "HK", "00700.HK", "PRICE_ABOVE",
+                        "{\"threshold\":400}", 60, "telegram"));
+        verify(mapper, never()).insertSubscribe(any());
+    }
+
+    @Test
+    void subscribeConditionRejectsWhenApiQuotaExceeded() {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        SymbolMetaMapper symbolMeta = Mockito.mock(SymbolMetaMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        SubscribeService subscribe = new SubscribeService(mapper, vipMapper, symbolMeta, cache);
+        when(mapper.lockUser(UID)).thenReturn(UID);
+        when(cache.planType(UID)).thenReturn("free");
+        when(mapper.countActiveByUser(UID)).thenReturn(20);
+        assertThrows(SubscribeService.QuotaExceededException.class, () ->
+                subscribe.subscribeCondition(UID, "HK", "00700.HK", "PRICE_ABOVE",
+                        "{\"threshold\":400}", 60, "email"));
+        verify(mapper, never()).insertSubscribe(any());
+        verify(mapper, never()).insertOutbox(any());
+    }
+
+    @Test
+    void unsubscribeByKeyDeactivatesAndEmitsDeleteOutbox() throws Exception {
+        AlertRuleMapper mapper = Mockito.mock(AlertRuleMapper.class);
+        UserVipMapper vipMapper = Mockito.mock(UserVipMapper.class);
+        SymbolMetaMapper symbolMeta = Mockito.mock(SymbolMetaMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        SubscribeService subscribe = new SubscribeService(mapper, vipMapper, symbolMeta, cache);
+        AlertRule cur = rule(3, 1);
+        cur.setSubscribeKey("sub-1");
+        when(mapper.findBySubscribeKey("sub-1")).thenReturn(cur);
+        when(mapper.findById(RID)).thenReturn(cur);
+        when(mapper.updateStatus(RID, UID, 0)).thenReturn(4L);
+
+        subscribe.unsubscribeByKey(UID, "sub-1");
+        OutboxEvent e = captureSingleOutboxFor(mapper);
+        assertEquals("RULE_DELETE", e.getEventType());
+        assertEquals("rule:" + RID + ":v4", e.getEventKey());
+        JsonNode payload = om.readTree(e.getPayload());
+        assertEquals("DELETE", payload.get("op").asText());
+        assertEquals(4, payload.get("version").asLong());
+    }
+
+    private OutboxEvent captureSingleOutboxFor(AlertRuleMapper mapper) {
+        ArgumentCaptor<OutboxEvent> cap = ArgumentCaptor.forClass(OutboxEvent.class);
+        verify(mapper).insertOutbox(cap.capture());
+        return cap.getValue();
     }
 
     @Test

@@ -5,9 +5,11 @@ import com.hqpush.biz.domain.DeveloperMapper;
 import com.hqpush.biz.domain.UsageMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -16,7 +18,11 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** 开放面签名验证单测：签名串同构 / 时间窗 / nonce 重放 / 恒时比签（docs/11 §5）。 */
@@ -100,6 +106,44 @@ class OpenApiVerifierTest {
         // 空 query 与 null 等价
         assertEquals(OpenApiVerifier.stringToSign("GET", "/p", null, "123", "n", "b"),
                 OpenApiVerifier.stringToSign("GET", "/p", "", "123", "n", "b"));
+    }
+
+
+    @Test
+    void nonceTtlIs600SecondsAndCoversDoubleTimestampWindow() {
+        String ts = String.valueOf(System.currentTimeMillis());
+        verifyOk(ts, "n-ttl");
+        ArgumentCaptor<Duration> ttl = ArgumentCaptor.forClass(Duration.class);
+        verify(valueOps).setIfAbsent(eq("open:nonce:ak_test:n-ttl"), eq("1"), ttl.capture());
+        assertEquals(Duration.ofSeconds(600), ttl.getValue());
+        assertTrue(ttl.getValue().toSeconds() >= 2 * OpenApiVerifier.TS_WINDOW_MS / 1000);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void rateLimitNotConsumedBeforeSignatureVerified() {
+        String ts = String.valueOf(System.currentTimeMillis());
+        OpenApiException badSig = assertThrows(OpenApiException.class, () ->
+                verifier.verify("GET", "/open/v1/developer/config", "a=2&b=1", "",
+                        AK, ts, "n-bad", "deadbeef"));
+        assertEquals(40104, badSig.getCode());
+
+        assertThrows(OpenApiException.class, () ->
+                verifier.verify("GET", "/x", "", "", "ak_nobody", ts, "n-unknown", "sig"));
+        verify(redis, never()).execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(),
+                anyList(), any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void rateLimitRunsAfterValidSignatureAndBlocksNonceWrite() {
+        when(redis.execute(org.mockito.ArgumentMatchers.<RedisScript<Long>>any(), anyList(), any()))
+                .thenReturn(601L);
+        String ts = String.valueOf(System.currentTimeMillis());
+        OpenApiException e = assertThrows(OpenApiException.class, () -> verifyOk(ts, "n-rl"));
+        assertEquals(42901, e.getCode());
+        assertEquals(429, e.getHttpStatus());
+        verify(valueOps, never()).setIfAbsent(anyString(), anyString(), any(Duration.class));
     }
 
     private static String hmac(String secret, String data) {

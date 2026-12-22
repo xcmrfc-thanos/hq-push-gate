@@ -1,14 +1,17 @@
 package com.hqpush.biz.interfaces;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.biz.application.OpenApiException;
 import com.hqpush.biz.application.ApiResult;
-
 import com.hqpush.biz.application.OpenApiVerifier;
 import com.hqpush.biz.application.RuleService;
 import com.hqpush.biz.application.SubscribeService;
 import com.hqpush.biz.domain.AlertRuleMapper;
 import com.hqpush.biz.domain.DeveloperConfig;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -16,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 
 /** 开放面（/open/v1，AK/SK 签名鉴权，docs/11 §5；Branch 18）。
@@ -31,16 +35,26 @@ public class OpenApiController {
 
     private final OpenApiVerifier verifier;
     private final AlertRuleMapper alertRules;
-    private final com.hqpush.biz.application.SubscribeService subscribeService;
+    private final SubscribeService subscribeService;
     private final org.springframework.data.redis.core.StringRedisTemplate redis;
+    private final ObjectMapper om;
 
     public OpenApiController(OpenApiVerifier verifier, AlertRuleMapper alertRules,
-                             com.hqpush.biz.application.SubscribeService subscribeService,
+                             SubscribeService subscribeService,
                              org.springframework.data.redis.core.StringRedisTemplate redis) {
+        this(verifier, alertRules, subscribeService, redis, new ObjectMapper());
+    }
+
+    @Autowired
+    public OpenApiController(OpenApiVerifier verifier, AlertRuleMapper alertRules,
+                             SubscribeService subscribeService,
+                             org.springframework.data.redis.core.StringRedisTemplate redis,
+                             ObjectMapper om) {
         this.verifier = verifier;
         this.alertRules = alertRules;
         this.subscribeService = subscribeService;
         this.redis = redis;
+        this.om = om == null ? new ObjectMapper() : om;
     }
 
     /** WS 一次性票据：60s 有效、用后即焚（docs/11 §5.2）。 */
@@ -50,7 +64,7 @@ public class OpenApiController {
             String ticket = "tk_" + HexFormat.of().formatHex(random16());
             redis.opsForValue().set("open:ws:" + ticket, String.valueOf(dev.getUserId()), Duration.ofSeconds(60));
             return Map.of("ticket", ticket, "expires_in", 60,
-                    "ws", "/ws?ticket=<ticket>");
+                    "ws", "/ws?token=<ticket>");
         });
     }
 
@@ -76,9 +90,10 @@ public class OpenApiController {
     @PostMapping("/alarm/subscribe")
     public ResponseEntity<Map<String, Object>> subscribe(HttpServletRequest http) {
         return wrap(http, (dev, body) -> {
-            var req = parseJson(body);
+            JsonNode req = parseJson(body);
             String stockCode = req.hasNonNull("stockCode") ? req.path("stockCode").asText() : req.path("symbol").asText();
             String prefer = req.path("channelPrefer").asText(null);
+            List<String> endpointIds = parseEndpointIds(req.get("endpointIds"));
             com.hqpush.biz.domain.AlertRule rule;
             if (req.hasNonNull("ruleType") && req.hasNonNull("condition")) {
                 String market = req.path("market").asText("A_SHARE");
@@ -86,12 +101,17 @@ public class OpenApiController {
                         ? req.get("condition").asText()
                         : req.get("condition").toString();
                 Integer cooldown = req.path("cooldownSec").isInt() ? req.path("cooldownSec").asInt() : null;
-                rule = subscribeService.subscribeCondition(
-                        dev.getUserId(), market, stockCode, req.path("ruleType").asText(), condJson, cooldown, prefer);
+                rule = endpointIds == null
+                        ? subscribeService.subscribeCondition(
+                                dev.getUserId(), market, stockCode, req.path("ruleType").asText(), condJson, cooldown, prefer)
+                        : subscribeService.subscribeCondition(
+                                dev.getUserId(), market, stockCode, req.path("ruleType").asText(), condJson, cooldown, prefer, endpointIds);
             } else {
                 Double rise = req.path("riseThreshold").isNumber() ? req.path("riseThreshold").asDouble() : null;
                 Double fall = req.path("fallThreshold").isNumber() ? req.path("fallThreshold").asDouble() : null;
-                rule = subscribeService.subscribe(dev.getUserId(), stockCode, rise, fall, prefer);
+                rule = endpointIds == null
+                        ? subscribeService.subscribe(dev.getUserId(), stockCode, rise, fall, prefer)
+                        : subscribeService.subscribe(dev.getUserId(), stockCode, rise, fall, prefer, endpointIds);
             }
             return Map.of("subscribe_id", rule.getId(), "subscribe_key", rule.getSubscribeKey(),
                     "symbol", rule.getSymbol(), "rule_type", rule.getRuleType());
@@ -108,11 +128,22 @@ public class OpenApiController {
         });
     }
 
-    private static com.fasterxml.jackson.databind.JsonNode parseJson(String body) {
+    private JsonNode parseJson(String body) {
         try {
-            return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body == null ? "{}" : body);
+            return om.readTree(body == null ? "{}" : body);
         } catch (Exception e) {
             throw new IllegalArgumentException("invalid json body");
+        }
+    }
+
+    private List<String> parseEndpointIds(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        try {
+            return om.convertValue(node, new TypeReference<List<String>>() {});
+        } catch (IllegalArgumentException e) {
+            throw new SubscribeService.BadRequestException("invalid endpointIds");
         }
     }
 

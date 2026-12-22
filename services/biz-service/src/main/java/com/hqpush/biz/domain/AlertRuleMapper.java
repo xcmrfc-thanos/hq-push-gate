@@ -14,23 +14,35 @@ import java.util.List;
 @Mapper
 public interface AlertRuleMapper {
 
-    @Select("SELECT id, user_id AS userId, market, symbol, rule_type AS ruleType, " +
-            "\"condition\" AS condition, cooldown_sec AS cooldownSec, status, version " +
-            "FROM alert_rule WHERE id = #{id}")
+    String COLS = "id, user_id AS userId, market, symbol, rule_type AS ruleType, " +
+            "\"condition\" AS condition, cooldown_sec AS cooldownSec, status, version, " +
+            "channel_prefer AS channelPrefer, source, subscribe_key AS subscribeKey, " +
+            "endpoint_ids_json::text AS endpointIdsJson";
+
+    @Select("SELECT " + COLS + " FROM alert_rule WHERE id = #{id}")
     AlertRule findById(@Param("id") String id);
 
-    @Select("SELECT id, user_id AS userId, market, symbol, rule_type AS ruleType, " +
-            "\"condition\" AS condition, cooldown_sec AS cooldownSec, status, version " +
-            "FROM alert_rule WHERE user_id = #{userId} ORDER BY id DESC LIMIT 200")
+    /** 保留原签名（向后兼容 PrivacyService 等既有调用方）。 */
+    @Select("SELECT " + COLS + " FROM alert_rule WHERE user_id = #{userId} ORDER BY id DESC LIMIT 200")
     List<AlertRule> listByUser(@Param("userId") String userId);
 
-    @Insert("INSERT INTO alert_rule (user_id, market, symbol, rule_type, \"condition\", cooldown_sec, status, version) " +
-            "VALUES (#{userId}, #{market}, #{symbol}, #{ruleType}, CAST(#{condition} AS jsonb), #{cooldownSec}, #{status}, #{version})")
+    /** 分页版本（向后兼容新增）：按 limit/offset 拉取当前用户规则。 */
+    @Select("SELECT " + COLS + " FROM alert_rule WHERE user_id = #{userId} "
+            + "ORDER BY id DESC LIMIT #{limit} OFFSET #{offset}")
+    List<AlertRule> listByUserPaged(@Param("userId") String userId,
+                                    @Param("limit") int limit,
+                                    @Param("offset") int offset);
+
+    @Insert("INSERT INTO alert_rule (user_id, market, symbol, rule_type, \"condition\", cooldown_sec, " +
+            "status, version, channel_prefer, endpoint_ids_json) " +
+            "VALUES (#{userId}, #{market}, #{symbol}, #{ruleType}, CAST(#{condition} AS jsonb), #{cooldownSec}, " +
+            "#{status}, #{version}, #{channelPrefer}, CAST(#{endpointIdsJson} AS jsonb))")
     @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insert(AlertRule rule);
 
     @Select("UPDATE alert_rule SET \"condition\" = CAST(#{condition} AS jsonb), cooldown_sec = #{cooldownSec}, " +
             "rule_type = #{ruleType}, market = #{market}, symbol = #{symbol}, " +
+            "channel_prefer = #{channelPrefer}, endpoint_ids_json = CAST(#{endpointIdsJson} AS jsonb), " +
             "version = version + 1 WHERE id = #{id} AND user_id = #{userId} RETURNING version")
     @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     Long updateReturningVersion(AlertRule rule);
@@ -55,23 +67,18 @@ public interface AlertRuleMapper {
     // ---- 订阅糖衣（docs/10 §3.3/§11.5：source=api 的 alert_rule 投影）----
 
     @Insert("INSERT INTO alert_rule (user_id, market, symbol, rule_type, \"condition\", " +
-            "cooldown_sec, status, version, channel_prefer, source, subscribe_key) " +
+            "cooldown_sec, status, version, channel_prefer, source, subscribe_key, endpoint_ids_json) " +
             "VALUES (#{userId}, #{market}, #{symbol}, #{ruleType}, CAST(#{condition} AS jsonb), " +
-            "#{cooldownSec}, 1, #{version}, #{channelPrefer}, #{source}, #{subscribeKey})")
+            "#{cooldownSec}, 1, #{version}, #{channelPrefer}, #{source}, #{subscribeKey}, " +
+            "CAST(#{endpointIdsJson} AS jsonb))")
     @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
     int insertSubscribe(AlertRule rule);
 
-    @Select("SELECT id, user_id AS userId, market, symbol, rule_type AS ruleType, " +
-            "\"condition\" AS condition, cooldown_sec AS cooldownSec, status, version, " +
-            "channel_prefer AS channelPrefer, source, subscribe_key " +
-            "FROM alert_rule WHERE subscribe_key = #{subscribeKey}")
+    @Select("SELECT " + COLS + " FROM alert_rule WHERE subscribe_key = #{subscribeKey}")
     AlertRule findBySubscribeKey(@Param("subscribeKey") String subscribeKey);
 
-    @Select("SELECT id, user_id AS userId, market, symbol, rule_type AS ruleType, " +
-            "\"condition\" AS condition, cooldown_sec AS cooldownSec, status, version, " +
-            "channel_prefer AS channelPrefer, source, subscribe_key " +
-            "FROM alert_rule WHERE user_id = #{userId} AND source = #{source} AND status = 1 " +
-            "ORDER BY id DESC LIMIT 500")
+    @Select("SELECT " + COLS + " FROM alert_rule WHERE user_id = #{userId} AND source = #{source} AND status = 1 "
+            + "ORDER BY id DESC LIMIT 500")
     List<AlertRule> listActiveBySource(@Param("userId") String userId, @Param("source") String source);
 
     // ---- outbox：与规则变更同一事务，由 outbox-publisher 发布 rule_bcast ----

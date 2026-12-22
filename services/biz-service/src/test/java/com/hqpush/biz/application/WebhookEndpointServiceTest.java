@@ -2,6 +2,8 @@ package com.hqpush.biz.application;
 
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.domain.WebhookEndpointMapper;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Update;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -90,6 +92,48 @@ class WebhookEndpointServiceTest {
     }
 
 
+
+
+    @Test
+    void updateWithClearSecretTrueClearsStoredSecret() {
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        WebhookEndpoint existing = new WebhookEndpoint();
+        existing.setId("ep-1");
+        existing.setUserId("uid-1");
+        existing.setSecret("v1:k1:realsecretciphertext");
+        existing.setUrl("https://example.com/old");
+        when(mapper.findById("ep-1")).thenReturn(existing);
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+
+        var view = svc.update("uid-1", "ep-1", "my-hook", "webhook", "https://example.com/new",
+                null, null, false, 1, true);
+
+        verify(mapper).update(existing);
+        assertNull(existing.getSecret());
+        assertEquals(false, view.get("hasSecret"));
+        assertEquals("", view.get("secretMasked"));
+    }
+
+    @Test
+    void mapperUpdateAndDeleteSqlAreUserScopedAndServicePassesUserId() throws Exception {
+        String updSql = String.join(" ", WebhookEndpointMapper.class
+                .getMethod("update", WebhookEndpoint.class).getAnnotation(Update.class).value());
+        assertTrue(updSql.contains("user_id = #{userId}"), updSql);
+        var delMethod = WebhookEndpointMapper.class.getMethod("delete", String.class, String.class);
+        String delSql = String.join(" ", delMethod.getAnnotation(Delete.class).value());
+        assertTrue(delSql.contains("user_id = #{userId}"), delSql);
+
+        WebhookEndpointMapper mapper = Mockito.mock(WebhookEndpointMapper.class);
+        AlertProxyService alertProxy = Mockito.mock(AlertProxyService.class);
+        WebhookEndpoint existing = new WebhookEndpoint();
+        existing.setId("ep-1");
+        existing.setUserId("uid-1");
+        when(mapper.findById("ep-1")).thenReturn(existing);
+        WebhookEndpointService svc = new WebhookEndpointService(mapper, alertProxy, "dev");
+        svc.delete("uid-1", "ep-1");
+        verify(mapper).delete("ep-1", "uid-1");
+    }
 
     @Test
     void resolveOwnedEnabledUsesSingleQueryAndPreservesOrder() {

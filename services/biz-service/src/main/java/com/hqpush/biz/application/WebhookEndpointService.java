@@ -103,17 +103,26 @@ public class WebhookEndpointService {
 
     public Map<String, Object> update(String userId, String id, String name, String endpointType, String url,
                                       String secret, String templateBody, boolean tradingHoursOnly, int enabled) {
+        return update(userId, id, name, endpointType, url, secret, templateBody, tradingHoursOnly, enabled, false);
+    }
+
+    /** 更新端点；clearSecret=true 时显式清除已保存密钥（优先于 secret 字段）。 */
+    public Map<String, Object> update(String userId, String id, String name, String endpointType, String url,
+                                      String secret, String templateBody, boolean tradingHoursOnly, int enabled,
+                                      boolean clearSecret) {
         WebhookEndpoint cur = getOwned(userId, id);
-        boolean updateSecret = secret != null && !secret.isBlank() && !secret.contains("***");
-        applyFields(cur, name, endpointType, url, secret, templateBody, tradingHoursOnly,
-                enabled == 1 ? 1 : 0, updateSecret);
+        boolean updateSecret = !clearSecret && secret != null && !secret.isBlank() && !secret.contains("***");
+        applyFields(cur, name, endpointType, url, secret, templateBody, tradingHoursOnly, enabled, updateSecret);
+        if (clearSecret) {
+            cur.setSecret(null);
+        }
         mapper.update(cur);
         return toView(cur);
     }
 
     public void delete(String userId, String id) {
         getOwned(userId, id);
-        mapper.delete(id);
+        mapper.delete(id, userId);
     }
 
     public Map<String, Object> testEndpoint(String userId, String id) {

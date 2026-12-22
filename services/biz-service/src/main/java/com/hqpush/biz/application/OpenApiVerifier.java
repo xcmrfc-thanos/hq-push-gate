@@ -13,11 +13,13 @@ import java.util.Comparator;
 /** 开放面 AK/SK 鉴权（docs/11 §5：Timestamp ±300s + Nonce 防重放 + HMAC-SHA256 恒时比较）。
  *  StringToSign = METHOD \n PATH \n CANONICAL_QUERY \n TS \n NONCE \n SHA256_HEX(BODY)
  *  X-Signature  = HEX(HMAC-SHA256(app_secret, StringToSign))
- *  校验顺序：ak 存在 → 时间窗 → nonce（Redis SETNX 300s）→ 恒时比签。app_secret 兼容 v1: 密文。 */
+ *  校验顺序：ak 存在 → 时间窗 → 恒时比签 → per-AK 限流 → nonce（Redis SETNX 600s）。app_secret 兼容 v1: 密文。 */
 @Component
 public class OpenApiVerifier {
 
     static final long TS_WINDOW_MS = 300_000;
+    /** Nonce TTL 必须 >= 2 * TS_WINDOW_MS，覆盖整个时间窗防重放。 */
+    public static final long NONCE_TTL_SECONDS = 600;
     private final DeveloperMapper devs;
     private final StringRedisTemplate redis;
     private final UsageMapper usage;
@@ -81,8 +83,6 @@ public class OpenApiVerifier {
                 || tsTrim.isEmpty() || tsTrim.length() > 32 || sigTrim.isEmpty() || sigTrim.length() > 256) {
             throw new OpenApiException(40104, 401, "invalid auth parameters");
         }
-        // 限流先于时间窗与签名（未鉴权恶意请求不消耗 nonce 存储）
-        rateLimit(ak);
         DeveloperConfig dev = devs.findByAccessKey(ak);
         if (dev == null) {
             throw new OpenApiException(40104, 401, "unknown access key");
@@ -106,9 +106,12 @@ public class OpenApiVerifier {
         if (!signatureEquals(expected, sigTrim)) {
             throw new OpenApiException(40104, 401, "signature mismatch");
         }
-        // 验签通过后才写 nonce（防未鉴权请求刷爆 Redis）
+        // 限流移到 AK 存在 + 签名验证通过之后，避免攻击者伪造 AK/签名耗尽任意账号配额
+        rateLimit(ak);
+        // 验签通过后才写 nonce（TTL 600s >= 2 * TS_WINDOW_MS；防未鉴权请求刷爆 Redis）
         String nonceKey = "open:nonce:" + ak + ":" + nonceTrim;
-        Boolean first = redis.opsForValue().setIfAbsent(nonceKey, "1", java.time.Duration.ofSeconds(300));
+        Boolean first = redis.opsForValue().setIfAbsent(nonceKey, "1",
+                java.time.Duration.ofSeconds(NONCE_TTL_SECONDS));
         if (!Boolean.TRUE.equals(first)) {
             throw new OpenApiException(40106, 401, "nonce replayed");
         }

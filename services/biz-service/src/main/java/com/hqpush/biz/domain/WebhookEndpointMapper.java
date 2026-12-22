@@ -35,11 +35,12 @@ public interface WebhookEndpointMapper {
 
     @Update("UPDATE user_webhook_endpoint SET name = #{name}, endpoint_type = #{endpointType}, "
             + "url = #{url}, secret = #{secret}, template_body = #{templateBody}, "
-            + "trading_hours_only = #{tradingHoursOnly}, enabled = #{enabled} WHERE id = #{id}")
+            + "trading_hours_only = #{tradingHoursOnly}, enabled = #{enabled} "
+            + "WHERE id = #{id} AND user_id = #{userId}")
     int update(WebhookEndpoint ep);
 
-    @Delete("DELETE FROM user_webhook_endpoint WHERE id = #{id}")
-    int delete(@Param("id") String id);
+    @Delete("DELETE FROM user_webhook_endpoint WHERE id = #{id} AND user_id = #{userId}")
+    int delete(@Param("id") String id, @Param("userId") String userId);
 
     /** 存量明文端点 secret（主密钥轮换/收口时回填为 v1: 密文）。 */
     @Select("SELECT " + COLS + " FROM user_webhook_endpoint WHERE secret IS NOT NULL AND secret <> '' "
