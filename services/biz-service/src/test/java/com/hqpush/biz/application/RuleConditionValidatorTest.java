@@ -20,8 +20,12 @@ class RuleConditionValidatorTest {
     private static final ObjectMapper OM = new ObjectMapper();
 
     private static JsonNode fixture() throws Exception {
-        Path p = Path.of("..", "..", "proto", "fixtures", "conditions.v2.json");
-        return OM.readTree(Files.readAllBytes(p));
+        Path dir = Path.of("..", "..", "proto", "fixtures", "conditions");
+        var root = OM.createObjectNode();
+        for (String name : new String[]{"valid_rule", "invalid_rule"}) {
+            root.set(name, OM.readTree(Files.readAllBytes(dir.resolve(name + ".json"))).path("cases"));
+        }
+        return root;
     }
 
     /** 数值跨型相等（IntNode 5 与 DoubleNode 5.0 视为相等），其余结构递归比较。 */

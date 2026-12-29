@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "description": "Condition schema v2 invalid rule cases (ADR-042). Consumed by biz-service JUnit.",
+  "cases": [
+    {
+      "name": "rule_unknown_type",
+      "ruleType": "FOO",
+      "input": {
+        "threshold": 1
+      }
+    },
+    {
+      "name": "rule_group_rejected",
+      "ruleType": "PCT_CHANGE",
+      "input": {
+        "all": [
+          {
+            "threshold": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule_pct_zero",
+      "ruleType": "PCT_CHANGE",
+      "input": {
+        "threshold": 0
+      }
+    },
+    {
+      "name": "rule_pct_overflow",
+      "ruleType": "PCT_CHANGE",
+      "input": {
+        "threshold": 101
+      }
+    },
+    {
+      "name": "rule_pct_negative_up_conflict",
+      "ruleType": "PCT_CHANGE",
+      "input": {
+        "threshold": -5,
+        "direction": "up"
+      }
+    },
+    {
+      "name": "rule_pct_limit_missing_direction",
+      "ruleType": "PCT_CHANGE",
+      "input": {
+        "threshold": 5,
+        "limit": true
+      }
+    },
+    {
+      "name": "rule_price_missing_threshold",
+      "ruleType": "PRICE_ABOVE",
+      "input": {}
+    },
+    {
+      "name": "rule_range_inverted",
+      "ruleType": "PRICE_RANGE",
+      "input": {
+        "low": 20,
+        "high": 10
+      }
+    },
+    {
+      "name": "rule_indicator_non_volume",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "RSI",
+        "op": ">",
+        "value": 80
+      }
+    },
+    {
+      "name": "rule_indicator_bad_op",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "VOLUME",
+        "op": "==",
+        "value": 100
+      }
+    },
+    {
+      "name": "rule_composite_empty",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "COMPOSITE",
+        "all": []
+      }
+    },
+    {
+      "name": "rule_composite_depth3",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "COMPOSITE",
+        "all": [
+          {
+            "any": [
+              {
+                "all": [
+                  {
+                    "type": "PRICE_ABOVE",
+                    "threshold": 10
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "rule_overlay_bad_session",
+      "ruleType": "PRICE_ABOVE",
+      "input": {
+        "threshold": 1,
+        "session": "always"
+      }
+    },
+    {
+      "name": "rule_overlay_bad_expire",
+      "ruleType": "PRICE_ABOVE",
+      "input": {
+        "threshold": 1,
+        "expire_at": -1
+      }
+    },
+    {
+      "name": "rule_limit_up_threshold_value_mismatch",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "threshold": 9.8,
+        "value": 19.8
+      }
+    },
+    {
+      "name": "rule_limit_up_bad_st",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "st": "true"
+      }
+    },
+    {
+      "name": "rule_limit_up_bad_value",
+      "ruleType": "INDICATOR",
+      "input": {
+        "indicator": "LIMIT_UP",
+        "value": 101
+      }
+    }
+  ]
+}

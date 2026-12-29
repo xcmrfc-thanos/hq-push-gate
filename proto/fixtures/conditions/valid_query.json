@@ -1,0 +1,286 @@
+{
+  "version": 1,
+  "description": "Condition schema v2 valid query cases (ADR-042). Consumed by ai-query pytest.",
+  "cases": [
+    {
+      "name": "price_above_min",
+      "input": {
+        "type": "PRICE_ABOVE",
+        "threshold": 12.5
+      },
+      "canonical": {
+        "type": "PRICE_ABOVE",
+        "threshold": 12.5
+      }
+    },
+    {
+      "name": "price_above_overlay",
+      "input": {
+        "type": "PRICE_ABOVE",
+        "threshold": 100,
+        "once": true,
+        "session": "open",
+        "expire_at": 1730000000000
+      },
+      "canonical": {
+        "type": "PRICE_ABOVE",
+        "threshold": 100,
+        "once": true,
+        "session": "open",
+        "expire_at": 1730000000000
+      }
+    },
+    {
+      "name": "price_below",
+      "input": {
+        "type": "PRICE_BELOW",
+        "threshold": 5
+      },
+      "canonical": {
+        "type": "PRICE_BELOW",
+        "threshold": 5
+      }
+    },
+    {
+      "name": "price_range",
+      "input": {
+        "type": "PRICE_RANGE",
+        "low": 10,
+        "high": 20
+      },
+      "canonical": {
+        "type": "PRICE_RANGE",
+        "low": 10,
+        "high": 20
+      }
+    },
+    {
+      "name": "pct_both_default",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 5
+      },
+      "canonical": {
+        "type": "PCT_CHANGE",
+        "threshold": 5
+      }
+    },
+    {
+      "name": "pct_signed_down_normalized",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": -5
+      },
+      "canonical": {
+        "type": "PCT_CHANGE",
+        "threshold": 5,
+        "direction": "down"
+      }
+    },
+    {
+      "name": "pct_up_explicit",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 5,
+        "direction": "up"
+      },
+      "canonical": {
+        "type": "PCT_CHANGE",
+        "threshold": 5,
+        "direction": "up"
+      }
+    },
+    {
+      "name": "pct_limit_up",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 9.8,
+        "direction": "up",
+        "limit": true
+      },
+      "canonical": {
+        "type": "PCT_CHANGE",
+        "threshold": 9.8,
+        "direction": "up",
+        "limit": true
+      }
+    },
+    {
+      "name": "volume_above",
+      "input": {
+        "type": "VOLUME_ABOVE",
+        "threshold": 1000000
+      },
+      "canonical": {
+        "type": "VOLUME_ABOVE",
+        "threshold": 1000000
+      }
+    },
+    {
+      "name": "above_ma",
+      "input": {
+        "type": "ABOVE_MA",
+        "period": 20
+      },
+      "canonical": {
+        "type": "ABOVE_MA",
+        "period": 20
+      }
+    },
+    {
+      "name": "above_ma_default_period",
+      "input": {
+        "type": "ABOVE_MA"
+      },
+      "canonical": {
+        "type": "ABOVE_MA",
+        "period": 20
+      }
+    },
+    {
+      "name": "vol_ratio_above",
+      "input": {
+        "type": "VOL_RATIO_ABOVE",
+        "threshold": 1.5
+      },
+      "canonical": {
+        "type": "VOL_RATIO_ABOVE",
+        "threshold": 1.5
+      }
+    },
+    {
+      "name": "consec_down",
+      "input": {
+        "type": "CONSEC_DOWN",
+        "days": 3
+      },
+      "canonical": {
+        "type": "CONSEC_DOWN",
+        "days": 3
+      }
+    },
+    {
+      "name": "macd_death",
+      "input": {
+        "type": "MACD_DEATH"
+      },
+      "canonical": {
+        "type": "MACD_DEATH"
+      }
+    },
+    {
+      "name": "amplitude_above",
+      "input": {
+        "type": "AMPLITUDE_ABOVE",
+        "threshold": 5.5
+      },
+      "canonical": {
+        "type": "AMPLITUDE_ABOVE",
+        "threshold": 5.5
+      }
+    },
+    {
+      "name": "limit_up",
+      "input": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      },
+      "canonical": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      }
+    },
+    {
+      "name": "limit_up_default_threshold",
+      "input": {
+        "type": "LIMIT_UP"
+      },
+      "canonical": {
+        "type": "LIMIT_UP",
+        "threshold": 9.8
+      }
+    },
+    {
+      "name": "group_all_depth1",
+      "input": {
+        "all": [
+          {
+            "type": "PCT_CHANGE",
+            "threshold": 5,
+            "direction": "up"
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 10
+          }
+        ]
+      },
+      "canonical": {
+        "all": [
+          {
+            "type": "PCT_CHANGE",
+            "threshold": 5,
+            "direction": "up"
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 10
+          }
+        ]
+      }
+    },
+    {
+      "name": "group_nested_depth2",
+      "input": {
+        "any": [
+          {
+            "type": "VOLUME_ABOVE",
+            "threshold": 1000000
+          },
+          {
+            "all": [
+              {
+                "type": "PRICE_ABOVE",
+                "threshold": 1
+              },
+              {
+                "type": "PRICE_BELOW",
+                "threshold": 2
+              }
+            ]
+          }
+        ]
+      },
+      "canonical": {
+        "any": [
+          {
+            "type": "VOLUME_ABOVE",
+            "threshold": 1000000
+          },
+          {
+            "all": [
+              {
+                "type": "PRICE_ABOVE",
+                "threshold": 1
+              },
+              {
+                "type": "PRICE_BELOW",
+                "threshold": 2
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown_bare",
+      "input": {
+        "type": "UNKNOWN"
+      },
+      "canonical": {
+        "type": "UNKNOWN",
+        "mode": "unsupported"
+      }
+    }
+  ]
+}

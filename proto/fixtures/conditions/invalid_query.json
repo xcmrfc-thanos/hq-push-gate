@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "description": "Condition schema v2 invalid query cases (ADR-042). Consumed by ai-query pytest.",
+  "cases": [
+    {
+      "name": "indicator_unsupported_in_query",
+      "input": {
+        "type": "INDICATOR",
+        "indicator": "RSI",
+        "op": ">",
+        "value": 80
+      }
+    },
+    {
+      "name": "missing_threshold",
+      "input": {
+        "type": "PRICE_ABOVE"
+      }
+    },
+    {
+      "name": "negative_price",
+      "input": {
+        "type": "PRICE_ABOVE",
+        "threshold": -1
+      }
+    },
+    {
+      "name": "range_inverted",
+      "input": {
+        "type": "PRICE_RANGE",
+        "low": 20,
+        "high": 10
+      }
+    },
+    {
+      "name": "pct_zero",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 0
+      }
+    },
+    {
+      "name": "pct_overflow",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 101
+      }
+    },
+    {
+      "name": "pct_negative_up_conflict",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": -5,
+        "direction": "up"
+      }
+    },
+    {
+      "name": "pct_limit_missing_direction",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 5,
+        "limit": true
+      }
+    },
+    {
+      "name": "pct_limit_both_rejected",
+      "input": {
+        "type": "PCT_CHANGE",
+        "threshold": 5,
+        "limit": true,
+        "direction": "both"
+      }
+    },
+    {
+      "name": "group_depth3",
+      "input": {
+        "all": [
+          {
+            "all": [
+              {
+                "all": [
+                  {
+                    "type": "PRICE_ABOVE",
+                    "threshold": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "group_empty",
+      "input": {
+        "all": []
+      }
+    },
+    {
+      "name": "group_both_joiners",
+      "input": {
+        "all": [
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          }
+        ],
+        "any": [
+          {
+            "type": "PRICE_BELOW",
+            "threshold": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "group_oversize",
+      "input": {
+        "all": [
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          },
+          {
+            "type": "PRICE_ABOVE",
+            "threshold": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "leaf_group_ambiguous",
+      "input": {
+        "type": "PRICE_ABOVE",
+        "threshold": 1,
+        "all": []
+      }
+    },
+    {
+      "name": "injection_flavored_type",
+      "input": {
+        "type": "EVIL",
+        "threshold": "1; DROP TABLE tick_local"
+      }
+    }
+  ]
+}

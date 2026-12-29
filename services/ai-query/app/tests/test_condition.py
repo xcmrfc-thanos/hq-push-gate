@@ -141,8 +141,11 @@ def test_hit_reason_group_joins():
 
 def _load_fixture() -> dict:
     import json
-    fixture = Path(__file__).resolve().parents[4] / "proto" / "fixtures" / "conditions.v2.json"
-    return json.loads(fixture.read_text(encoding="utf-8"))
+    base = Path(__file__).resolve().parents[4] / "proto" / "fixtures" / "conditions"
+    return {
+        name: json.loads((base / f"{name}.json").read_text(encoding="utf-8"))["cases"]
+        for name in ("valid_query", "invalid_query")
+    }
 
 
 def test_shared_fixture_valid_query_cases():
