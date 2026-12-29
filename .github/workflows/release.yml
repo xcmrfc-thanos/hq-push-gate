@@ -207,6 +207,6 @@ jobs:
           echo "" >> release_notes.md
           echo "### 不可变镜像 Tag" >> release_notes.md
           echo "\`${{ needs.verify-release.outputs.release_tag }}\`" >> release_notes.md
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           body_path: release_notes.md
