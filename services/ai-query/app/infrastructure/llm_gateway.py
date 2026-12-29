@@ -85,6 +85,7 @@ class CircuitBreakerState:
         self._rdb = rdb
         self._fail_window_ttl_s = max(1, int(fail_window_ttl_s))
         self._mem: dict[str, tuple[int, float]] = {}
+        self._dirty: set[str] = set()
 
     def _prune_expired(self, now: float) -> None:
         for key in [k for k, (_v, exp) in self._mem.items() if exp and now > exp]:
@@ -96,6 +97,7 @@ class CircuitBreakerState:
             parts = key.split(":")
             if len(parts) >= 4 and parts[2] not in active_ids:
                 self._mem.pop(key, None)
+        self._dirty &= active_ids
 
     async def _incr(self, key: str, ttl: int) -> int:
         if self._rdb is not None:
@@ -116,9 +118,11 @@ class CircuitBreakerState:
         return val + 1
 
     async def fail_count_incr(self, ch_id: str) -> int:
+        self._dirty.add(ch_id)
         return await self._incr(f"llm:ch:{ch_id}:fail", self._fail_window_ttl_s)
 
     async def cooldown(self, ch_id: str, seconds: float) -> None:
+        self._dirty.add(ch_id)
         key = f"llm:ch:{ch_id}:cooldown"
         if self._rdb is not None:
             try:
@@ -142,7 +146,36 @@ class CircuitBreakerState:
         val, exp = self._mem.get(key, (0, 0.0))
         return val > 0 and now <= exp
 
+    async def in_cooldown_batch(self, channel_ids: list[str]) -> set[str]:
+        """Check cooldown state for all ``channel_ids`` in a single Redis MGET round-trip."""
+        if not channel_ids:
+            return set()
+        if self._rdb is not None:
+            keys = [f"llm:ch:{cid}:cooldown" for cid in channel_ids]
+            try:
+                vals = await self._rdb.mget(keys)
+                cooled = {cid for cid, v in zip(channel_ids, vals, strict=False) if v is not None}
+                self._dirty |= cooled
+                return cooled
+            except Exception:  # noqa: BLE001 fall back to in-memory check
+                pass
+        now = time.monotonic()
+        self._prune_expired(now)
+        cooled_mem: set[str] = set()
+        for cid in channel_ids:
+            val, exp = self._mem.get(f"llm:ch:{cid}:cooldown", (0, 0.0))
+            if val > 0 and now <= exp:
+                cooled_mem.add(cid)
+        return cooled_mem
+
+    async def mark_success(self, ch_id: str) -> None:
+        """Reset failure/cooldown keys only if this channel previously experienced failures."""
+        if ch_id not in self._dirty:
+            return
+        await self.reset(ch_id)
+
     async def reset(self, ch_id: str) -> None:
+        self._dirty.discard(ch_id)
         for key in (f"llm:ch:{ch_id}:fail", f"llm:ch:{ch_id}:cooldown"):
             if self._rdb is not None:
                 try:
@@ -276,13 +309,15 @@ class LLMGateway:
             client_ip = current_client_ip() or None
         if user_id is None:
             user_id = current_user_id() or None
-        await self._quota.check_and_incr(client_ip, user_id)
 
         all_channels = await self._repo.list_channels("chat")
         self._state.prune_channels({c.model_db_id for c in all_channels})
-        channels = [c for c in all_channels if not await self._state.in_cooldown(c.model_db_id)]
+        cooled = await self._state.in_cooldown_batch([c.model_db_id for c in all_channels])
+        channels = [c for c in all_channels if c.model_db_id not in cooled]
         if not channels:
             raise LLMError("no available llm channel")
+        # Check channel availability BEFORE deducting daily quota.
+        await self._quota.check_and_incr(client_ip, user_id)
 
         tried_ids: set[str] = set()
         last_err: LLMError | None = None
@@ -308,7 +343,7 @@ class LLMGateway:
                         span.set_attribute("llm.channel.selected", ch.model_db_id)
                     _LAT.labels(ch.name).observe(time.monotonic() - t0)
                 _REQS.labels(ch.name, "ok").inc()
-                await self._state.reset(ch.model_db_id)
+                await self._state.mark_success(ch.model_db_id)
                 return text, ch.name
             except LLMError as exc:
                 _REQS.labels(ch.name, "fail").inc()

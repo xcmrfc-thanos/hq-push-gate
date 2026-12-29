@@ -201,8 +201,17 @@ class LimitUp(_Overlay):
 BoardCode = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
 
 
+class ScoreWeights(BaseModel):
+    """Optional 4D objective score weights (auto-normalized during screening)."""
+
+    fundamental: float = Field(default=25.0, ge=0.0, le=100.0)
+    capital: float = Field(default=25.0, ge=0.0, le=100.0)
+    news: float = Field(default=25.0, ge=0.0, le=100.0)
+    behavior: float = Field(default=25.0, ge=0.0, le=100.0)
+
+
 class ScreenFilters(BaseModel):
-    """Parameterized static, fundamental, board, concept, and fund-flow filters."""
+    """Parameterized static, fundamental, board, concept, fund-flow, and 4D score filters."""
 
     exclude_st: bool | None = None
     boards: list[BoardCode] | None = Field(default=None, max_length=4)
@@ -218,6 +227,11 @@ class ScreenFilters(BaseModel):
     main_inflow_min: float | None = Field(default=None, ge=-MAX_AMOUNT, le=MAX_AMOUNT)
     main_inflow_pct_min: float | None = Field(default=None, ge=-100, le=100)
     roe_min: float | None = Field(default=None, ge=-1000, le=1000)
+    score_total_min: float | None = Field(default=None, ge=0, le=100)
+    score_fundamental_min: float | None = Field(default=None, ge=0, le=100)
+    score_capital_min: float | None = Field(default=None, ge=0, le=100)
+    score_news_min: float | None = Field(default=None, ge=0, le=100)
+    score_behavior_min: float | None = Field(default=None, ge=0, le=100)
 
     @field_validator("industries", "concepts")
     @classmethod
@@ -241,6 +255,17 @@ class ScreenFilters(BaseModel):
                 "exclude_st", "boards", "industries", "concepts", "pe_min", "pe_max", "pb_max",
                 "market_cap_min", "market_cap_max", "turnover_min", "vol_ratio_min",
                 "main_inflow_min", "main_inflow_pct_min", "roe_min",
+                "score_total_min", "score_fundamental_min", "score_capital_min",
+                "score_news_min", "score_behavior_min",
+            )
+        )
+
+    def has_score_filters(self) -> bool:
+        return any(
+            getattr(self, f) is not None
+            for f in (
+                "score_total_min", "score_fundamental_min", "score_capital_min",
+                "score_news_min", "score_behavior_min",
             )
         )
 
@@ -386,6 +411,12 @@ def _parse_leaf(raw: dict) -> Condition | UnknownResult:
 def cache_key(question: str) -> str:
     """Return the canonical Redis cache key for a natural-language question."""
     return "aicond:v2:" + hashlib.sha256(question.strip().encode("utf-8")).hexdigest()
+
+
+def chat_cache_key(prev_state_hash: str, normalized_q: str) -> str:
+    """Return the canonical Redis cache key for a multi-turn chat step."""
+    payload = f"{prev_state_hash}:{normalized_q}".encode()
+    return "aichat:v2:" + hashlib.sha256(payload).hexdigest()
 
 
 def to_json(cond: Condition | ConditionGroup) -> str:

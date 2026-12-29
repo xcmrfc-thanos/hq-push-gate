@@ -1,6 +1,8 @@
 """Unit tests for ClickHouseCircuit state transitions and transient retry/backoff."""
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -114,7 +116,7 @@ def test_reader_retries_transient_503_and_succeeds():
     run(case())
 
 
-def test_reader_retries_timeout_and_connect_errors():
+def test_reader_retries_connect_errors_but_does_not_retry_read_timeout():
     attempts = 0
 
     async def fake_sleep(_delay: float) -> None:
@@ -124,7 +126,7 @@ def test_reader_retries_timeout_and_connect_errors():
         nonlocal attempts
         attempts += 1
         if attempts == 1:
-            raise httpx.ReadTimeout("timed out")
+            raise httpx.ConnectTimeout("connect timed out")
         if attempts == 2:
             raise httpx.ConnectError("connection refused")
         return httpx.Response(200, json={"data": []})
@@ -144,6 +146,72 @@ def test_reader_retries_timeout_and_connect_errors():
         await client.aclose()
         assert rows == []
         assert attempts == 3
+
+        # ReadTimeout must NOT be retried (attempts == 1) and must record a circuit failure.
+        rt_attempts = 0
+
+        async def read_timeout_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal rt_attempts
+            rt_attempts += 1
+            raise httpx.ReadTimeout("read timed out")
+
+        rt_client = httpx.AsyncClient(transport=httpx.MockTransport(read_timeout_handler))
+        rt_circuit = ClickHouseCircuit(failure_threshold=2, cooldown_seconds=10.0)
+        rt_reader = ClickHouseReader(
+            base_url="http://ck.test:8123",
+            user="u",
+            password="p",
+            http_client=rt_client,
+            circuit=rt_circuit,
+            max_retries=3,
+            backoff_base=0.01,
+            sleep=fake_sleep,
+        )
+        with pytest.raises(httpx.ReadTimeout):
+            await rt_reader.screen(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}))
+        await rt_client.aclose()
+        assert rt_attempts == 1
+        assert rt_circuit.failure_count == 1
+
+    run(case())
+
+
+def test_half_open_probe_released_on_cancelled_error():
+    async def case() -> None:
+        clock = FakeClock(0.0)
+        circuit = ClickHouseCircuit(failure_threshold=1, cooldown_seconds=10.0, clock=clock)
+        circuit.record_failure()
+        assert circuit.state is CircuitState.OPEN
+        clock.advance(10.0)
+        assert circuit.state is CircuitState.HALF_OPEN
+
+        started = asyncio.Event()
+
+        async def slow_handler(request: httpx.Request) -> httpx.Response:
+            started.set()
+            await asyncio.sleep(10.0)
+            return httpx.Response(200, json={"data": []})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(slow_handler))
+        reader = ClickHouseReader(
+            base_url="http://ck.test:8123",
+            user="u",
+            password="p",
+            http_client=client,
+            circuit=circuit,
+            max_retries=1,
+        )
+        task = asyncio.create_task(reader.screen(parse_condition({"type": "PRICE_ABOVE", "threshold": 10})))
+        await started.wait()
+        # While probe is in flight, a second request is blocked.
+        assert circuit.allow_request() is False
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # After CancelledError, HALF_OPEN probe slot MUST be released (no deadlock).
+        assert circuit.state is CircuitState.HALF_OPEN
+        assert circuit.allow_request() is True
+        await client.aclose()
 
     run(case())
 

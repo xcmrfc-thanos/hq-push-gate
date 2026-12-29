@@ -52,6 +52,24 @@ SORT_WHITELIST: dict[str, str] = {
 
 _INDICATOR_SORTS = frozenset({"vol_ratio_desc", "rsi_asc"})
 _MA_COL_MAP: dict[int, str] = {5: "ma5", 10: "ma10", 20: "ma20", 60: "ma60"}
+_FREQ_COLUMN_ORDER: tuple[str, ...] = (
+    "close",
+    "pct_chg",
+    "volume",
+    "amount",
+    "ma5",
+    "ma10",
+    "ma20",
+    "ma60",
+    "ma_bull",
+    "macd_cross",
+    "rsi14",
+    "vol_ratio_5d",
+    "is_new_high_20d",
+    "is_new_high_60d",
+    "consec_up_days",
+    "consec_down_days",
+)
 
 MARKET_WHITELIST = frozenset({"A_SHARE", "HK", "US", "CRYPTO"})
 SNAPSHOT_TABLE = "stock_snapshot_latest"
@@ -81,6 +99,47 @@ def _bind_range(
 def _safe_symbol_array(symbols: list[str]) -> str:
     safe_syms = [s for s in symbols if s and s.replace(".", "").replace("-", "").isalnum()]
     return "[" + ",".join(f"'{s}'" for s in safe_syms) + "]"
+
+
+def _collect_freq_columns(cond: ConditionNode, out: set[str]) -> None:
+    if isinstance(cond, ConditionGroup):
+        children = cond.all if cond.all is not None else (cond.any or [])
+        for child in children:
+            _collect_freq_columns(child, out)
+        return
+    if isinstance(cond, (PriceAbove, PriceBelow, PriceRange)):
+        out.add("close")
+    elif isinstance(cond, (PctChange, PctRange, AmplitudeAbove, LimitUp)):
+        out.add("pct_chg")
+    elif isinstance(cond, (VolumeAbove, VolumeBelow)):
+        out.add("volume")
+    elif isinstance(cond, AmountAbove):
+        out.add("amount")
+    elif isinstance(cond, MaBull):
+        out.add("ma_bull")
+    elif isinstance(cond, (MacdGolden, MacdDeath)):
+        out.add("macd_cross")
+    elif isinstance(cond, (RsiBelow, RsiAbove)):
+        out.add("rsi14")
+    elif isinstance(cond, NewHigh):
+        out.add("is_new_high_60d" if cond.period == 60 else "is_new_high_20d")
+    elif isinstance(cond, ConsecUp):
+        out.add("consec_up_days")
+    elif isinstance(cond, ConsecDown):
+        out.add("consec_down_days")
+    elif isinstance(cond, AboveMa):
+        out.add("close")
+        out.add(_MA_COL_MAP[cond.period])
+    elif isinstance(cond, VolRatioAbove):
+        out.add("vol_ratio_5d")
+
+
+def referenced_frequency_columns(cond: ConditionNode) -> list[str]:
+    """Return ordered list of ``stock_daily_indicator`` columns referenced by ``cond``."""
+    cols: set[str] = set()
+    _collect_freq_columns(cond, cols)
+    ordered = [c for c in _FREQ_COLUMN_ORDER if c in cols]
+    return ordered or ["close"]
 
 
 class _BaseConditionCompiler:
@@ -124,10 +183,10 @@ class ClickHouseSQLCompiler(_BaseConditionCompiler):
                 MaBull: lambda _c, _p, _s: "ind_ma_bull = 1",
                 MacdGolden: lambda _c, _p, _s: "ind_macd_cross = 1",
                 MacdDeath: lambda _c, _p, _s: "ind_macd_cross = -1",
-                RsiBelow: lambda c, p, s: _bind(p, s, "ind_rsi14 > 0 AND ind_rsi14 <= {p:Float64}", c.threshold),
-                RsiAbove: lambda c, p, s: _bind(p, s, "ind_rsi14 >= {p:Float64}", c.threshold),
+                RsiBelow: lambda c, p, s: _bind(p, s, "rsi14 > 0 AND rsi14 <= {p:Float64}", c.threshold),
+                RsiAbove: lambda c, p, s: _bind(p, s, "rsi14 >= {p:Float64}", c.threshold),
                 NewHigh: lambda c, _p, _s: "ind_new_high_60d = 1" if c.period == 60 else "ind_new_high_20d = 1",
-                ConsecUp: lambda c, p, s: _bind(p, s, "ind_consec_up >= {p:UInt16}", c.days),
+                ConsecUp: lambda c, p, s: _bind(p, s, "consec_up_days >= {p:UInt16}", c.days),
                 ConsecDown: lambda c, p, s: _bind(p, s, "consec_down_days >= {p:UInt16}", c.days),
                 AboveMa: lambda c, _p, _s: f"{_MA_COL_MAP[c.period]} > 0 AND close >= {_MA_COL_MAP[c.period]}",
                 VolRatioAbove: lambda c, p, s: _bind(p, s, "vol_ratio_5d >= {p:Float64}", c.threshold),
@@ -177,16 +236,14 @@ class ClickHouseSQLCompiler(_BaseConditionCompiler):
         use_indicator = has_indicator_condition(cond) or sort_by in _INDICATOR_SORTS
         if not use_indicator:
             sql = f"""
+WITH argMax((last_price, pre_close, volume, amount, amplitude), (ts_ms, ingest_version)) AS _snap
 SELECT symbol,
-       argMax(last_price, (ts_ms, ingest_version)) AS last_price,
-       argMax(pre_close, (ts_ms, ingest_version))  AS pre_close,
-       if(argMax(pre_close, (ts_ms, ingest_version)) > 0,
-          (argMax(last_price, (ts_ms, ingest_version)) - argMax(pre_close, (ts_ms, ingest_version)))
-          / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
-          0.0) AS pct,
-       argMax(volume, (ts_ms, ingest_version))     AS volume,
-       argMax(amount, (ts_ms, ingest_version))     AS amount,
-       argMax(amplitude, (ts_ms, ingest_version))  AS amplitude
+       _snap.1 AS last_price,
+       _snap.2 AS pre_close,
+       if(_snap.2 > 0, (_snap.1 - _snap.2) / _snap.2 * 100.0, 0.0) AS pct,
+       _snap.3 AS volume,
+       _snap.4 AS amount,
+       _snap.5 AS amplitude
 FROM {SNAPSHOT_TABLE}
 WHERE {where_sql}
 GROUP BY symbol
@@ -198,6 +255,13 @@ FORMAT JSON
             return sql, params
 
         params["ind_days"] = str(INDICATOR_LOOKBACK_DAYS)
+        ind_where_parts = [
+            "market = {mkt:String}",
+            "date >= today() - {ind_days:UInt16}",
+        ]
+        if allowed_symbols is not None:
+            ind_where_parts.append("symbol IN {syms:Array(String)}")
+        ind_where_sql = " AND ".join(ind_where_parts)
         sql = f"""
 SELECT s.symbol AS symbol,
        s.last_price AS last_price,
@@ -208,13 +272,11 @@ SELECT s.symbol AS symbol,
        s.amplitude AS amplitude,
        coalesce(i.ind_ma_bull, 0) AS ind_ma_bull,
        coalesce(i.ind_macd_cross, 0) AS ind_macd_cross,
-       coalesce(i.ind_rsi14, 0.0) AS ind_rsi14,
        coalesce(i.ind_new_high_20d, 0) AS ind_new_high_20d,
        coalesce(i.ind_new_high_60d, 0) AS ind_new_high_60d,
-       coalesce(i.ind_consec_up, 0) AS ind_consec_up,
-       coalesce(i.ind_rsi14, 0.0) AS rsi14,
+       coalesce(i.rsi14, 0.0) AS rsi14,
        coalesce(i.vol_ratio_5d, 0.0) AS vol_ratio_5d,
-       coalesce(i.ind_consec_up, 0) AS consec_up_days,
+       coalesce(i.consec_up_days, 0) AS consec_up_days,
        coalesce(i.consec_down_days, 0) AS consec_down_days,
        coalesce(i.ma5, 0.0) AS ma5,
        coalesce(i.ma10, 0.0) AS ma10,
@@ -222,38 +284,40 @@ SELECT s.symbol AS symbol,
        coalesce(i.ma60, 0.0) AS ma60,
        coalesce(i.ind_close, 0.0) AS close
 FROM (
+  WITH argMax((last_price, pre_close, volume, amount, amplitude), (ts_ms, ingest_version)) AS _snap
   SELECT symbol,
-         argMax(last_price, (ts_ms, ingest_version)) AS last_price,
-         argMax(pre_close, (ts_ms, ingest_version))  AS pre_close,
-         if(argMax(pre_close, (ts_ms, ingest_version)) > 0,
-            (argMax(last_price, (ts_ms, ingest_version)) - argMax(pre_close, (ts_ms, ingest_version)))
-            / argMax(pre_close, (ts_ms, ingest_version)) * 100.0,
-            0.0) AS pct,
-         argMax(volume, (ts_ms, ingest_version))     AS volume,
-         argMax(amount, (ts_ms, ingest_version))     AS amount,
-         argMax(amplitude, (ts_ms, ingest_version))  AS amplitude
+         _snap.1 AS last_price,
+         _snap.2 AS pre_close,
+         if(_snap.2 > 0, (_snap.1 - _snap.2) / _snap.2 * 100.0, 0.0) AS pct,
+         _snap.3 AS volume,
+         _snap.4 AS amount,
+         _snap.5 AS amplitude
   FROM {SNAPSHOT_TABLE}
   WHERE {where_sql}
   GROUP BY symbol
 ) AS s
 LEFT JOIN (
+  WITH argMax(
+    (close, ma5, ma10, ma20, ma60, ma_bull, macd_cross, rsi14, vol_ratio_5d,
+     is_new_high_20d, is_new_high_60d, consec_up_days, consec_down_days),
+    (date, ingest_version)
+  ) AS _ind
   SELECT symbol,
-         argMax(close, (date, ingest_version)) AS ind_close,
-         argMax(ma5, (date, ingest_version)) AS ma5,
-         argMax(ma10, (date, ingest_version)) AS ma10,
-         argMax(ma20, (date, ingest_version)) AS ma20,
-         argMax(ma60, (date, ingest_version)) AS ma60,
-         argMax(ma_bull, (date, ingest_version)) AS ind_ma_bull,
-         argMax(macd_cross, (date, ingest_version)) AS ind_macd_cross,
-         argMax(rsi14, (date, ingest_version)) AS ind_rsi14,
-         argMax(vol_ratio_5d, (date, ingest_version)) AS vol_ratio_5d,
-         argMax(is_new_high_20d, (date, ingest_version)) AS ind_new_high_20d,
-         argMax(is_new_high_60d, (date, ingest_version)) AS ind_new_high_60d,
-         argMax(consec_up_days, (date, ingest_version)) AS ind_consec_up,
-         argMax(consec_down_days, (date, ingest_version)) AS consec_down_days
+         _ind.1 AS ind_close,
+         _ind.2 AS ma5,
+         _ind.3 AS ma10,
+         _ind.4 AS ma20,
+         _ind.5 AS ma60,
+         _ind.6 AS ind_ma_bull,
+         _ind.7 AS ind_macd_cross,
+         _ind.8 AS rsi14,
+         _ind.9 AS vol_ratio_5d,
+         _ind.10 AS ind_new_high_20d,
+         _ind.11 AS ind_new_high_60d,
+         _ind.12 AS consec_up_days,
+         _ind.13 AS consec_down_days
   FROM stock_daily_indicator
-  WHERE market = {{mkt:String}}
-    AND date >= today() - {{ind_days:UInt16}}
+  WHERE {ind_where_sql}
   GROUP BY symbol
 ) AS i ON s.symbol = i.symbol
 WHERE {predicate}
@@ -265,7 +329,7 @@ FORMAT JSON
 
 
 class FrequencySQLCompiler(_BaseConditionCompiler):
-    """Compile daily hit-frequency preview queries against ``stock_daily_indicator``."""
+    """Compile daily hit-frequency preview queries projecting only referenced columns."""
 
     def __init__(self) -> None:
         super().__init__(
@@ -313,7 +377,7 @@ class FrequencySQLCompiler(_BaseConditionCompiler):
         days: int = 30,
         allowed_symbols: list[str] | None = None,
     ) -> tuple[str, dict[str, str]]:
-        """Compile a daily hit-count aggregation query."""
+        """Compile a daily hit-count aggregation query projecting only referenced columns."""
         if market not in MARKET_WHITELIST:
             raise ValueError(f"unsupported market: {market}")
         clamped_days = max(1, min(int(days), 120))
@@ -327,28 +391,27 @@ class FrequencySQLCompiler(_BaseConditionCompiler):
             params["syms"] = _safe_symbol_array(allowed_symbols)
             where_parts.append("symbol IN {syms:Array(String)}")
         predicate = self.compile_node(cond, params, count())
+        cols = referenced_frequency_columns(cond)
+        if len(cols) == 1:
+            col = cols[0]
+            inner_select = (
+                f"  SELECT date,\n"
+                f"         symbol,\n"
+                f"         argMax({col}, ingest_version) AS {col}\n"
+            )
+        else:
+            tuple_expr = ", ".join(cols)
+            proj_lines = ",\n".join(f"         _f.{idx} AS {c}" for idx, c in enumerate(cols, start=1))
+            inner_select = (
+                f"  WITH argMax(({tuple_expr}), ingest_version) AS _f\n"
+                f"  SELECT date,\n"
+                f"         symbol,\n"
+                f"{proj_lines}\n"
+            )
         sql = f"""
 SELECT toString(date) AS date, count() AS hits
 FROM (
-  SELECT date,
-         symbol,
-         argMax(close, ingest_version) AS close,
-         argMax(pct_chg, ingest_version) AS pct_chg,
-         argMax(volume, ingest_version) AS volume,
-         argMax(amount, ingest_version) AS amount,
-         argMax(ma5, ingest_version) AS ma5,
-         argMax(ma10, ingest_version) AS ma10,
-         argMax(ma20, ingest_version) AS ma20,
-         argMax(ma60, ingest_version) AS ma60,
-         argMax(ma_bull, ingest_version) AS ma_bull,
-         argMax(macd_cross, ingest_version) AS macd_cross,
-         argMax(rsi14, ingest_version) AS rsi14,
-         argMax(vol_ratio_5d, ingest_version) AS vol_ratio_5d,
-         argMax(is_new_high_20d, ingest_version) AS is_new_high_20d,
-         argMax(is_new_high_60d, ingest_version) AS is_new_high_60d,
-         argMax(consec_up_days, ingest_version) AS consec_up_days,
-         argMax(consec_down_days, ingest_version) AS consec_down_days
-  FROM stock_daily_indicator
+{inner_select}  FROM stock_daily_indicator
   WHERE {' AND '.join(where_parts)}
   GROUP BY date, symbol
 )

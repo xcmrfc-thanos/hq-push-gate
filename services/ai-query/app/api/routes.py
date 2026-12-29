@@ -18,6 +18,7 @@ from ..domain.condition import (
     MAX_PRICE,
     MAX_VOLUME,
     ConditionShapeError,
+    ScoreWeights,
     UnknownResult,
     parse_condition,
     parse_filters,
@@ -52,11 +53,16 @@ def _sort_options() -> list[dict[str, str]]:
         {"value": "vol_ratio_desc", "label": "量比由高到低"},
         {"value": "rsi_asc", "label": "RSI由低到高"},
         {"value": "amplitude_desc", "label": "振幅由高到低"},
+        {"value": "score_total_desc", "label": "综合评分由高到低"},
+        {"value": "score_fundamental_desc", "label": "基本面评分由高到低"},
+        {"value": "score_capital_desc", "label": "资金面评分由高到低"},
+        {"value": "score_news_desc", "label": "消息面评分由高到低"},
+        {"value": "score_behavior_desc", "label": "盘面行为评分由高到低"},
     ]
 
 
 def build_meta() -> dict[str, Any]:
-    """Return canonical metadata for all 20 condition types and 16 sort options."""
+    """Return canonical metadata for all 20 condition types and 21 sort options."""
     return {
         "condition_version": 2,
         "groups": {"max_depth": 2, "max_items": 10, "subscribable": True},
@@ -178,6 +184,7 @@ class QueryReq(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
     market: str = Field(default="A_SHARE")
     sort_by: str = Field(default="pct_desc")
+    score_weights: ScoreWeights | None = None
 
 
 class ChatReq(BaseModel):
@@ -188,6 +195,7 @@ class ChatReq(BaseModel):
     prev_summary: AIChatPrevSummary | None = None
     market: str = Field(default="A_SHARE")
     limit: int = Field(default=50, ge=1, le=200)
+    score_weights: ScoreWeights | None = None
 
 
 class ScreenReq(BaseModel):
@@ -196,6 +204,7 @@ class ScreenReq(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
     market: str = Field(default="A_SHARE")
     sort_by: str = Field(default="pct_desc")
+    score_weights: ScoreWeights | None = None
 
 
 class PreviewFrequencyReq(BaseModel):
@@ -236,14 +245,14 @@ async def healthz() -> dict[str, Any]:
 
 @router.get("/readyz")
 async def readyz(request: Request) -> Response:
-    """Bounded readiness probe checking ClickHouse, Redis, and PostgreSQL when configured."""
-    checks: dict[str, str] = {}
+    """Bounded readiness probe checking ClickHouse, Redis, and PostgreSQL concurrently."""
+    probes: list[tuple[str, Any]] = []
     ck = getattr(request.app.state, "ck", None)
     if ck is not None and hasattr(ck, "ping"):
-        checks["clickhouse"] = "ok" if await _check_dep(ck.ping()) else "fail"
+        probes.append(("clickhouse", _check_dep(ck.ping())))
     rdb = getattr(request.app.state, "rdb", None)
     if rdb is not None:
-        checks["redis"] = "ok" if await _check_dep(rdb.ping()) else "fail"
+        probes.append(("redis", _check_dep(rdb.ping())))
     pool = getattr(request.app.state, "pool", None)
     if pool is not None:
         async def _pg_ping() -> bool:
@@ -251,7 +260,10 @@ async def readyz(request: Request) -> Response:
                 await cur.execute("SELECT 1")
                 return True
 
-        checks["postgres"] = "ok" if await _check_dep(_pg_ping()) else "fail"
+        probes.append(("postgres", _check_dep(_pg_ping())))
+
+    results = await asyncio.gather(*(coro for _name, coro in probes)) if probes else []
+    checks = {name: ("ok" if ok else "fail") for (name, _), ok in zip(probes, results, strict=False)}
 
     failed = [name for name, status in checks.items() if status != "ok"]
     if failed:
@@ -270,7 +282,7 @@ async def metrics() -> Response:
 
 @router.get("/api/v1/ai/meta")
 async def ai_meta() -> dict[str, Any]:
-    """Return canonical screener metadata (20 condition types, 16 sort options)."""
+    """Return canonical screener metadata (20 condition types, 21 sort options)."""
     return {"code": 0, "msg": "ok", "data": build_meta()}
 
 
@@ -304,12 +316,14 @@ async def ai_parse(req: ParseReq, request: Request) -> Response:
 async def ai_query(req: QueryReq, request: Request) -> Response:
     """Parse a natural-language query and run a live ClickHouse stock screen."""
     try:
+        extra = {"score_weights": req.score_weights} if req.score_weights is not None else {}
         data = await get_service(request).query(
             req.q,
             req.limit,
             client_ip=_client_ip(request),
             market=req.market,
             sort_by=req.sort_by,
+            **extra,
         )
     except UnknownCondition as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
@@ -336,6 +350,7 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
 async def ai_chat(req: ChatReq, request: Request) -> Response:
     """Run a multi-turn conversational stock screening refinement step."""
     try:
+        extra = {"score_weights": req.score_weights} if req.score_weights is not None else {}
         data = await get_service(request).chat(
             req.q,
             prev_condition=req.prev_condition,
@@ -345,6 +360,7 @@ async def ai_chat(req: ChatReq, request: Request) -> Response:
             limit=req.limit,
             client_ip=_client_ip(request),
             prev_summary=req.prev_summary,
+            **extra,
         )
     except UnknownCondition as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
@@ -387,12 +403,14 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": f"invalid filters: {exc}"}, status_code=400)
     try:
+        extra = {"score_weights": req.score_weights} if req.score_weights is not None else {}
         data = await get_service(request).screen(
             cond,
             market=req.market,
             limit=req.limit,
             sort_by=req.sort_by,
             filters=filters,
+            **extra,
         )
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)

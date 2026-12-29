@@ -26,6 +26,8 @@ REQUIRED_SORTS = {
     "pct_desc", "pct_asc", "amount_desc", "volume_desc", "last_desc", "last_asc",
     "pe_asc", "pe_desc", "market_cap_desc", "market_cap_asc", "turnover_desc",
     "main_inflow_desc", "roe_desc", "vol_ratio_desc", "rsi_asc", "amplitude_desc",
+    "score_total_desc", "score_fundamental_desc", "score_capital_desc",
+    "score_news_desc", "score_behavior_desc",
 }
 
 
@@ -41,7 +43,7 @@ def test_query_cache_reuses_condition_and_rescreens_live():
     llm = FakeLLM('{"type":"PRICE_ABOVE","threshold":10}')
     ck = FakeCK([{"symbol": "600519", "last": 1330.0, "pct": 2.4, "volume": 1e6}])
     cache = FakeCache()
-    svc = AIQueryService(llm, ck, cache)
+    svc = AIQueryService(llm, ck, cache, enable_fast_parser=False)
 
     out1 = run(svc.query("价格超过10元", limit=10))
     out2 = run(svc.query("价格超过10元", limit=20, sort_by="amount_desc", market="HK"))
@@ -50,6 +52,57 @@ def test_query_cache_reuses_condition_and_rescreens_live():
     assert llm.calls == 1 and ck.calls == 2
     assert ck.last_limit == 20 and ck.last_sort_by == "amount_desc" and ck.last_market == "HK"
     assert "symbols" not in cache.data[cache_key("价格超过10元")]
+
+
+def test_cond_cache_degrades_in_process_without_auto_dialing_redis(monkeypatch):
+    monkeypatch.setenv("HQ_REDIS_URL", "redis://unreachable-host:6379/0")
+
+    async def case() -> None:
+        cache = CondCache(rdb=None)
+        assert cache.r is None
+        await cache.put("k1", {"condition": {"type": "MA_BULL"}})
+        assert await cache.get("k1") == {"condition": {"type": "MA_BULL"}}
+        await cache.aclose()
+
+    run(case())
+
+
+def test_chat_caches_by_prev_state_hash_and_normalized_question():
+    reply = (
+        '{"condition":{"type":"PCT_CHANGE","threshold":3,"direction":"up"},'
+        '"filters":{"industries":["半导体"]},"sort_by":"amount_desc","changes":"已筛半导体"}'
+    )
+    llm = FakeLLM(reply)
+    ck = FakeCK([{"symbol": "688981", "last": 80.0, "pct": 4.5, "volume": 1000, "amount": 5e8}])
+    cache = FakeCache()
+    svc = AIQueryService(llm, ck, cache)
+
+    r1 = run(
+        svc.chat(
+            "  半导体里涨幅不错  ",
+            prev_condition={"type": "PRICE_ABOVE", "threshold": 5},
+            prev_sort_by="pct_desc",
+        )
+    )
+    r2 = run(
+        svc.chat(
+            "半导体里涨幅不错",
+            prev_condition={"type": "PRICE_ABOVE", "threshold": 5},
+            prev_sort_by="pct_desc",
+        )
+    )
+    assert r1["cached"] is False and r2["cached"] is True
+    assert llm.calls == 1 and ck.calls == 2
+
+    # Different prev_state misses cache and calls LLM again.
+    r3 = run(
+        svc.chat(
+            "半导体里涨幅不错",
+            prev_condition={"type": "PRICE_ABOVE", "threshold": 20},
+            prev_sort_by="pct_desc",
+        )
+    )
+    assert r3["cached"] is False and llm.calls == 2
 
 
 def test_parse_only_shares_condition_and_unknown_cache():

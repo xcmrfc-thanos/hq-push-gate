@@ -136,11 +136,11 @@ def _b64url_decode(seg: str) -> bytes:
     return base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))
 
 
-def parse_jwt_keyring(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
-    """Parse ``HQ_JWT_KEYS`` (``kid=secret,...``) and optional ``HQ_JWT_SECRET`` fallback."""
-    src = env if env is not None else os.environ
+_JWT_KEYRING_CACHE: tuple[tuple[str, str], dict[str, bytes]] | None = None
+
+
+def _parse_jwt_keyring_raw(raw_keys: str, raw_single: str) -> dict[str, bytes]:
     keys: dict[str, bytes] = {}
-    raw_keys = (src.get("HQ_JWT_KEYS") or "").strip()
     if raw_keys:
         for entry in raw_keys.split(","):
             entry = entry.strip()
@@ -149,10 +149,27 @@ def parse_jwt_keyring(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
             kid, sep, secret = entry.partition("=")
             if sep and kid.strip() and secret.strip():
                 keys[kid.strip()] = secret.strip().encode("utf-8")
-    raw_single = (src.get("HQ_JWT_SECRET") or "").strip()
     if raw_single and "default" not in keys:
         keys["default"] = raw_single.encode("utf-8")
     return keys
+
+
+def parse_jwt_keyring(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
+    """Parse ``HQ_JWT_KEYS`` (``kid=secret,...``) and optional ``HQ_JWT_SECRET`` fallback."""
+    global _JWT_KEYRING_CACHE
+    if env is not None:
+        return _parse_jwt_keyring_raw(
+            (env.get("HQ_JWT_KEYS") or "").strip(),
+            (env.get("HQ_JWT_SECRET") or "").strip(),
+        )
+    raw_keys = (os.environ.get("HQ_JWT_KEYS") or "").strip()
+    raw_single = (os.environ.get("HQ_JWT_SECRET") or "").strip()
+    cache_tag = (raw_keys, raw_single)
+    if _JWT_KEYRING_CACHE is not None and _JWT_KEYRING_CACHE[0] == cache_tag:
+        return _JWT_KEYRING_CACHE[1]
+    parsed = _parse_jwt_keyring_raw(raw_keys, raw_single)
+    _JWT_KEYRING_CACHE = (cache_tag, parsed)
+    return parsed
 
 
 def _is_prod(env: Mapping[str, str] | None = None) -> bool:
@@ -292,10 +309,9 @@ async def identity_revoked(rdb: Any, uid: str | None, jti: str | None) -> bool:
         keys.append(f"revoke:access:{jti}")
     if uid:
         keys.append(f"auth:deleted:{uid}")
-    for key in keys:
-        try:
-            if await rdb.exists(key):
-                return True
-        except Exception:  # noqa: BLE001 keep serving if revocation cache is unreachable
-            continue
-    return False
+    if not keys:
+        return False
+    try:
+        return bool(await rdb.exists(*keys))
+    except Exception:  # noqa: BLE001 keep serving if revocation cache is unreachable
+        return False

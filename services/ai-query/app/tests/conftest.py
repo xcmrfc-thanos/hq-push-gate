@@ -148,14 +148,31 @@ class FakeRedis:
         self.closed = False
         self.data: dict[str, str] = {}
         self.eval_calls: list[tuple[Any, ...]] = []
+        self.exists_calls: list[tuple[str, ...]] = []
+        self.mget_calls: list[list[str]] = []
+        self.delete_calls: list[str] = []
+        self.set_calls: list[tuple[str, str, int | None]] = []
 
-    async def exists(self, key: str) -> int:
-        return 1 if key in self.keys else 0
+    async def exists(self, *keys: str) -> int:
+        self.exists_calls.append(keys)
+        return sum(1 for k in keys if k in self.keys or k in self.data)
+
+    async def mget(self, keys: list[str]) -> list[str | None]:
+        self.mget_calls.append(list(keys))
+        return [self.data.get(k) if k in self.data else ("1" if k in self.keys else None) for k in keys]
+
+    async def delete(self, key: str) -> int:
+        self.delete_calls.append(key)
+        removed = 1 if (key in self.data or key in self.keys) else 0
+        self.data.pop(key, None)
+        self.keys.discard(key)
+        return removed
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
 
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
+        self.set_calls.append((key, value, ex))
         self.data[key] = value
 
     async def eval(self, script: str, numkeys: int, *args: Any) -> list[int]:

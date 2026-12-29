@@ -19,6 +19,8 @@ REQUIRED_SORTS = {
     "pct_desc", "pct_asc", "amount_desc", "volume_desc", "last_desc", "last_asc",
     "pe_asc", "pe_desc", "market_cap_desc", "market_cap_asc", "turnover_desc",
     "main_inflow_desc", "roe_desc", "vol_ratio_desc", "rsi_asc", "amplitude_desc",
+    "score_total_desc", "score_fundamental_desc", "score_capital_desc",
+    "score_news_desc", "score_behavior_desc",
 }
 
 

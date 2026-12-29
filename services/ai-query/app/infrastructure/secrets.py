@@ -16,16 +16,14 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 _PREFIX = "v1"
 _NONCE_LEN = 12
+_MASTER_KEYS_CACHE: tuple[str, dict[str, bytes]] | None = None
 
 
 class SecretError(RuntimeError):
     """Raised on missing/invalid master keys, bad ciphertext, or unsafe base URL."""
 
 
-def load_keys(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
-    """Parse ``HQ_MASTER_KEYS`` into an ordered ``{kid: 32-byte key}`` mapping."""
-    src = env if env is not None else os.environ
-    raw = (src.get("HQ_MASTER_KEYS") or "").strip()
+def _parse_master_keys(raw: str) -> dict[str, bytes]:
     if not raw:
         raise SecretError("HQ_MASTER_KEYS not configured")
     keys: dict[str, bytes] = {}
@@ -49,6 +47,19 @@ def load_keys(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
     if not keys:
         raise SecretError("no master key parsed from HQ_MASTER_KEYS")
     return keys
+
+
+def load_keys(env: Mapping[str, str] | None = None) -> dict[str, bytes]:
+    """Parse ``HQ_MASTER_KEYS`` into an ordered ``{kid: 32-byte key}`` mapping (cached for env)."""
+    global _MASTER_KEYS_CACHE
+    if env is not None:
+        return _parse_master_keys((env.get("HQ_MASTER_KEYS") or "").strip())
+    raw = (os.environ.get("HQ_MASTER_KEYS") or "").strip()
+    if _MASTER_KEYS_CACHE is not None and _MASTER_KEYS_CACHE[0] == raw:
+        return _MASTER_KEYS_CACHE[1]
+    parsed = _parse_master_keys(raw)
+    _MASTER_KEYS_CACHE = (raw, parsed)
+    return parsed
 
 
 def encrypt(plaintext: str, keys: dict[str, bytes] | None = None) -> str:

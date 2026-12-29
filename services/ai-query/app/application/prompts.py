@@ -33,7 +33,7 @@ RSI高于/超买 X（0<X<100）-> {"type":"RSI_ABOVE","threshold":X}
 
 组合条件：多个条件同时满足 -> {"all":[条件1,条件2]}；任一满足 -> {"any":[条件1,条件2]}（嵌套最多2层，单组最多10个条件）。
 
-排序选项（多轮对话/筛选参数，不从自然语言解析进 condition）：pct_desc（涨幅降序）、pct_asc（涨幅升序）、amount_desc（成交额降序）、volume_desc（成交量降序）、last_desc（股价降序）、last_asc（股价升序）、pe_asc（市盈率升序）、pe_desc（市盈率降序）、market_cap_desc（市值降序）、market_cap_asc（市值升序）、turnover_desc（换手率降序）、main_inflow_desc（主力净流入降序）、roe_desc（ROE降序）、vol_ratio_desc（量比降序）、rsi_asc（RSI升序）、amplitude_desc（振幅降序）。
+排序选项（多轮对话/筛选参数，不从自然语言解析进 condition）：pct_desc（涨幅降序）、pct_asc（涨幅升序）、amount_desc（成交额降序）、volume_desc（成交量降序）、last_desc（股价降序）、last_asc（股价升序）、pe_asc（市盈率升序）、pe_desc（市盈率降序）、market_cap_desc（市值降序）、market_cap_asc（市值升序）、turnover_desc（换手率降序）、main_inflow_desc（主力净流入降序）、roe_desc（ROE降序）、vol_ratio_desc（量比降序）、rsi_asc（RSI升序）、amplitude_desc（振幅降序）、score_total_desc（综合评分降序）、score_fundamental_desc（基本面评分降序）、score_capital_desc（资金面评分降序）、score_news_desc（消息面评分降序）、score_behavior_desc（盘面行为评分降序）。
 
 无法对应以上任何条件时：
 - 如果是股票相关的解释性问题（如"什么是MACD"、"涨停是什么意思"），输出 {"type":"UNKNOWN","mode":"explain","explain":"<简短中文解释，100字以内>"}
@@ -56,9 +56,12 @@ CHAT_SYSTEM_PROMPT = """你是多轮对话式股票筛选器 DSL 编译器。结
     "market_cap_min": 数值(元，亿=1e8), "market_cap_max": 数值(元),
     "turnover_min": 数值(%), "vol_ratio_min": 数值,
     "main_inflow_min": 数值(主力净流入元，万=1e4，亿=1e8),
-    "main_inflow_pct_min": 数值(主力净流入占比%), "roe_min": 数值(ROE%)
+    "main_inflow_pct_min": 数值(主力净流入占比%), "roe_min": 数值(ROE%),
+    "score_total_min": 数值(综合评分0..100), "score_fundamental_min": 数值(基本面评分0..100),
+    "score_capital_min": 数值(资金面评分0..100), "score_news_min": 数值(消息面评分0..100),
+    "score_behavior_min": 数值(盘面行为评分0..100)
   },
-  "sort_by": "pct_desc"|"pct_asc"|"amount_desc"|"volume_desc"|"last_desc"|"last_asc"|"pe_asc"|"pe_desc"|"market_cap_desc"|"market_cap_asc"|"turnover_desc"|"main_inflow_desc"|"roe_desc"|"vol_ratio_desc"|"rsi_asc"|"amplitude_desc",
+  "sort_by": "pct_desc"|"pct_asc"|"amount_desc"|"volume_desc"|"last_desc"|"last_asc"|"pe_asc"|"pe_desc"|"market_cap_desc"|"market_cap_asc"|"turnover_desc"|"main_inflow_desc"|"roe_desc"|"vol_ratio_desc"|"rsi_asc"|"amplitude_desc"|"score_total_desc"|"score_fundamental_desc"|"score_capital_desc"|"score_news_desc"|"score_behavior_desc",
   "changes": "<一句话说明本轮相对上一轮做了什么调整>"
 }
 规则：

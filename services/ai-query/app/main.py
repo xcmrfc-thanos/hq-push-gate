@@ -22,6 +22,7 @@ from psycopg_pool import AsyncConnectionPool
 from .api.internal import fewshot_router
 from .api.internal import router as internal_router
 from .api.routes import router
+from .api.scores import internal_ai_router, scores_router
 from .application.nl2cond import AIQueryService
 from .infrastructure.clickhouse import ClickHouseReader
 from .infrastructure.fewshot_repo import FewshotRepo
@@ -33,6 +34,7 @@ from .infrastructure.llm_gateway import (
 )
 from .infrastructure.llm_repo import ChannelRepo
 from .infrastructure.logging_setup import configure_logging
+from .infrastructure.market_snapshot import MarketSnapshotStore
 from .infrastructure.redis_cache import CondCache
 from .infrastructure.symbol_repo import SymbolMetaRepo
 from .infrastructure.tracing import (
@@ -101,8 +103,10 @@ async def _validation_error_handler(_request: Request, exc: RequestValidationErr
 
 
 app.include_router(router)
+app.include_router(scores_router)
 app.include_router(internal_router)
 app.include_router(fewshot_router)
+app.include_router(internal_ai_router)
 
 _TRUSTED_PROXY_CACHE: tuple[str, TrustedProxyConfig] | None = None
 
@@ -218,8 +222,8 @@ async def lifespan(app: FastAPI):
             pool = AsyncConnectionPool(
                 conninfo=conninfo,
                 min_size=1,
-                max_size=5,
-                kwargs={"autocommit": True},
+                max_size=16,
+                kwargs={"autocommit": True, "options": "-c statement_timeout=5000"},
                 open=False,
             )
             await pool.open(wait=True, timeout=5.0)
@@ -256,15 +260,25 @@ async def lifespan(app: FastAPI):
     )
     prewarm_task = asyncio.create_task(gw.prewarm_loop())
     fewshots = FewshotRepo(pool)
+    fewshots.start()
     symbol_meta = SymbolMetaRepo(pool)
-    ck = ClickHouseReader()
-    cache = CondCache(rdb=rdb) if rdb is not None else CondCache()
+    ck = ClickHouseReader(rdb=rdb)
+    cache = CondCache(rdb=rdb)
+    snapshot_store = MarketSnapshotStore(
+        pool=pool,
+        ck=ck,
+        rdb=rdb,
+        hot_interval_s=float(_env("AI_SNAPSHOT_HOT_INTERVAL_S", "2.0") or "2.0"),
+        warm_interval_s=float(_env("AI_SNAPSHOT_WARM_INTERVAL_S", "300.0") or "300.0"),
+    )
+    snapshot_store.start()
     app.state.svc = AIQueryService(
         llm=gw,
         ck=ck,
         cache=cache,
         fewshots=fewshots,
         symbol_meta=symbol_meta,
+        snapshot_store=snapshot_store,
     )
     app.state.gw = gw
     app.state.pool = pool
@@ -273,6 +287,7 @@ async def lifespan(app: FastAPI):
     app.state.fewshots = fewshots
     app.state.ck = ck
     app.state.cache = cache
+    app.state.snapshot_store = snapshot_store
     otlp_exporter = OTLPHttpExporter.from_env()
     prev_exporter = set_otlp_exporter(otlp_exporter)
     otlp_exporter.start()
@@ -283,6 +298,8 @@ async def lifespan(app: FastAPI):
         prewarm_task.cancel()
         with suppress(asyncio.CancelledError):
             await prewarm_task
+        await snapshot_store.aclose()
+        await fewshots.aclose()
         await ck.aclose()
         await cache.aclose()
         await http.aclose()

@@ -22,6 +22,11 @@ _FUNDAMENTAL_SORTS: dict[str, tuple[str, bool]] = {
     "turnover_desc": ("turnover_rate", True),
     "main_inflow_desc": ("main_net_inflow", True),
     "roe_desc": ("roe", True),
+    "score_total_desc": ("score_total", True),
+    "score_fundamental_desc": ("score_fundamental", True),
+    "score_capital_desc": ("score_capital", True),
+    "score_news_desc": ("score_news", True),
+    "score_behavior_desc": ("score_behavior", True),
 }
 
 
@@ -73,19 +78,23 @@ class SymbolMetaRepo:
         unique = list(dict.fromkeys(s for s in symbols if s))
         if not unique:
             return {}
-        placeholders = ",".join(["%s"] * len(unique))
         sql = (
-            "SELECT symbol, name, COALESCE(board, ''), COALESCE(market_board, ''), "
-            "COALESCE(industry, COALESCE(board, '')), is_st, market_cap, pe_ttm, pb, "
-            "turnover_rate, volume_ratio, COALESCE(concepts, ''), main_net_inflow, main_inflow_pct, roe "
-            f"FROM symbol_meta WHERE market=%s AND symbol IN ({placeholders})"
+            "SELECT m.symbol, m.name, COALESCE(m.board, ''), COALESCE(m.market_board, ''), "
+            "COALESCE(m.industry, COALESCE(m.board, '')), m.is_st, m.market_cap, m.pe_ttm, m.pb, "
+            "m.turnover_rate, m.volume_ratio, COALESCE(m.concepts, ''), m.main_net_inflow, "
+            "m.main_inflow_pct, m.roe, "
+            "sc.total_score, sc.fundamental_score, sc.capital_score, sc.news_score, sc.behavior_score "
+            "FROM symbol_meta m "
+            "LEFT JOIN symbol_score_latest sc ON sc.market = m.market AND sc.symbol = m.symbol "
+            "WHERE m.market = %s AND m.symbol = ANY(%s)"
         )
         try:
             async with self._pool.connection() as conn, conn.cursor() as cur:
-                await cur.execute(sql, (market, *unique))
+                await cur.execute(sql, (market, unique))
                 rows = await cur.fetchall()
-            return {
-                str(r[0]): {
+            out: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                item: dict[str, Any] = {
                     "name": str(r[1] or ""),
                     "board": str(r[2] or ""),
                     "market_board": str(r[3] or ""),
@@ -101,8 +110,14 @@ class SymbolMetaRepo:
                     "main_inflow_pct": float(r[13]) if r[13] is not None else None,
                     "roe": float(r[14]) if r[14] is not None else None,
                 }
-                for r in rows
-            }
+                if len(r) >= 20:
+                    item["score_total"] = float(r[15]) if r[15] is not None else None
+                    item["score_fundamental"] = float(r[16]) if r[16] is not None else None
+                    item["score_capital"] = float(r[17]) if r[17] is not None else None
+                    item["score_news"] = float(r[18]) if r[18] is not None else None
+                    item["score_behavior"] = float(r[19]) if r[19] is not None else None
+                out[str(r[0])] = item
+            return out
         except Exception as exc:  # noqa: BLE001 enrichment is best-effort
             log.warning("symbol_meta lookup failed: %s", exc)
             return {}
@@ -169,7 +184,34 @@ class SymbolMetaRepo:
             clauses.append("roe >= %s")
             args.append(filters.roe_min)
 
-        sql = f"SELECT symbol FROM symbol_meta WHERE {' AND '.join(clauses)} LIMIT 6000"
+        if filters.has_score_filters():
+            score_clauses: list[str] = []
+            if filters.score_total_min is not None:
+                score_clauses.append("sc.total_score >= %s")
+                args.append(filters.score_total_min)
+            if filters.score_fundamental_min is not None:
+                score_clauses.append("sc.fundamental_score >= %s")
+                args.append(filters.score_fundamental_min)
+            if filters.score_capital_min is not None:
+                score_clauses.append("sc.capital_score >= %s")
+                args.append(filters.score_capital_min)
+            if filters.score_news_min is not None:
+                score_clauses.append("sc.news_score >= %s")
+                args.append(filters.score_news_min)
+            if filters.score_behavior_min is not None:
+                score_clauses.append("sc.behavior_score >= %s")
+                args.append(filters.score_behavior_min)
+            prefixed = [
+                c.replace("market=%s", "m.market=%s").replace("status=1", "m.status=1")
+                for c in clauses
+            ]
+            sql = (
+                "SELECT m.symbol FROM symbol_meta m "
+                "JOIN symbol_score_latest sc ON sc.market = m.market AND sc.symbol = m.symbol "
+                f"WHERE {' AND '.join(prefixed + score_clauses)} LIMIT 6000"
+            )
+        else:
+            sql = f"SELECT symbol FROM symbol_meta WHERE {' AND '.join(clauses)} LIMIT 6000"
         try:
             async with self._pool.connection() as conn, conn.cursor() as cur:
                 await cur.execute(sql, tuple(args))

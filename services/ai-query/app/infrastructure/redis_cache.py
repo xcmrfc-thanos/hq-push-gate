@@ -1,33 +1,68 @@
-"""Async Redis cache storing normalized NL-to-condition results (30 min TTL).
+"""Async Redis cache storing normalized NL-to-condition and chat results (30 min TTL).
 
-Only validated condition objects and ``UnknownResult`` entries are cached; market quotes
-are always queried live from ClickHouse.
+When ``rdb=None`` (and no explicit ``url`` is provided), degrades cleanly to a bounded
+in-process TTL cache without auto-dialing ``HQ_REDIS_URL``.
 """
 from __future__ import annotations
 
 import json
-import os
+import time
+from typing import Any
 
 import redis.asyncio as aioredis
 
 TTL_SECONDS = 1800
+_MAX_MEM_ENTRIES = 1024
 
 
 class CondCache:
-    def __init__(self, url: str | None = None, rdb=None) -> None:
+    """Condition and chat DSL cache backed by Redis with safe in-process degradation."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        rdb: Any = None,
+        *,
+        ttl_seconds: int = TTL_SECONDS,
+        max_mem_entries: int = _MAX_MEM_ENTRIES,
+    ) -> None:
+        self._ttl = max(1, int(ttl_seconds))
+        self._max_mem_entries = max(1, int(max_mem_entries))
+        self._mem: dict[str, tuple[float, dict[str, Any]]] = {}
         if rdb is not None:
-            self.r = rdb
+            self.r: Any = rdb
             self._owns_rdb = False
-        else:
-            url = url or os.environ.get("HQ_REDIS_URL", "redis://127.0.0.1:23002/0")
+        elif url is not None:
             self.r = aioredis.from_url(url, socket_timeout=2, decode_responses=True)
             self._owns_rdb = True
+        else:
+            # Degrade cleanly when Redis is unavailable; never auto-dial HQ_REDIS_URL.
+            self.r = None
+            self._owns_rdb = False
 
-    async def get(self, key: str) -> dict | None:
+    def _prune_mem(self, now: float) -> None:
+        expired = [k for k, (exp, _v) in self._mem.items() if now >= exp]
+        for k in expired:
+            self._mem.pop(k, None)
+        if len(self._mem) > self._max_mem_entries:
+            excess = len(self._mem) - self._max_mem_entries
+            for k in list(self._mem.keys())[:excess]:
+                self._mem.pop(k, None)
+
+    async def get(self, key: str) -> dict[str, Any] | None:
+        if self.r is None:
+            now = time.monotonic()
+            hit = self._mem.get(key)
+            if hit is None:
+                return None
+            if now >= hit[0]:
+                self._mem.pop(key, None)
+                return None
+            return dict(hit[1])
         try:
             v = await self.r.get(key)
         except aioredis.RedisError:
-            return None  # 缓存不可用降级直查
+            return None
         if not v:
             return None
         try:
@@ -35,15 +70,23 @@ class CondCache:
         except json.JSONDecodeError:
             return None
 
-    async def put(self, key: str, payload: dict) -> None:
+    async def put(self, key: str, payload: dict[str, Any], ttl_seconds: int | None = None) -> None:
+        ttl = max(1, int(ttl_seconds)) if ttl_seconds is not None else self._ttl
+        if self.r is None:
+            now = time.monotonic()
+            self._prune_mem(now)
+            self._mem[key] = (now + ttl, dict(payload))
+            if len(self._mem) > self._max_mem_entries:
+                self._prune_mem(now)
+            return
         try:
-            await self.r.set(key, json.dumps(payload, ensure_ascii=False), ex=TTL_SECONDS)
+            await self.r.set(key, json.dumps(payload, ensure_ascii=False), ex=ttl)
         except aioredis.RedisError:
-            pass  # 缓存失败不影响主流程
+            pass
 
     async def aclose(self) -> None:
-        """仅关闭本实例自建的连接池；复用 lifespan rdb 时为空操作。"""
-        if not self._owns_rdb:
+        """Close only self-owned Redis connections; shared or degraded instances are no-ops."""
+        if not self._owns_rdb or self.r is None:
             return
         try:
             await self.r.aclose()

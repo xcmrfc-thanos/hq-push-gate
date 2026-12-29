@@ -41,7 +41,7 @@ def test_service_records_resolved_unknown_and_injects_shots():
         [{"id": 1, "question": "涨幅超过5%的股票", "condition_json": '{"type":"PCT_CHANGE","threshold":5}'}]
     )
     llm = FakeLLM('{"type":"PRICE_ABOVE","threshold":100}')
-    svc = AIQueryService(llm, FakeCK(), FakeCache(), fewshots=fs)
+    svc = AIQueryService(llm, FakeCK(), FakeCache(), fewshots=fs, enable_fast_parser=False)
     run(svc.query("价格超过100元的股票"))
     assert len(fs.resolved) == 1
     assert "相似问法参考" in llm.systems[0]
@@ -65,16 +65,27 @@ def test_service_unknown_result_does_not_write_resolved():
     assert out["condition"]["mode"] == "unsupported" and fs.resolved == []
 
 
-def test_repo_inserts_pending_increments_existing_and_respects_rowcount():
+def test_repo_inserts_pending_on_conflict_and_async_queue():
     pool = RecordingPool()
     repo = FewshotRepo(pool)
     run(repo.record_resolved("涨幅超过5%", '{"type":"PCT_CHANGE","threshold":5}'))
     insert = [e for e in pool.executed if e[0].startswith("INSERT INTO fewshot_sample")]
     assert len(insert) == 1 and insert[0][1][3] == "PENDING"
+    assert "ON CONFLICT (question) DO UPDATE" in insert[0][0]
+    assert "fewshot_sample.hit_count + 1" in insert[0][0]
 
-    existing_pool = RecordingPool(row=("01900000-0000-7000-8000-000000000001",))
-    run(FewshotRepo(existing_pool).record_resolved("涨幅超过5%", '{"type":"PCT_CHANGE","threshold":5}'))
-    assert any(e[0].startswith("UPDATE fewshot_sample SET hit_count") for e in existing_pool.executed)
+    # Verify bounded async background queue offloads writes off critical path.
+    async def queue_case() -> None:
+        q_pool = RecordingPool()
+        q_repo = FewshotRepo(q_pool, max_queue_size=4)
+        assert q_repo.enqueue_resolved("测试问法", '{"type":"MA_BULL"}') is True
+        assert q_repo.enqueue_unknown("未知问法") is True
+        await q_repo.flush()
+        await q_repo.aclose()
+        assert len(q_pool.executed) == 2
+        assert all("ON CONFLICT (question) DO UPDATE" in sql for sql, _ in q_pool.executed)
+
+    run(queue_case())
 
     zero_pool = RecordingPool(rowcount=0)
     zero_repo = FewshotRepo(zero_pool)

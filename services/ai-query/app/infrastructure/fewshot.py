@@ -30,7 +30,7 @@ FEW_SHOTS = """以下是从自然语言到筛选条件的映射示例：
 "优质白马股" → {"type":"UNKNOWN","mode":"unsupported","explain":"暂不支持仅凭自然语言直接做基本面条件解析，可在多轮对话用 filters 指定 PE/市值/换手率/主力净流入/ROE/行业/概念等过滤"}
 "什么是MACD" → {"type":"UNKNOWN","mode":"explain","explain":"MACD（指数平滑异同移动平均线）是技术分析指标，由快线EMA(12)减去慢线EMA(26)得到DIF，再计算DIF的EMA(9)得到DEA，两者之差即柱状图MACD。"}
 
-多轮对话排序关键词参考（sort_by 白名单，全部 16 种）：
+多轮对话排序关键词参考（sort_by 白名单，全部 21 种）：
 "按涨幅从高到低" → "sort_by":"pct_desc"
 "按涨幅从低到高" → "sort_by":"pct_asc"
 "按成交额排" → "sort_by":"amount_desc"
@@ -47,4 +47,9 @@ FEW_SHOTS = """以下是从自然语言到筛选条件的映射示例：
 "按量比从高到低" → "sort_by":"vol_ratio_desc"
 "按RSI从低到高" → "sort_by":"rsi_asc"
 "按振幅从高到低" → "sort_by":"amplitude_desc"
+"按综合评分从高到低" → "sort_by":"score_total_desc"
+"按基本面评分从高到低" → "sort_by":"score_fundamental_desc"
+"按资金面评分从高到低" → "sort_by":"score_capital_desc"
+"按消息面评分从高到低" → "sort_by":"score_news_desc"
+"按盘面行为评分从高到低" → "sort_by":"score_behavior_desc"
 """

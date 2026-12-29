@@ -123,12 +123,18 @@ def test_compiler_snapshot_and_indicator_joins():
     assert params["p0"] == "6.5" and "6.5" not in sql
 
     ind_sql, ind_params = compiler.compile_query(
-        parse_condition({"type": "MA_BULL"}), sort_by="vol_ratio_desc"
+        parse_condition({"type": "MA_BULL"}),
+        sort_by="vol_ratio_desc",
+        allowed_symbols=["600519"],
     )
     assert "LEFT JOIN (" in ind_sql and "stock_daily_indicator" in ind_sql
     assert ind_params["ind_days"] == "30"
     assert "date >= today() - {ind_days:UInt16}" in ind_sql
-    assert "argMax(ma_bull, (date, ingest_version))" in ind_sql
+    # Tuple argMax collapses duplicate argMax calls; symbol IN {syms} pushed into subquery i;
+    # duplicate ind_rsi14/ind_consec_up wire aliases dropped.
+    assert "WITH argMax(" in ind_sql
+    assert ind_sql.count("symbol IN {syms:Array(String)}") == 2
+    assert "AS ind_rsi14" not in ind_sql and "AS ind_consec_up" not in ind_sql
     assert {"amplitude_desc", "vol_ratio_desc", "rsi_asc"} <= set(SORT_WHITELIST)
 
     # Indicator-only sort forces join even for price condition
@@ -180,6 +186,7 @@ def test_async_reader_screen_posts_multipart_with_basic_auth():
 
     async def handler(request: httpx.Request) -> httpx.Response:
         captured["method"] = request.method
+        captured["url"] = str(request.url)
         captured["content_type"] = request.headers.get("content-type", "")
         captured["auth"] = request.headers.get("authorization", "")
         boundary = captured["content_type"].split("boundary=", 1)[1].strip('"')
@@ -216,6 +223,8 @@ def test_async_reader_screen_posts_multipart_with_basic_auth():
         )
         await client.aclose()
         assert captured["method"] == "POST"
+        assert "max_execution_time=7" in captured["url"]
+        assert "max_memory_usage=" in captured["url"]
         assert captured["content_type"].startswith("multipart/form-data")
         assert captured["auth"].startswith("Basic ")
         assert "FROM stock_snapshot_latest" in captured["form"]["query"]
@@ -263,6 +272,9 @@ def test_async_preview_frequency_notes_and_empty_inputs():
 
         ind = await reader.preview_frequency(parse_condition({"type": "ABOVE_MA", "period": 20}), days=3)
         assert "note" not in ind
+        # FrequencySQLCompiler projects only columns referenced by cond (close + ma20, not rsi14/macd_cross).
+        assert "ma20" in captured["body"] and "close" in captured["body"]
+        assert "rsi14" not in captured["body"] and "macd_cross" not in captured["body"]
 
         empty = await reader.preview_frequency(
             parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), days=30, allowed_symbols=[]
@@ -272,5 +284,31 @@ def test_async_preview_frequency_notes_and_empty_inputs():
         with pytest.raises(ValueError):
             await reader.preview_frequency(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), market="INVALID")
         await client.aclose()
+
+    run(case())
+
+
+def test_frequency_preview_caches_in_redis_15min_ttl():
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"data": [{"date": "2026-06-01", "hits": "9"}]})
+
+    async def case() -> None:
+        from app.tests.conftest import FakeRedis
+
+        rdb = FakeRedis()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        reader = ClickHouseReader(
+            base_url="http://ck.test:8123", user="u", password="p", http_client=client, rdb=rdb
+        )
+        cond = parse_condition({"type": "MA_BULL"})
+        first = await reader.preview_frequency(cond, days=10)
+        second = await reader.preview_frequency(cond, days=10)
+        await client.aclose()
+        assert first == second and calls == 1
+        assert len(rdb.set_calls) == 1 and rdb.set_calls[0][2] == 900
 
     run(case())

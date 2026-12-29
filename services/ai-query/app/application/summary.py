@@ -80,6 +80,16 @@ def build_screen_summary(rows: list[dict[str, Any]], filters: ScreenFilters | No
             tags.append(f"主力占比>={filters.main_inflow_pct_min:g}%")
         if filters.roe_min is not None:
             tags.append(f"ROE>={filters.roe_min:g}%")
+        if filters.score_total_min is not None:
+            tags.append(f"综合评分>={filters.score_total_min:g}")
+        if filters.score_fundamental_min is not None:
+            tags.append(f"基本面评分>={filters.score_fundamental_min:g}")
+        if filters.score_capital_min is not None:
+            tags.append(f"资金面评分>={filters.score_capital_min:g}")
+        if filters.score_news_min is not None:
+            tags.append(f"消息面评分>={filters.score_news_min:g}")
+        if filters.score_behavior_min is not None:
+            tags.append(f"盘面行为评分>={filters.score_behavior_min:g}")
         if tags:
             highlights.append("已叠加过滤：" + "，".join(tags) + "。")
 

@@ -37,13 +37,13 @@ class ChannelRepo:
 
     async def list_channels(self, model_type: str = "chat") -> list[Channel]:
         """Return enabled channels for ``model_type``, cached for ``ttl`` seconds."""
+        now = time.monotonic()
+        hit = self._cache.get(model_type)
+        if hit and now - hit[0] < self._ttl:
+            return hit[1]
+        channels = await self._fetch(model_type)
         async with self._lock:
-            now = time.monotonic()
-            hit = self._cache.get(model_type)
-            if hit and now - hit[0] < self._ttl:
-                return hit[1]
-            channels = await self._fetch(model_type)
-            self._cache[model_type] = (now, channels)
+            self._cache[model_type] = (time.monotonic(), channels)
             return channels
 
     async def _fetch(self, model_type: str) -> list[Channel]:
