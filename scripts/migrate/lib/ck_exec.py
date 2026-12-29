@@ -104,7 +104,7 @@ def build_headers() -> dict[str, str]:
     user = os.environ.get("HQ_CH_USER", "")
     pwd = os.environ.get("HQ_CH_PASS", "")
     if user:
-        token = base64.b64encode(f"{user}:{pwd}".encode("utf-8")).decode("ascii")
+        token = base64.b64encode(f"{user}:{pwd}".encode()).decode("ascii")
         headers["Authorization"] = f"Basic {token}"
     return headers
 

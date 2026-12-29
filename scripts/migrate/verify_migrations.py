@@ -7,9 +7,11 @@
 2. migrations/postgres/ 零 MySQL 遗留方言（AUTO_INCREMENT / ENGINE=InnoDB / ON DUPLICATE KEY / 反引号 / IFNULL）；
 3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK，且不使用 CONCURRENTLY 等不可进事务 DDL
    （如需使用须改用 --no-transaction 并在 docs/ops/deploy/migrations.md 登记）；
-4. migrations/postgres/ 1.0.0 基线不含已废弃表与已收敛列，10 个布尔标志列使用原生 BOOLEAN，并启用 IF NOT EXISTS 幂等建表；
+4. migrations/postgres/ 1.0.0 基线不含已废弃表与已收敛列，10 个布尔标志列使用原生 BOOLEAN，
+   并启用 IF NOT EXISTS 幂等建表；
 5. migrations/clickhouse/ 经词法拆分后每条语句合法，且所有 CREATE TABLE / MATERIALIZED VIEW 含 IF NOT EXISTS；
-6. migrations/doris/（存在时）由运维按 docs/ops/security/compliance-privacy.md 手工执行，所有 CREATE TABLE 含 IF NOT EXISTS；
+6. migrations/doris/（存在时）由运维按 docs/ops/security/compliance-privacy.md 手工执行，
+   所有 CREATE TABLE 含 IF NOT EXISTS；
 7. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
 """
 from __future__ import annotations
@@ -36,7 +38,10 @@ MYSQL_FORBIDDEN = [
 
 PG_FORBIDDEN_REMOVED = [
     (re.compile(r"\b(market_dict|watch_group|watch_group_item|alert_cursor_seq)\b", re.I), "removed legacy table"),
-    (re.compile(r"\b(dingtalk_webhook|feishu_webhook|hook_url)\b", re.I), "removed webhook column (consolidated to user_webhook_endpoint)"),
+    (
+        re.compile(r"\b(dingtalk_webhook|feishu_webhook|hook_url)\b", re.I),
+        "removed webhook column (consolidated to user_webhook_endpoint)",
+    ),
 ]
 
 PG_TX_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT|ROLLBACK)\s*;", re.I | re.M)
