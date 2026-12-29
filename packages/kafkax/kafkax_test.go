@@ -78,7 +78,9 @@ func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
 		}
 	}
 
-	runConsumerLoop(ctx, fetch, nil, time.Millisecond, 4*time.Millisecond, func(msgCtx context.Context, m kafka.Message) error {
+	b := NewConsumerBuilder(nil, nil).WithBackoff(time.Millisecond, 4*time.Millisecond)
+	b.fetchFn = fetch
+	b.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
 		handled = append(handled, string(m.Value))
 		seenTraces = append(seenTraces, obs.TraceFromCtx(msgCtx))
 		if string(m.Value) == "m1" {

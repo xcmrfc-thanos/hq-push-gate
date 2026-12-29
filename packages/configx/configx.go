@@ -128,7 +128,7 @@ func (e *Env) Uint32List(key string, def []uint32) []uint32 {
 	return out
 }
 
-// GuardProd 生产凭据门禁（规范见 docs/architecture/11-接口与安全规范.md）：
+// GuardProd 生产凭据门禁（规范见 docs/architecture/05-security-and-api.md）：
 // HQ_PROFILE=prod 时，任一凭据为空或仍等于 dev 默认值即 fail-fast 拒绝启动，杜绝弱密钥上线。
 // 非 prod 环境不做任何检查。entries 每项 = {报告名(建议 env 键名), 当前生效值, dev 默认值}。
 func GuardProd(entries ...[3]string) {
@@ -143,6 +143,6 @@ func GuardProd(entries ...[3]string) {
 		}
 	}
 	if len(weak) > 0 {
-		panic(fmt.Sprintf("HQ_PROFILE=prod: weak or empty credentials %v; inject strong secrets via env or K8s Secret (see docs/architecture/11-接口与安全规范.md)", weak))
+		panic(fmt.Sprintf("HQ_PROFILE=prod: weak or empty credentials %v; inject strong secrets via env or K8s Secret (see docs/architecture/05-security-and-api.md)", weak))
 	}
 }

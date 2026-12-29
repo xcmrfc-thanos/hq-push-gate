@@ -61,7 +61,7 @@ func TestGuardProd(t *testing.T) {
 			t.Fatal("expected panic for weak credential in prod")
 		}
 		msg, ok := r.(string)
-		if !ok || !strings.Contains(msg, "docs/architecture/11-接口与安全规范.md") {
+		if !ok || !strings.Contains(msg, "docs/architecture/05-security-and-api.md") {
 			t.Fatalf("unexpected panic message: %v", r)
 		}
 	}()

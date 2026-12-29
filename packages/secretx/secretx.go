@@ -1,4 +1,4 @@
-// Package secretx 提供渠道凭据加密与 SSRF 防护（规范见 docs/architecture/11-接口与安全规范.md）：
+// Package secretx 提供渠道凭据加密与 SSRF 防护（规范见 docs/architecture/05-security-and-api.md）：
 // AES-256-GCM 密文格式为 v1:<kid>:<base64url(nonce||ct||tag)>。
 //
 // 主密钥仅从环境变量 HQ_MASTER_KEYS 读取（与 ai-query/app/infrastructure/secrets.py 同格式同口径）：
@@ -139,7 +139,7 @@ func (r *KeyRing) Decrypt(token string) (string, error) {
 	return string(pt), nil
 }
 
-// MaskSecret 日志/列表脱敏：abc***last4（规范见 docs/architecture/11-接口与安全规范.md）。
+// MaskSecret 日志/列表脱敏：abc***last4（规范见 docs/architecture/05-security-and-api.md）。
 func MaskSecret(s string) string {
 	if len(s) <= 8 {
 		return "***"

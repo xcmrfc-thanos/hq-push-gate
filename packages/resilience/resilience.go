@@ -1,7 +1,7 @@
 // Package resilience 提供服务级轻量韧性原语：超时包装（Call）与熔断器（Breaker），
 // 并暴露 Prometheus 指标（调用结果、拒绝数、状态与耗时）。
 //
-// 熔断口径（见 docs/architecture/02-总体架构设计.md）：
+// 熔断口径（见 docs/architecture/07-adr.md）：
 //   - Closed：正常放行，连续失败达到阈值后转 Open；
 //   - Open：冷却期内直接拒绝（ErrOpen），冷却期满转 HalfOpen；
 //   - HalfOpen：允许有限探测请求，成功即闭合，失败立即重新 Open。

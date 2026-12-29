@@ -1,5 +1,5 @@
 // Package httpx 提供统一 HTTP 响应信封、Gin 引擎基线、内部鉴权、请求体限流与优雅停机原语
-// （规范见 docs/architecture/11-接口与安全规范.md）。
+// （规范见 docs/architecture/05-security-and-api.md）。
 // 信封格式：成功 {code:0, msg:"ok", data}；失败 {code, msg}（data 省略），HTTP 状态码与业务码分段对齐。
 package httpx
 

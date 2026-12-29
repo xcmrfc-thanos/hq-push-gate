@@ -1,5 +1,5 @@
 // Package contract 定义冻结契约常量：Topic 名称、分区数、ID 语义与槽位规则。
-// 冻结来源：docs/architecture/07-设计基线与验收口径.md、docs/architecture/04-数据模型与接口契约.md。
+// 冻结来源：docs/architecture/03-data-and-contracts.md、docs/architecture/07-adr.md。
 package contract
 
 import "strconv"
@@ -24,7 +24,7 @@ const (
 // ZeroUUID UUID 列的零值哨兵（无关联规则/系统级记录使用，避免 NULL 与空字符串歧义）。
 const ZeroUUID = "00000000-0000-0000-0000-000000000000"
 
-// Redis Key 前缀（契约见 docs/architecture/04-数据模型与接口契约.md）。
+// Redis Key 前缀（契约见 docs/architecture/03-data-and-contracts.md）。
 const (
 	RedisSnapPrefix   = "snap:"          // snap:{market}:{symbol}
 	RedisConnPrefix   = "conn:"          // conn:{userId} -> gatewayId

@@ -1,4 +1,4 @@
-// Package wsproto 定义客户端 WebSocket JSON 协议（冻结契约见 docs/architecture/04-数据模型与接口契约.md）。
+// Package wsproto 定义客户端 WebSocket JSON 协议（冻结契约见 docs/architecture/03-data-and-contracts.md）。
 package wsproto
 
 import "encoding/json"
@@ -14,7 +14,7 @@ const (
 	TypeAlert = "alert"
 	TypeAck   = "ack"
 	TypeSys   = "sys"
-	TypeError = "error" // 非法帧/越权订阅错误帧（docs/architecture/11-接口与安全规范.md）
+	TypeError = "error" // 非法帧/越权订阅错误帧（docs/architecture/05-security-and-api.md）
 )
 
 // ClientMsg 客户端上行消息帧。
@@ -70,7 +70,7 @@ type SysData struct {
 	Code string `json:"code"`
 }
 
-// ErrorData 错误提示帧（{type:"error", data:{code,msg}}，见 docs/architecture/11-接口与安全规范.md）。
+// ErrorData 错误提示帧（{type:"error", data:{code,msg}}，见 docs/architecture/05-security-and-api.md）。
 type ErrorData struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`
