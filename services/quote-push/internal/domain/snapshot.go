@@ -1,14 +1,14 @@
-// Package domain 领域模型，不依赖 Kafka、Redis 和 Web 框架。
+// Package domain 定义 quote-push 领域键规则与涨跌幅计算，不依赖 Kafka、Redis 与 Web 框架。
 package domain
 
 import hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 
-// SymbolKey 行情路由键 "market:symbol"。
+// SymbolKey 返回行情路由键 "market:symbol"。
 func SymbolKey(m hqv1.Market, symbol string) string {
 	return m.String() + ":" + symbol
 }
 
-// Pct 相对昨收涨跌幅（百分比，保留两位）。
+// Pct 计算相对昨收涨跌幅（百分比，保留两位小数）。
 func Pct(last, preClose float64) float64 {
 	if preClose <= 0 {
 		return 0

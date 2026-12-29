@@ -1,3 +1,4 @@
+// Package config 提供 hq-gateway 环境变量配置加载（前缀 HQ_GATEWAY_）。
 package config
 
 import (
@@ -6,13 +7,16 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 )
 
-// Config hq-gateway 配置（前缀 HQ_GATEWAY_）。
+// DefaultInternalToken 本地开发默认内部令牌；生产环境（HQ_PROFILE=prod）由 GuardProd 禁止使用。
+const DefaultInternalToken = "dev-internal-token"
+
+// Config 定义 hq-gateway 服务运行时配置（前缀 HQ_GATEWAY_）。
 type Config struct {
 	HTTPAddr      string
 	KafkaBrokers  []string
 	MaxBatchTicks int
 
-	// 内置行情源选择：off（默认，仅 HTTP 被动接入）/ sim（内置模拟源）/ eastmoney（东财免费快照）。
+	// 内置行情源选择：off（默认，仅 HTTP 被动接入）/ sim（内置模拟源）/ eastmoney（东财快照源）。
 	Source string
 
 	SimRate    float64 // sim：每秒批次
@@ -24,16 +28,17 @@ type Config struct {
 	EastBackoff    time.Duration // eastmoney：退避基值
 	EastBackoffMax time.Duration // eastmoney：退避封顶
 	EastMaxBatch   int           // eastmoney：单请求 secid 上限
-	EastSymbols    []string      // eastmoney：标的列表（全市场发现与 symbol_meta 入库在 kline-history 分支）
-	EastSession    bool          // eastmoney：仅在 A 股交易时段轮询（默认关，便于收盘后联调）
-	InternalToken  string        // /internal/bench/* 内部令牌
+	EastSymbols    []string      // eastmoney：标的列表
+	EastSession    bool          // eastmoney：仅在 A 股交易时段轮询
+	InternalToken  string        // /internal/bench/* 内部鉴权令牌
 	IngestToken    string        // /ingest/ticks 鉴权令牌（未配置时复用 InternalToken）
 	IngestRPS      int           // /ingest/ticks 每秒最大批次（轻量令牌桶）
 }
 
+// Load 从环境变量加载 hq-gateway 配置。
 func Load() Config {
 	e := configx.New("HQ_GATEWAY")
-	internalToken := e.Str("INTERNAL_TOKEN", "dev-internal-token")
+	internalToken := e.Str("INTERNAL_TOKEN", DefaultInternalToken)
 	return Config{
 		HTTPAddr:      e.Str("HTTP_ADDR", ":23021"),
 		KafkaBrokers:  e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),

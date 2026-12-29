@@ -1,9 +1,8 @@
-// Package transport HTTP 接入层（Gin）。
+// Package transport 提供 hq-gateway HTTP 接入层（基于共享 httpx Gin 引擎）。
 package transport
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/hqpush/gate/packages/httpx"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/application"
@@ -20,7 +20,6 @@ import (
 
 const defaultIngestRPS = 200
 
-// tokenBucket 轻量令牌桶：限制 /ingest/ticks 每秒最大批次数（按进程）。
 type tokenBucket struct {
 	mu     sync.Mutex
 	rate   float64
@@ -60,66 +59,66 @@ func (b *tokenBucket) allow() bool {
 	return true
 }
 
-// NewRouter 构建 Gin 路由：POST /ingest/ticks 批量接入（X-Internal-Token 鉴权 + 限流 + body 上限）。
-func NewRouter(ingest *application.IngestService, maxBatch int, metrics *obs.Metrics, ready func() bool, ingestToken string, ingestRPS int) *gin.Engine {
-	r := gin.New()
-	r.Use(gin.Recovery())
-	r.Use(traceMiddleware())
-	metrics.RegisterGin(r, func(context.Context) bool { return ready() })
+// NewRouter 构建 Gin 路由引擎：挂载健康检查、指标、W3C traceparent 追踪与 POST /ingest/ticks 批量接入端点。
+func NewRouter(
+	ingest *application.IngestService,
+	maxBatch int,
+	metrics *obs.Metrics,
+	readyFn func(context.Context) error,
+	ingestToken string,
+	ingestRPS int,
+) *gin.Engine {
+	r := httpx.NewGinEngine(metrics, readyFn)
 	limiter := newTokenBucket(ingestRPS)
-	r.POST("/ingest/ticks", func(c *gin.Context) {
-		got := c.GetHeader("X-Internal-Token")
-		if ingestToken == "" || subtle.ConstantTimeCompare([]byte(got), []byte(ingestToken)) != 1 {
-			httpx.GinErr(c, http.StatusUnauthorized, 40103, "unauthorized")
-			return
-		}
-		if !limiter.allow() {
-			httpx.GinErr(c, http.StatusTooManyRequests, 42901, "rate limit exceeded")
-			return
-		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, int64(maxBatch)*512)
-		body, err := io.ReadAll(c.Request.Body)
-		if err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				httpx.GinErr(c, http.StatusRequestEntityTooLarge, 41301, "payload too large")
-				return
-			}
-			httpx.GinErr(c, http.StatusBadRequest, 40001, "read body failed")
-			return
-		}
-		var ticks []*domain.Tick
-		if err := json.Unmarshal(body, &ticks); err != nil {
-			httpx.GinErr(c, http.StatusBadRequest, 40001, "invalid json: "+err.Error())
-			return
-		}
-		if len(ticks) == 0 {
-			httpx.GinErr(c, http.StatusBadRequest, 40002, "empty batch")
-			return
-		}
-		if len(ticks) > maxBatch {
-			httpx.GinErr(c, http.StatusBadRequest, 40003, "batch too large")
-			return
-		}
-		for _, tk := range ticks {
-			if tk == nil {
-				httpx.GinErr(c, http.StatusBadRequest, 40004, "nil tick")
-				return
-			}
-		}
-		rejected, err := ingest.Ingest(c.Request.Context(), ticks)
-		if err != nil {
-			httpx.GinErr(c, http.StatusServiceUnavailable, 50301, "publish failed")
-			return
-		}
-		httpx.GinOK(c, http.StatusOK, map[string]int64{
-			"accepted": int64(len(ticks) - rejected), "rejected": int64(rejected),
-		})
-	})
-	return r
-}
+	maxBodyBytes := int64(maxBatch) * 512
 
-// traceMiddleware gin 版 trace_id 传播 + OTel Server Span（X-Trace-Id / W3C traceparent）。
-func traceMiddleware() gin.HandlerFunc {
-	return obs.TraceGinMiddleware()
+	r.POST("/ingest/ticks",
+		httpx.GinInternalAuth(ingestToken),
+		httpx.MaxBodyMiddleware(maxBodyBytes),
+		func(c *gin.Context) {
+			if !limiter.allow() {
+				httpx.GinErr(c, http.StatusTooManyRequests, 42901, "rate limit exceeded")
+				return
+			}
+			body, err := io.ReadAll(c.Request.Body)
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					httpx.GinErr(c, http.StatusRequestEntityTooLarge, 41301, "payload too large")
+					return
+				}
+				httpx.GinErr(c, http.StatusBadRequest, 40001, "read body failed")
+				return
+			}
+			var ticks []*domain.Tick
+			if err := json.Unmarshal(body, &ticks); err != nil {
+				httpx.GinErr(c, http.StatusBadRequest, 40001, "invalid json: "+err.Error())
+				return
+			}
+			if len(ticks) == 0 {
+				httpx.GinErr(c, http.StatusBadRequest, 40002, "empty batch")
+				return
+			}
+			if len(ticks) > maxBatch {
+				httpx.GinErr(c, http.StatusBadRequest, 40003, "batch too large")
+				return
+			}
+			for _, tk := range ticks {
+				if tk == nil {
+					httpx.GinErr(c, http.StatusBadRequest, 40004, "nil tick")
+					return
+				}
+			}
+			rejected, err := ingest.Ingest(c.Request.Context(), ticks)
+			if err != nil {
+				httpx.GinErr(c, http.StatusServiceUnavailable, 50301, "publish failed")
+				return
+			}
+			httpx.GinOK(c, http.StatusOK, map[string]int64{
+				"accepted": int64(len(ticks) - rejected),
+				"rejected": int64(rejected),
+			})
+		},
+	)
+	return r
 }

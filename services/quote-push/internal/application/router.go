@@ -5,7 +5,6 @@ import (
 	"hash/fnv"
 	"math/rand/v2"
 	"sort"
-	"strconv"
 	"sync"
 	"time"
 
@@ -13,30 +12,28 @@ import (
 	"github.com/hqpush/gate/services/quote-push/internal/domain"
 )
 
-// RouteIndex 路由索引接口（Redis 适配实现）：
-// symgw:{market}:{symbol} -> 订阅该 symbol 的 gateway 集合；
-// gwidslots:{gatewayId}  -> 该实例租约持有的槽位集合。
+// RouteIndex 定义订阅路由索引查询端口（由 internal/infrastructure 实现）：
+//   - symgw:{market}:{symbol} -> 订阅该标的的网关实例集合；
+//   - gwidslots:{gatewayId}  -> 该实例租约持有的槽位集合。
 type RouteIndex interface {
-	SymbolGateways(ctx context.Context, symKey string) ([]string, error)
 	GatewaysOfSymbols(ctx context.Context, symKeys []string) (map[string][]string, error)
 	GatewaySlots(ctx context.Context, gatewayID string) ([]uint32, error)
 }
 
-// Target 一个投递目标：实例与其持有的某个槽位。
+// Target 表示一条 ws_push 投递目标：网关实例与其持有的槽位编号。
 type Target struct {
 	GatewayID   string
 	GatewaySlot uint32
 }
 
-// Router 将合并后的 tick 按订阅索引扇出到 ws_push 目标槽位。
-// 同一 symbol 多实例订阅时每个实例投递一份；单实例多槽位按 symbol 稳定哈希选槽，
-// 让一个实例持有的多个槽位/分区共同分担流量（避免全部灌到最小槽位形成热分区）。
+// Router 将行情按订阅索引路由到目标网关槽位，并通过短 TTL 本地缓存吸收 Redis 读放大。
 type Router struct {
 	idx       RouteIndex
 	symCache  *routeCache[[]string]
 	slotCache *routeCache[[]uint32]
 }
 
+// NewRouter 创建带本地缓存 TTL 的行情路由器。
 func NewRouter(idx RouteIndex, ttl time.Duration) *Router {
 	return &Router{
 		idx:       idx,
@@ -45,10 +42,8 @@ func NewRouter(idx RouteIndex, ttl time.Duration) *Router {
 	}
 }
 
-// Resolve 返回 symKey 的投递目标集合。
-// 仅对缓存 miss 的 symbol 做一次批量查询；单个 symbol 查询失败降级跳过而不中断整批。
-// 任一网关的槽位查询（Redis）失败时返回已解析的部分目标并向上透传错误，
-// 由调用方（如 snapshot_kline 消费循环）触发重试，避免静默丢 K 线并提交 offset。
+// Resolve 批量解析标的集合对应的投递目标。
+// 仅对缓存未命中的标的发起批量查询；任一网关槽位查询失败时返回已解析的部分结果并向上透传错误。
 func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Target, error) {
 	gwBySym := make(map[string][]string, len(symKeys))
 	misses := make([]string, 0, len(symKeys))
@@ -72,7 +67,7 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 		for _, sym := range misses {
 			gws, ok := got[sym]
 			if !ok {
-				continue // 单 symbol 查询失败：降级跳过，不中断整批
+				continue
 			}
 			sorted := append([]string(nil), gws...)
 			sort.Strings(sorted)
@@ -92,10 +87,10 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 				if firstErr == nil {
 					firstErr = err
 				}
-				continue // 继续解析其余网关，但最终向上透传错误
+				continue
 			}
 			if len(slots) == 0 {
-				continue // 实例暂未持有槽位（扩缩容中），跳过
+				continue
 			}
 			targets = append(targets, Target{
 				GatewayID:   gw,
@@ -110,7 +105,7 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 	return out, nil
 }
 
-// Fanout 按 Resolve 结果将 ticks 分组为 slot -> ticks。
+// Fanout 按解析好的目标映射将行情切片按 (GatewayID, GatewaySlot) 分组聚合。
 func (r *Router) Fanout(ticks []*hqv1.Tick, targets map[string][]Target) map[Target][]*hqv1.Tick {
 	out := make(map[Target][]*hqv1.Tick)
 	for _, t := range ticks {
@@ -121,7 +116,6 @@ func (r *Router) Fanout(ticks []*hqv1.Tick, targets map[string][]Target) map[Tar
 	return out
 }
 
-// slotForSymbol 按 symbol 稳定哈希在实例槽位集合中选一个槽位（同 symbol 始终同槽，避免重复/乱序）。
 func slotForSymbol(sym string, n int) int {
 	if n <= 1 {
 		return 0
@@ -147,8 +141,6 @@ func (r *Router) gatewaySlots(ctx context.Context, gw string) ([]uint32, error) 
 
 const routeCacheMaxEntries = 10000
 
-// routeCache 短 TTL 缓存，吸收高频扇出下的 Redis 读放大。
-// TTL 带 ±20% 随机抖动防止集体过期；条目数有上限并清理过期条目避免内存无界增长。
 type routeCache[T any] struct {
 	mu   sync.RWMutex
 	ttl  time.Duration
@@ -179,7 +171,6 @@ func (c *routeCache[T]) get(key string) (T, bool) {
 func (c *routeCache[T]) set(key string, val T) {
 	ttl := c.ttl
 	if ttl > 0 {
-		// ±20% 抖动：避免同一批 symbol 在扩容/发布后集体过期造成 Redis 尖峰
 		ttl = time.Duration(float64(ttl) * (0.8 + rand.Float64()*0.4))
 	}
 	now := time.Now()
@@ -193,7 +184,6 @@ func (c *routeCache[T]) set(key string, val T) {
 				}
 			}
 			if len(c.data) >= c.max {
-				// 仍满：淘汰一个任意旧条目，保证有界
 				for k := range c.data {
 					delete(c.data, k)
 					break
@@ -202,15 +192,4 @@ func (c *routeCache[T]) set(key string, val T) {
 		}
 	}
 	c.data[key] = cacheEntry[T]{val: val, expires: now.Add(ttl)}
-}
-
-// toSlots 保留兼容辅助（旧 string 缓存转换）。
-func toSlots(vals []string) []uint32 {
-	out := make([]uint32, 0, len(vals))
-	for _, v := range vals {
-		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
-			out = append(out, uint32(n))
-		}
-	}
-	return out
 }

@@ -1,4 +1,4 @@
-// Package domain 领域模型与标准化规则，不依赖 Kafka、Redis 和 Web 框架。
+// Package domain 定义行情领域模型与标准化校验规则，不依赖 Kafka、Redis 与 Web 框架。
 package domain
 
 import (
@@ -10,13 +10,18 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 )
 
-// Market 冻结市场枚举，与 hqv1.Market 数值一致（docs/04 §1）。
+// Market 表示市场枚举，数值与 protobuf 契约 hqv1.Market 保持一致（规范见 docs/architecture/03-data-and-contracts.md）。
 type Market int32
 
+// 支持的市场常量。
 const (
+	// MarketAShare 中国 A 股市场。
 	MarketAShare Market = 0
-	MarketHK     Market = 1
-	MarketUS     Market = 2
+	// MarketHK 中国香港股票市场。
+	MarketHK Market = 1
+	// MarketUS 美国股票市场。
+	MarketUS Market = 2
+	// MarketCrypto 加密货币市场。
 	MarketCrypto Market = 3
 )
 
@@ -27,7 +32,7 @@ var marketByName = map[string]Market{
 	"CRYPTO":  MarketCrypto,
 }
 
-// ParseMarket 由字符串解析市场。
+// ParseMarket 由市场名称字符串解析对应的 Market 枚举。
 func ParseMarket(s string) (Market, error) {
 	m, ok := marketByName[strings.ToUpper(strings.TrimSpace(s))]
 	if !ok {
@@ -36,17 +41,23 @@ func ParseMarket(s string) (Market, error) {
 	return m, nil
 }
 
-// String 市场字符串名。
+// String 返回市场枚举的标准大写名称（O(1) 分支映射）。
 func (m Market) String() string {
-	for n, v := range marketByName {
-		if v == m {
-			return n
-		}
+	switch m {
+	case MarketAShare:
+		return "A_SHARE"
+	case MarketHK:
+		return "HK"
+	case MarketUS:
+		return "US"
+	case MarketCrypto:
+		return "CRYPTO"
+	default:
+		return "UNKNOWN"
 	}
-	return "UNKNOWN"
 }
 
-// Tick 标准化行情 tick（全链路统一携带 market）。
+// Tick 表示标准化行情快照（全链路统一携带 market 与 symbol）。
 type Tick struct {
 	Market      Market  `json:"market"`
 	Symbol      string  `json:"symbol"`
@@ -62,7 +73,7 @@ type Tick struct {
 	Amount      float64 `json:"amount"`
 }
 
-// Validate 标准化校验：market 合法、数值有限、symbol 归一为大写，价格时间必须有效。
+// Validate 执行标准化校验：检查市场合法性与浮点有限性，归一化 symbol 为大写，补齐缺失时间戳。
 func (t *Tick) Validate() error {
 	if _, ok := hqv1.Market_name[int32(t.Market)]; !ok {
 		return fmt.Errorf("invalid market %d", t.Market)
@@ -103,5 +114,5 @@ func (t *Tick) Validate() error {
 
 func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
-// Key 分区键 market:symbol。
+// Key 返回 Kafka 分区键 "market:symbol"。
 func (t *Tick) Key() string { return t.Market.String() + ":" + t.Symbol }

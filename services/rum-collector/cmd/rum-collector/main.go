@@ -1,20 +1,26 @@
-// rum-collector 进程入口：接收前端 RUM 事件（页面加载、首屏、JS 错误、API 失败）并暴露 Prometheus 指标。
+// Package main 为 rum-collector 进程入口：装配配置、观测与路由并执行优雅停机。
 package main
 
 import (
 	"context"
-	"errors"
-	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/hqpush/gate/packages/httpx"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/rum-collector/internal/config"
 	"github.com/hqpush/gate/services/rum-collector/internal/transport"
 )
 
 func main() {
+	if err := run(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -27,27 +33,13 @@ func main() {
 	}()
 	log := obs.NewLogger("rum-collector")
 	metrics := obs.NewMetrics()
+	router := transport.NewRouter(cfg, metrics)
 
-	srv := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           transport.NewRouter(cfg, metrics),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
 	log.Info("rum-collector started", "addr", cfg.HTTPAddr, "allowed_origins", cfg.AllowedOrigins)
-
-	select {
-	case <-ctx.Done():
-	case err := <-errCh:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Error("http server failed", "err", err)
-			stop()
-		}
+	if err := httpx.ServeGraceful(ctx, cfg.HTTPAddr, router, log); err != nil {
+		log.Error("http server failed", "err", err)
+		return err
 	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
 	log.Info("rum-collector stopped")
+	return nil
 }

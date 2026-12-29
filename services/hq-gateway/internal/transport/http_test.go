@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/hq-gateway/internal/application"
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
@@ -23,7 +24,7 @@ func newTestRouter(maxBatch int) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	m := obs.NewMetrics()
 	svc := application.NewIngestService(stubPublisher{}, slog.Default(), m)
-	return NewRouter(svc, maxBatch, m, func() bool { return true }, "test-ingest-token", 1000)
+	return NewRouter(svc, maxBatch, m, nil, "test-ingest-token", 1000)
 }
 
 func TestIngestTicksRequiresToken(t *testing.T) {
@@ -57,6 +58,9 @@ func TestIngestTicksAcceptsValidRequest(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d want 200, body=%s", w.Code, w.Body.String())
 	}
+	if !strings.HasPrefix(w.Header().Get(obs.TraceparentHeader), "00-") {
+		t.Fatalf("missing W3C traceparent header: %q", w.Header().Get(obs.TraceparentHeader))
+	}
 	var resp struct {
 		Code int              `json:"code"`
 		Data map[string]int64 `json:"data"`
@@ -70,7 +74,7 @@ func TestIngestTicksAcceptsValidRequest(t *testing.T) {
 }
 
 func TestIngestTicksRejectsOversizedBody(t *testing.T) {
-	r := newTestRouter(2) // 最大 body = 2*512 = 1024 bytes
+	r := newTestRouter(2)
 	body := `["` + strings.Repeat("x", 4096) + `"]`
 	req := httptest.NewRequest(http.MethodPost, "/ingest/ticks", strings.NewReader(body))
 	req.Header.Set("X-Internal-Token", "test-ingest-token")

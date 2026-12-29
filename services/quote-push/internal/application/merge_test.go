@@ -52,3 +52,19 @@ func TestMergerFlushClearsThenAccumulates(t *testing.T) {
 		t.Fatalf("trace should be t9, got %q", out[0].TraceID())
 	}
 }
+
+func TestMergerAddSignalsMergedTicks(t *testing.T) {
+	m := NewMerger()
+	if m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 100}, "") {
+		t.Fatal("first add for a symbol must not count as merged")
+	}
+	if !m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 200}, "") {
+		t.Fatal("newer tick replacing existing symbol must count as merged")
+	}
+	if !m.Add(&hqv1.Tick{Market: hqv1.Market_A_SHARE, Symbol: "600000", TimestampMs: 150}, "") {
+		t.Fatal("stale tick dropped by existing symbol must count as merged")
+	}
+	if m.Add(&hqv1.Tick{Market: hqv1.Market_HK, Symbol: "00700", TimestampMs: 100}, "") {
+		t.Fatal("first add for another symbol must not count as merged")
+	}
+}

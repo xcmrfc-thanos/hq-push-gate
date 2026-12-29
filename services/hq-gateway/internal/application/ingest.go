@@ -1,4 +1,4 @@
-// Package application 用例编排；通过接口调用适配器，不直接依赖 Kafka。
+// Package application 编排行情接入应用用例，通过端口接口调用基础设施适配器，不直接依赖 Kafka。
 package application
 
 import (
@@ -11,18 +11,17 @@ import (
 	"github.com/hqpush/gate/services/hq-gateway/internal/domain"
 )
 
-// TickPublisher 仓储接口（internal/repository 实现）。
+// TickPublisher 定义单条 tick 发布端口（由 internal/infrastructure 实现）。
 type TickPublisher interface {
 	PublishTick(ctx context.Context, t *domain.Tick) error
 }
 
-// BatchTickPublisher 可选批量发布接口：一次 Kafka WriteMessages 发送整个 HTTP/源批次，
-// 避免逐 tick 同步等待 broker ack。
+// BatchTickPublisher 定义可选批量发布端口：单次 Kafka WriteMessages 发送整批行情，避免逐条等待确认。
 type BatchTickPublisher interface {
 	PublishTicks(ctx context.Context, ticks []*domain.Tick) error
 }
 
-// IngestService 行情接入用例：标准化校验后发布到 tick_raw。
+// IngestService 负责行情批量标准化校验并发布到 tick_raw 主题。
 type IngestService struct {
 	pub      TickPublisher
 	log      *slog.Logger
@@ -30,6 +29,7 @@ type IngestService struct {
 	rejected *prometheus.CounterVec
 }
 
+// NewIngestService 创建行情接入用例服务并注册接入指标。
 func NewIngestService(pub TickPublisher, log *slog.Logger, m *obs.Metrics) *IngestService {
 	return &IngestService{
 		pub:      pub,
@@ -39,8 +39,8 @@ func NewIngestService(pub TickPublisher, log *slog.Logger, m *obs.Metrics) *Inge
 	}
 }
 
-// Ingest 批量标准化并发布；返回被拒绝的数量。
-// 先校验整批，再优先走批量发布（一次网络往返）；不支持批量时退回逐条发布。
+// Ingest 批量校验并发布行情，返回被拒绝的条数。
+// 先过滤整批合法数据，优先调用批量发布端口；若适配器未实现批量接口则退回逐条发布。
 func (s *IngestService) Ingest(ctx context.Context, ticks []*domain.Tick) (int, error) {
 	rejected := 0
 	valid := make([]*domain.Tick, 0, len(ticks))
@@ -72,7 +72,7 @@ func (s *IngestService) Ingest(ctx context.Context, ticks []*domain.Tick) (int, 
 			}
 		}
 	}
-	if rejected > 0 {
+	if rejected > 0 && s.log != nil {
 		s.log.Warn("ingest rejected ticks", "count", rejected, "total", len(ticks))
 	}
 	return rejected, nil

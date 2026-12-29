@@ -1,4 +1,4 @@
-// Package application 用例编排：行情合并（丢旧保新）与 ws_push 槽位路由。
+// Package application 编排 quote-push 核心用例：行情合并、路由扇出以及 tick/K 线消费流水线。
 package application
 
 import (
@@ -8,31 +8,30 @@ import (
 	"github.com/hqpush/gate/services/quote-push/internal/domain"
 )
 
-// item 合并缓冲条目：tick + 最近一次写入的 trace_id（trace 尽力传播，docs/08 §7.1.3）。
-type item struct {
+// Item 表示合并窗口中的一条行情记录及其关联的链路追踪 ID（尽力传播，见 docs/ops/observability/observability.md）。
+type Item struct {
 	tick    *hqv1.Tick
 	traceID string
 }
 
-// Tick 条目内的 tick。
-func (it *item) Tick() *hqv1.Tick { return it.tick }
+// Tick 返回条目携带的 protobuf 行情快照。
+func (it *Item) Tick() *hqv1.Tick { return it.tick }
 
-// TraceID 条目关联的链路 ID（可能为空）。
-func (it *item) TraceID() string { return it.traceID }
+// TraceID 返回条目关联的链路追踪 ID（可能为空）。
+func (it *Item) TraceID() string { return it.traceID }
 
-// Merger 合并窗口内的 tick：每个 symbol 只保留最新一条（丢旧保新，docs/07 §5.1）。
-// 纯内存逻辑，可单元测试。
+// Merger 在合并窗口内按标的保留最新一条 tick（丢旧保新，见 docs/architecture/04-capacity-and-perf.md）。
 type Merger struct {
 	mu     sync.Mutex
-	latest map[string]*item
+	latest map[string]*Item
 }
 
+// NewMerger 创建线程安全的行情合并缓冲器。
 func NewMerger() *Merger {
-	return &Merger{latest: make(map[string]*item)}
+	return &Merger{latest: make(map[string]*Item)}
 }
 
-// Add 加入一个 tick；旧于当前缓存的 tick 被丢弃。traceID 为该消息链路的追踪 ID。
-// 返回 true 表示本次写入发生了合并（同 symbol 已有条目，旧/重复 tick 被合并省流）。
+// Add 加入一条行情快照并丢弃更旧的数据；返回 true 表示同标的发生了合并省流。
 func (m *Merger) Add(t *hqv1.Tick, traceID string) bool {
 	if t == nil || t.Symbol == "" {
 		return false
@@ -42,28 +41,31 @@ func (m *Merger) Add(t *hqv1.Tick, traceID string) bool {
 	defer m.mu.Unlock()
 	if cur, ok := m.latest[key]; ok {
 		if cur.tick.TimestampMs >= t.TimestampMs {
-			return true // 旧/重复 tick 被合并丢弃
+			return true
 		}
-		m.latest[key] = &item{tick: t, traceID: traceID}
-		return true // 旧 tick 被新 tick 覆盖，合并省流
+		m.latest[key] = &Item{tick: t, traceID: traceID}
+		return true
 	}
-	m.latest[key] = &item{tick: t, traceID: traceID}
+	m.latest[key] = &Item{tick: t, traceID: traceID}
 	return false
 }
 
-// Flush 取走当前合并结果（窗口 flush 时调用）。
-func (m *Merger) Flush() []*item {
+// Flush 取出并清空当前窗口内全部合并后的行情条目（复用底层 map 容量）。
+func (m *Merger) Flush() []*Item {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]*item, 0, len(m.latest))
+	if len(m.latest) == 0 {
+		return nil
+	}
+	out := make([]*Item, 0, len(m.latest))
 	for _, it := range m.latest {
 		out = append(out, it)
 	}
-	m.latest = make(map[string]*item)
+	clear(m.latest)
 	return out
 }
 
-// Len 当前待合并数量。
+// Len 返回当前合并窗口内待刷标的数。
 func (m *Merger) Len() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -66,14 +66,23 @@ func TestTickValidateRejectsNonFiniteAndInvalidMarket(t *testing.T) {
 	}
 }
 
-func TestParseMarket(t *testing.T) {
+func TestParseAndFormatMarket(t *testing.T) {
+	cases := map[Market]string{
+		MarketAShare: "A_SHARE",
+		MarketHK:     "HK",
+		MarketUS:     "US",
+		MarketCrypto: "CRYPTO",
+		Market(99):   "UNKNOWN",
+	}
+	for m, want := range cases {
+		if got := m.String(); got != want {
+			t.Fatalf("Market(%d).String()=%q want %q", m, got, want)
+		}
+	}
 	if m, err := ParseMarket("a_share"); err != nil || m != MarketAShare {
 		t.Fatalf("ParseMarket a_share: %v %v", m, err)
 	}
 	if _, err := ParseMarket("NOPE"); err == nil {
 		t.Fatal("unknown market should error")
-	}
-	if MarketCrypto.String() != "CRYPTO" {
-		t.Fatalf("unexpected name: %s", MarketCrypto.String())
 	}
 }

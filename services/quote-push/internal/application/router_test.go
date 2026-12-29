@@ -14,10 +14,6 @@ type fakeIndex struct {
 	gwSlots map[string][]uint32
 }
 
-func (f *fakeIndex) SymbolGateways(_ context.Context, symKey string) ([]string, error) {
-	return f.symGWs[symKey], nil
-}
-
 func (f *fakeIndex) GatewaysOfSymbols(_ context.Context, symKeys []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(symKeys))
 	for _, k := range symKeys {
@@ -51,7 +47,6 @@ func TestRouterFanoutScattersAcrossGatewaySlots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 每个 gateway 只投一个目标槽位，且槽位必须属于该 gateway 的租约集合
 	for sym, list := range targets {
 		for _, tgt := range list {
 			allowed := map[uint32]bool{}
@@ -63,7 +58,6 @@ func TestRouterFanoutScattersAcrossGatewaySlots(t *testing.T) {
 			}
 		}
 	}
-	// 同一 symbol 稳定路由（缓存/重算一致）
 	again, _ := r.Resolve(context.Background(), []string{"A_SHARE:600000"})
 	if again["A_SHARE:600000"][0].GatewaySlot != targets["A_SHARE:600000"][0].GatewaySlot {
 		t.Fatal("same symbol should route stably")
@@ -73,7 +67,6 @@ func TestRouterFanoutScattersAcrossGatewaySlots(t *testing.T) {
 	if len(batches) == 0 {
 		t.Fatal("expect non-empty fanout")
 	}
-	// ws-b 只有一个槽位 7
 	for tgt := range batches {
 		if tgt.GatewayID == "ws-b" && tgt.GatewaySlot != 7 {
 			t.Fatalf("ws-b should use slot 7, got %d", tgt.GatewaySlot)
@@ -87,7 +80,7 @@ func TestRouterFanoutScattersAcrossGatewaySlots(t *testing.T) {
 func TestRouterSkipsGatewayWithoutSlots(t *testing.T) {
 	idx := &fakeIndex{
 		symGWs:  map[string][]string{"HK:00700": {"ws-x"}},
-		gwSlots: map[string][]uint32{"ws-x": {}}, // 未持有槽位（扩缩容中）
+		gwSlots: map[string][]uint32{"ws-x": {}},
 	}
 	r := NewRouter(idx, time.Minute)
 	targets, err := r.Resolve(context.Background(), []string{"HK:00700"})
@@ -105,10 +98,6 @@ type errIndex struct {
 	slotErr error
 }
 
-func (e *errIndex) SymbolGateways(_ context.Context, symKey string) ([]string, error) {
-	return e.symGWs[symKey], nil
-}
-
 func (e *errIndex) GatewaysOfSymbols(_ context.Context, symKeys []string) (map[string][]string, error) {
 	out := make(map[string][]string, len(symKeys))
 	for _, k := range symKeys {
@@ -124,8 +113,6 @@ func (e *errIndex) GatewaySlots(_ context.Context, gw string) ([]uint32, error) 
 	return e.gwSlots[gw], nil
 }
 
-// 回归：gatewaySlots 返回 Redis 错误时 Resolve 必须向上透传错误，
-// 不能再 continue 吞错返回 err==nil，否则 snapshot_kline 会静默丢 K 线并提交 offset。
 func TestRouterResolvePropagatesGatewaySlotsError(t *testing.T) {
 	wantErr := errors.New("redis gateway slots unavailable")
 	idx := &errIndex{
@@ -134,16 +121,12 @@ func TestRouterResolvePropagatesGatewaySlotsError(t *testing.T) {
 	}
 	r := NewRouter(idx, time.Minute)
 	targets, err := r.Resolve(context.Background(), []string{"A_SHARE:600000"})
-	if err == nil {
-		t.Fatal("expect Resolve to propagate gatewaySlots error, got nil")
-	}
-	if !errors.Is(err, wantErr) {
+	if err == nil || !errors.Is(err, wantErr) {
 		t.Fatalf("expect wrapped/original error %v, got %v", wantErr, err)
 	}
 	if len(targets["A_SHARE:600000"]) != 0 {
 		t.Fatalf("expect no targets for failed gateway, got %+v", targets)
 	}
-	// 错误不应写入缓存，恢复后再次 Resolve 应立即成功
 	idx.slotErr = nil
 	idx.gwSlots = map[string][]uint32{"ws-a": {3}}
 	targets, err = r.Resolve(context.Background(), []string{"A_SHARE:600000"})
@@ -155,31 +138,10 @@ func TestRouterResolvePropagatesGatewaySlotsError(t *testing.T) {
 	}
 }
 
-// 部分网关槽位查询失败时：返回已成功解析的部分目标，同时返回错误触发重试。
-func TestRouterResolveReturnsPartialTargetsWithError(t *testing.T) {
-	idx := &partialErrIndex{
-		symGWs:  map[string][]string{"HK:00700": {"ws-a", "ws-b"}},
-		gwSlots: map[string][]uint32{"ws-a": {1}},
-		failGW:  "ws-b",
-	}
-	r := NewRouter(idx, time.Minute)
-	targets, err := r.Resolve(context.Background(), []string{"HK:00700"})
-	if err == nil {
-		t.Fatal("expect error when one gateway slot query fails")
-	}
-	if len(targets["HK:00700"]) != 1 || targets["HK:00700"][0].GatewayID != "ws-a" {
-		t.Fatalf("expect partial target ws-a, got %+v", targets["HK:00700"])
-	}
-}
-
 type partialErrIndex struct {
 	symGWs  map[string][]string
 	gwSlots map[string][]uint32
 	failGW  string
-}
-
-func (p *partialErrIndex) SymbolGateways(_ context.Context, symKey string) ([]string, error) {
-	return p.symGWs[symKey], nil
 }
 
 func (p *partialErrIndex) GatewaysOfSymbols(_ context.Context, symKeys []string) (map[string][]string, error) {
@@ -195,4 +157,20 @@ func (p *partialErrIndex) GatewaySlots(_ context.Context, gw string) ([]uint32, 
 		return nil, errors.New("redis timeout for " + gw)
 	}
 	return p.gwSlots[gw], nil
+}
+
+func TestRouterResolveReturnsPartialTargetsWithError(t *testing.T) {
+	idx := &partialErrIndex{
+		symGWs:  map[string][]string{"HK:00700": {"ws-a", "ws-b"}},
+		gwSlots: map[string][]uint32{"ws-a": {1}},
+		failGW:  "ws-b",
+	}
+	r := NewRouter(idx, time.Minute)
+	targets, err := r.Resolve(context.Background(), []string{"HK:00700"})
+	if err == nil {
+		t.Fatal("expect error when one gateway slot query fails")
+	}
+	if len(targets["HK:00700"]) != 1 || targets["HK:00700"][0].GatewayID != "ws-a" {
+		t.Fatalf("expect partial target ws-a, got %+v", targets["HK:00700"])
+	}
 }

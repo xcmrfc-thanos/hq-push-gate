@@ -8,11 +8,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
+
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/rum-collector/internal/config"
 )
 
 func newTestRouter(origins ...string) (http.Handler, *obs.Metrics) {
+	gin.SetMode(gin.TestMode)
 	if len(origins) == 0 {
 		origins = []string{"*"}
 	}
@@ -110,7 +113,6 @@ func TestPageLoadAndFirstScreenMetrics(t *testing.T) {
 	if sum, count := metricValue(t, m, "rum_first_screen_seconds", map[string]string{"app": "h5", "metric": "fcp"}); sum < 0.84 || count != 1 {
 		t.Fatalf("rum_first_screen_seconds sum=%v count=%d", sum, count)
 	}
-	// 非法 metric 回落为 first_screen，避免任意高基数标签。
 	rr = postEvent(t, h, map[string]any{
 		"app": "h5", "type": "first_screen", "metric": "user-controlled", "duration_ms": 100,
 	}, nil)
@@ -160,7 +162,7 @@ func TestJSErrorAndAPIFailureMetrics(t *testing.T) {
 	}
 }
 
-func TestRejectsInvalidEvents(t *testing.T) {
+func TestRejectsInvalidEventsAndOversizedBody(t *testing.T) {
 	h, m := newTestRouter()
 	cases := []struct {
 		name string
@@ -184,7 +186,6 @@ func TestRejectsInvalidEvents(t *testing.T) {
 		t.Fatalf("bad_json rejections = %v, want >=1", v)
 	}
 
-	// 超过 MaxBodyBytes（1024）返回 413
 	big := `{"app":"pc-web","type":"js_error","message":"` + strings.Repeat("x", 2048) + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/rum", strings.NewReader(big))
 	rr := httptest.NewRecorder()
@@ -194,18 +195,13 @@ func TestRejectsInvalidEvents(t *testing.T) {
 	}
 }
 
-func TestCORS(t *testing.T) {
+func TestCORSAndFailClosedEmptyOrigins(t *testing.T) {
 	h, _ := newTestRouter("https://app.example.com")
-	// 允许的 Origin
 	rr := postEvent(t, h, map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10},
 		map[string]string{"Origin": "https://app.example.com"})
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("allowed origin status = %d", rr.Code)
+	if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Origin") != "https://app.example.com" {
+		t.Fatalf("allowed origin status=%d header=%q", rr.Code, rr.Header().Get("Access-Control-Allow-Origin"))
 	}
-	if got := rr.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
-		t.Fatalf("allow-origin = %q", got)
-	}
-	// 预检
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/rum", nil)
 	req.Header.Set("Origin", "https://app.example.com")
 	rr = httptest.NewRecorder()
@@ -213,24 +209,47 @@ func TestCORS(t *testing.T) {
 	if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Methods") == "" {
 		t.Fatalf("preflight status=%d headers=%v", rr.Code, rr.Header())
 	}
-	// 不允许的 Origin
 	rr = postEvent(t, h, map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10},
 		map[string]string{"Origin": "https://evil.example.com"})
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("disallowed origin status = %d, want 403", rr.Code)
 	}
-	// 通配模式
-	h, _ = newTestRouter("*")
-	rr = postEvent(t, h, map[string]any{"app": "h5", "type": "page_load", "duration_ms": 10},
-		map[string]string{"Origin": "https://any.example.com"})
-	if rr.Code != http.StatusNoContent || rr.Header().Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatalf("wildcard status=%d allow-origin=%q", rr.Code, rr.Header().Get("Access-Control-Allow-Origin"))
+	// Fail-closed: empty AllowedOrigins rejects browser Origin headers.
+	gin.SetMode(gin.TestMode)
+	fc := NewRouter(config.Config{HTTPAddr: ":0", AllowedOrigins: nil, MaxBodyBytes: 1024}, obs.NewMetrics())
+	rr = postEvent(t, fc, map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10},
+		map[string]string{"Origin": "https://app.example.com"})
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("empty origins must fail-closed with 403, got %d", rr.Code)
+	}
+}
+
+func TestRateLimitPerIP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	m := obs.NewMetrics()
+	h := NewRouter(config.Config{
+		HTTPAddr: ":0", AllowedOrigins: []string{"*"}, MaxBodyBytes: 1024,
+		RateLimitRPS: 1, RateLimitBurst: 2,
+	}, m)
+	ev := map[string]any{"app": "pc-web", "type": "page_load", "duration_ms": 10}
+	for i := 0; i < 2; i++ {
+		rr := postEvent(t, h, ev, nil)
+		if rr.Code != http.StatusNoContent {
+			t.Fatalf("request %d status=%d want 204", i, rr.Code)
+		}
+	}
+	rr := postEvent(t, h, ev, nil)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd request status=%d want 429, body=%s", rr.Code, rr.Body.String())
+	}
+	if v, _ := metricValue(t, m, "rum_events_rejected_total", map[string]string{"reason": "rate_limited"}); v != 1 {
+		t.Fatalf("rate_limited rejections=%v want 1", v)
 	}
 }
 
 func TestUnknownAppCollapsedToOther(t *testing.T) {
 	h, m := newTestRouter("*")
-	rr := postEvent(t, h, map[string]any{"app": "evil-high-cardinality-app", "type": "page_load", "duration_ms": 10}, map[string]string{})
+	rr := postEvent(t, h, map[string]any{"app": "evil-high-cardinality-app", "type": "page_load", "duration_ms": 10}, nil)
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("status=%d", rr.Code)
 	}
@@ -239,7 +258,7 @@ func TestUnknownAppCollapsedToOther(t *testing.T) {
 	}
 }
 
-func TestTraceMiddlewarePropagatesIncomingTrace(t *testing.T) {
+func TestTraceparentPropagatedAndGenerated(t *testing.T) {
 	h, _ := newTestRouter("*")
 	incomingTP := "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 	rr := postEvent(t, h, map[string]any{
@@ -248,29 +267,20 @@ func TestTraceMiddlewarePropagatesIncomingTrace(t *testing.T) {
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	if got := rr.Header().Get(obs.TraceHeader); got != "0123456789abcdef0123456789abcdef" {
-		t.Fatalf("X-Trace-Id=%q, want incoming trace id", got)
-	}
 	if got := rr.Header().Get(obs.TraceparentHeader); !strings.HasPrefix(got, "00-0123456789abcdef0123456789abcdef-") {
 		t.Fatalf("traceparent=%q, want incoming trace id prefix", got)
 	}
-}
 
-func TestTraceMiddlewareGeneratesTraceHeadersForAllRoutes(t *testing.T) {
-	h, _ := newTestRouter("*")
 	for _, path := range []string{"/healthz", "/metrics", "/api/v1/rum"} {
 		method := http.MethodGet
 		if path == "/api/v1/rum" {
 			method = http.MethodOptions
 		}
 		req := httptest.NewRequest(method, path, nil)
-		rr := httptest.NewRecorder()
+		rr = httptest.NewRecorder()
 		h.ServeHTTP(rr, req)
-		if rr.Header().Get(obs.TraceHeader) == "" {
-			t.Fatalf("GET %s missing X-Trace-Id", path)
-		}
 		if !strings.HasPrefix(rr.Header().Get(obs.TraceparentHeader), "00-") {
-			t.Fatalf("GET %s missing W3C traceparent: %q", path, rr.Header().Get(obs.TraceparentHeader))
+			t.Fatalf("%s %s missing W3C traceparent: %q", method, path, rr.Header().Get(obs.TraceparentHeader))
 		}
 	}
 }

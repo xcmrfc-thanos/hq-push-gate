@@ -1,3 +1,4 @@
+// Package config 提供 quote-push 环境变量配置加载（前缀 QUOTE_PUSH_）。
 package config
 
 import (
@@ -6,7 +7,7 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 )
 
-// Config quote-push 配置（前缀 QUOTE_PUSH_）。
+// Config 定义 quote-push 服务运行时配置（前缀 QUOTE_PUSH_）。
 type Config struct {
 	HTTPAddr       string
 	KafkaBrokers   []string
@@ -14,9 +15,10 @@ type Config struct {
 	RedisPass      string
 	GroupID        string
 	MergeWindow    time.Duration // 行情合并窗口（丢旧保新）
-	CommitInterval time.Duration // tick offset 批量提交周期（docs/12 U2 性能项；崩溃回放≤1 周期）
+	CommitInterval time.Duration // tick offset 批量提交周期（崩溃回放至多一个提交窗口）
 }
 
+// Load 从环境变量加载 quote-push 配置。
 func Load() Config {
 	e := configx.New("QUOTE_PUSH")
 	return Config{
