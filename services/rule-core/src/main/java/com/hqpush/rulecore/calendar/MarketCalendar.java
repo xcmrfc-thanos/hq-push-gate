@@ -1,4 +1,4 @@
-package com.hqpush.rulecore;
+package com.hqpush.rulecore.calendar;
 
 import java.time.DayOfWeek;
 import java.time.Instant;
@@ -9,13 +9,13 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * 多市场交易时段唯一事实源。
+ * 多市场交易时段唯一事实源（参见 {@code docs/architecture/03-data-and-contracts.md}）。
  *
- * <p>各市场采用交易所本地时区（自动处理美股夏令时/冬令时 DST），包含午休分段及少量集合竞价/收盘缓冲：</p>
+ * <p>各市场采用交易所本地时区（自动处理美股夏令时/冬令时 DST），包含午休分段与少量集合竞价/收盘缓冲：</p>
  * <ul>
- *   <li>{@code A_SHARE}（{@code Asia/Shanghai}，无 DST）：工作日 09:25–11:35 / 13:00–15:05（含开盘集合竞价 09:25 与 5 分钟收盘缓冲）</li>
- *   <li>{@code HK}（{@code Asia/Hong_Kong}，无 DST）：工作日 09:20–12:00 / 13:00–16:05（含开市前竞价 09:20 与 5 分钟收市竞价缓冲）</li>
- *   <li>{@code US}（{@code America/New_York}，自动 DST）：工作日 09:30–16:00（无午休）</li>
+ *   <li>{@code A_SHARE}（{@code Asia/Shanghai}）：工作日 09:25–11:35 / 13:00–15:05</li>
+ *   <li>{@code HK}（{@code Asia/Hong_Kong}）：工作日 09:20–12:00 / 13:00–16:05</li>
+ *   <li>{@code US}（{@code America/New_York}，自动 DST）：工作日 09:30–16:00</li>
  *   <li>{@code CRYPTO}：7×24 全天候交易</li>
  * </ul>
  */
@@ -38,11 +38,9 @@ public final class MarketCalendar {
     private static final LocalTime US_OPEN = LocalTime.of(9, 30);
     private static final LocalTime US_CLOSE = LocalTime.of(16, 0);
 
-    /**
-     * 与 Java 判定口径一致的 PostgreSQL 开市过滤 SQL 片段，供调度查询在库侧过滤休市市场。
-     */
+    /** 与 Java 判定一致的 PostgreSQL 开市过滤 SQL 片段（原生 BOOLEAN 列）。 */
     public static final String OPEN_MARKET_SQL =
-            "trading_hours_only = 0 OR market = 'CRYPTO' "
+            "NOT trading_hours_only OR market = 'CRYPTO' "
             + "OR (market = 'A_SHARE' AND EXTRACT(ISODOW FROM (NOW() AT TIME ZONE 'Asia/Shanghai')) BETWEEN 1 AND 5 "
             + "AND (((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '09:25' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '11:35') "
             + "OR ((NOW() AT TIME ZONE 'Asia/Shanghai')::time >= TIME '13:00' AND (NOW() AT TIME ZONE 'Asia/Shanghai')::time <= TIME '15:05'))) "
@@ -54,46 +52,23 @@ public final class MarketCalendar {
 
     private MarketCalendar() {}
 
-    /**
-     * 判断当前系统时刻是否处于指定市场的交易时段内。
-     *
-     * @param market 市场代码（A_SHARE / HK / US / CRYPTO，空值默认 A_SHARE）
-     * @return 是否处于交易时段
-     */
+    /** 判断当前系统时刻是否处于指定市场的交易时段内。 */
     public static boolean isTradingHours(String market) {
         return isTradingHours(market, Instant.now());
     }
 
-    /**
-     * 判断指定毫秒时间戳是否处于指定市场的交易时段内。
-     *
-     * @param market  市场代码
-     * @param epochMs 毫秒时间戳
-     * @return 是否处于交易时段
-     */
+    /** 判断指定毫秒时间戳是否处于指定市场的交易时段内。 */
     public static boolean isTradingHours(String market, long epochMs) {
         return isTradingHours(market, Instant.ofEpochMilli(epochMs));
     }
 
-    /**
-     * 判断指定 {@link ZonedDateTime} 是否处于指定市场的交易时段内。
-     *
-     * @param market 市场代码
-     * @param now    带时区时间
-     * @return 是否处于交易时段
-     */
+    /** 判断指定带时区时刻是否处于指定市场的交易时段内。 */
     public static boolean isTradingHours(String market, ZonedDateTime now) {
         Objects.requireNonNull(now, "now");
         return isTradingHours(market, now.toInstant());
     }
 
-    /**
-     * 判断指定 {@link Instant} 是否处于指定市场的有效交易时段内（工作日且在开市窗口内，CRYPTO 恒为 true）。
-     *
-     * @param market 市场代码（A_SHARE / HK / US / CRYPTO，空值默认 A_SHARE）
-     * @param now    待判定时刻
-     * @return 是否处于交易时段
-     */
+    /** 判断指定 {@link Instant} 是否处于指定市场的交易时段内（工作日且在开市窗口内，CRYPTO 恒为 true）。 */
     public static boolean isTradingHours(String market, Instant now) {
         Objects.requireNonNull(now, "now");
         String mkt = normalizeMarket(market);
@@ -114,34 +89,16 @@ public final class MarketCalendar {
         };
     }
 
-    /**
-     * 按规则叠加 {@code session}（{@code open} / {@code close} / {@code all}）判定指定毫秒时间戳是否命中时段。
-     *
-     * @param market  市场代码
-     * @param session 时段标识（open / close / all）
-     * @param epochMs 毫秒时间戳
-     * @return 是否满足时段约束
-     */
+    /** 按规则叠加 {@code session}（open / close / all）判定指定毫秒时间戳是否命中时段。 */
     public static boolean withinTradingSession(String market, String session, long epochMs) {
         return withinTradingSession(market, session, Instant.ofEpochMilli(epochMs));
     }
 
     /**
-     * 按规则叠加 {@code session}（{@code open} / {@code close} / {@code all}）判定指定 {@link Instant} 是否命中时段。
+     * 按规则叠加 {@code session}（open / close / all）判定指定 {@link Instant} 是否命中时段。
      *
-     * <p>语义说明：</p>
-     * <ul>
-     *   <li>{@code CRYPTO} 市场恒返回 {@code true}；</li>
-     *   <li>{@code session} 为 {@code "all"} 或空时不做时段与周末拦截，恒返回 {@code true}（如需严格开市门控请调用 {@link #isTradingHours}）；</li>
-     *   <li>{@code "open"} 对应工作日早盘（A_SHARE 09:25–11:35，HK 09:20–12:00，US 09:30–16:00）；</li>
-     *   <li>{@code "close"} 对应工作日午盘/尾盘（A_SHARE 13:00–15:05，HK 13:00–16:05，US 09:30–16:00）；</li>
-     *   <li>未知 {@code session} 值返回 {@code false}。</li>
-     * </ul>
-     *
-     * @param market  市场代码（A_SHARE / HK / US / CRYPTO，空值默认 A_SHARE）
-     * @param session 时段标识（open / close / all）
-     * @param now     待判定时刻
-     * @return 是否满足时段约束
+     * <p>{@code CRYPTO} 恒返回 {@code true}；{@code session="all"} 或空不做时段与周末拦截；
+     * {@code open}/{@code close} 在工作日内按早/午盘窗口校验，周末返回 {@code false}；未知值返回 {@code false}。</p>
      */
     public static boolean withinTradingSession(String market, String session, Instant now) {
         Objects.requireNonNull(now, "now");
