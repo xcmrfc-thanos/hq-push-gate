@@ -38,6 +38,7 @@ export { QuoteSocket } from "./ws";
 export type {
   ClientMsg,
   ErrorData,
+  KlinePush,
   PongData,
   ServerMsg,
   SocketState,

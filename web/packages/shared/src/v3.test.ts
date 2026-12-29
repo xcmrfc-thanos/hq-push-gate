@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { conditionToRuleInput, describeCondition, hasDailyIndicator, validateCondition } from "./condition";
 import type { AIMeta, AITypeMeta } from "./contract";
-import { escapeCsvCell, renderHookTemplatePreview, rowsToCsv } from "./csv";
+import {
+  escapeCsvCell,
+  HOOK_TEMPLATE_SAMPLE,
+  HOOK_TEMPLATE_VARIABLES,
+  renderHookTemplatePreview,
+  rowsToCsv,
+} from "./csv";
 import { SCREENER_TEMPLATES } from "./templates";
 
 function metaWith(types: AITypeMeta[]): AIMeta {
@@ -26,6 +32,7 @@ describe("6 类新增条件：中文描述与校验", () => {
     expect(describeCondition({ type: "ABOVE_MA", period: 20 })).toBe("站上 20 日均线");
     expect(describeCondition({ type: "VOL_RATIO_ABOVE", threshold: 2 })).toBe("量比 ≥ 2 倍");
     expect(describeCondition({ type: "AMPLITUDE_ABOVE", threshold: 5.5 })).toBe("振幅 ≥ 5.5%");
+    expect(describeCondition({ type: "AMPLITUDE_ABOVE", value: 6 })).toBe("振幅 ≥ 6%");
     expect(describeCondition({ type: "CONSEC_DOWN", days: 3 })).toBe("连跌 ≥ 3 天");
     expect(describeCondition({ type: "MACD_DEATH" })).toBe("MACD 死叉");
     expect(describeCondition({ type: "LIMIT_UP" })).toBe("涨停");
@@ -50,6 +57,7 @@ describe("6 类新增条件：中文描述与校验", () => {
     expect(validateCondition({ type: "VOL_RATIO_ABOVE", threshold: 0 }, newTypeMeta).length).toBeGreaterThan(0);
     expect(validateCondition({ type: "VOL_RATIO_ABOVE", threshold: 101 }, newTypeMeta).length).toBeGreaterThan(0);
     expect(validateCondition({ type: "AMPLITUDE_ABOVE", threshold: 10 }, newTypeMeta)).toEqual([]);
+    expect(validateCondition({ type: "AMPLITUDE_ABOVE", value: 10 }, newTypeMeta)).toEqual([]);
     expect(validateCondition({ type: "AMPLITUDE_ABOVE", threshold: -1 }, newTypeMeta).length).toBeGreaterThan(0);
     expect(validateCondition({ type: "CONSEC_DOWN", days: 3 }, newTypeMeta)).toEqual([]);
     expect(validateCondition({ type: "CONSEC_DOWN", days: 2.5 }, newTypeMeta).length).toBeGreaterThan(0);
@@ -93,7 +101,6 @@ describe("6 类新增条件：中文描述与校验", () => {
       expect(cond).toEqual({ indicator: "LIMIT_UP", threshold: 9.8 });
       expect(cond).not.toHaveProperty("value");
     }
-    // threshold 成为 canonical 字段，st 透传，value 作为兼容输入别名
     const limitUpSt = conditionToRuleInput({ type: "LIMIT_UP", threshold: 4.8, st: true }, "A_SHARE", "000001");
     expect(limitUpSt.ok).toBe(true);
     if (limitUpSt.ok) {
@@ -137,7 +144,7 @@ describe("SCREENER_TEMPLATES", () => {
 });
 
 describe("rowsToCsv", () => {
-  it("带 BOM、表头与自定义列标签，正确转义逗号/引号/换行", () => {
+  it("带 BOM、规范列标签与自定义取值函数，正确转义逗号/引号/换行", () => {
     const csv = rowsToCsv(
       [
         { symbol: "600519", name: "贵州茅台", note: 'a,b"c\nd' },
@@ -146,13 +153,16 @@ describe("rowsToCsv", () => {
       [
         { key: "symbol", label: "代码" },
         { key: "name", label: "名称" },
-        { key: "note", title: "备注" },
+        { key: "note", label: "备注" },
       ],
     );
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv).toContain("代码,名称,备注");
     expect(csv).toContain('600519,贵州茅台,"a,b""c\nd"');
     expect(csv).toContain("000001,平安银行,");
+
+    const computed = rowsToCsv([{ a: 1, b: 2 }], [{ key: "x", label: "和", value: (r) => r.a + r.b }]);
+    expect(computed).toContain("和\n3");
   });
 
   it("防 CSV 公式注入：字符串以 = + - @ 开头前置单引号，数值负数保持原样", () => {
@@ -161,28 +171,33 @@ describe("rowsToCsv", () => {
     expect(escapeCsvCell("-2+3")).toBe("'-2+3");
     expect(escapeCsvCell("@cmd")).toBe("'@cmd");
     expect(escapeCsvCell(-2)).toBe("-2");
-    const csv = rowsToCsv([{ a: "=1+1", b: "@x", c: "+y", d: "-z" }], ["a", "b", "c", "d"]);
+    const csv = rowsToCsv(
+      [{ a: "=1+1", b: "@x", c: "+y", d: "-z" }],
+      [
+        { key: "a", label: "a" },
+        { key: "b", label: "b" },
+        { key: "c", label: "c" },
+        { key: "d", label: "d" },
+      ],
+    );
     expect(csv.split("\n")[1]).toBe("'=1+1,'@x,'+y,'-z");
-  });
-
-  it("支持对象映射列与函数取值", () => {
-    const csv = rowsToCsv([{ a: 1, b: 2 }], { a: "甲" });
-    expect(csv).toContain("甲");
-    const csv2 = rowsToCsv([{ a: 1, b: 2 }], [{ key: "x", label: "和", value: (r) => Number(r.a) + Number(r.b) }]);
-    expect(csv2).toContain("和\n3");
   });
 });
 
 describe("renderHookTemplatePreview", () => {
-  it("替换常见占位符并支持空白与缺失字段", () => {
-    const sample = { symbol: "600519", name: "贵州茅台", price: 1688, pct: 3.25, hit_reason: "涨幅 ≥ 3%" };
+  it("内置模拟样本覆盖全部 12 个统一模板变量", () => {
+    expect(HOOK_TEMPLATE_VARIABLES).toHaveLength(12);
+    for (const v of HOOK_TEMPLATE_VARIABLES) {
+      expect(HOOK_TEMPLATE_SAMPLE[v]).toBeDefined();
+      expect(renderHookTemplatePreview(`{{${v}}}`)).not.toBe("");
+    }
+  });
+
+  it("替换常见占位符并支持空白、点路径、对象 JSON 与缺失字段", () => {
+    const sample = { symbol: "600519", name: "贵州茅台", price: 1688, pct: 3.25, title: "涨幅 ≥ 3%" };
     expect(renderHookTemplatePreview("{{symbol}} {{ name }} 价格={{price}} 涨幅={{pct}}%（{{missing}}）", sample)).toBe(
       "600519 贵州茅台 价格=1688 涨幅=3.25%（）",
     );
-  });
-
-  it("未传 sample 时使用内置模拟样本；支持对象 JSON 与点路径", () => {
-    expect(renderHookTemplatePreview("{{name}} {{event_type}}")).toContain("贵州茅台");
     expect(renderHookTemplatePreview("{{a.b}}", { a: { b: "ok" } })).toBe("ok");
     expect(renderHookTemplatePreview("{{obj}}", { obj: { x: 1 } })).toBe('{"x":1}');
   });

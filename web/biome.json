@@ -19,7 +19,20 @@
     "domains": { "react": "recommended", "project": "recommended" },
     "rules": {
       "recommended": true,
-      "style": { "noNonNullAssertion": "off" },
+      "style": {
+        "noNonNullAssertion": "error",
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              {
+                "group": ["@hq/*/src", "@hq/*/src/**"],
+                "message": "禁止穿透导入 @hq/*/src/*，请使用包根入口或显式 exports 子路径"
+              }
+            ]
+          }
+        }
+      },
       "correctness": { "noUnusedImports": "error", "noUnusedVariables": "error" }
     }
   },
@@ -33,6 +46,10 @@
               "level": "error",
               "options": {
                 "patterns": [
+                  {
+                    "group": ["@hq/*/src", "@hq/*/src/**"],
+                    "message": "禁止穿透导入 @hq/*/src/*，请使用包根入口或显式 exports 子路径"
+                  },
                   { "group": ["@/features/**", "@/app/**"], "message": "分层约束：shared 不得依赖 features/app" }
                 ]
               }
@@ -50,6 +67,10 @@
               "level": "error",
               "options": {
                 "patterns": [
+                  {
+                    "group": ["@hq/*/src", "@hq/*/src/**"],
+                    "message": "禁止穿透导入 @hq/*/src/*，请使用包根入口或显式 exports 子路径"
+                  },
                   { "group": ["@/app/**"], "message": "分层约束：features 不得依赖 app" },
                   {
                     "group": ["@/features/*/*", "@/features/*/*/**"],
@@ -63,6 +84,17 @@
       }
     },
     {
+      "includes": [
+        "apps/pc-web/src/features/market/ui/market-page.test.tsx",
+        "apps/pc-web/src/features/screener/ui/screener-page.test.tsx"
+      ],
+      "linter": {
+        "rules": {
+          "style": { "noNonNullAssertion": "off" }
+        }
+      }
+    },
+    {
       "includes": ["packages/**"],
       "linter": {
         "rules": {
@@ -70,7 +102,13 @@
             "noRestrictedImports": {
               "level": "error",
               "options": {
-                "patterns": [{ "group": ["@/**"], "message": "packages 不得依赖 app 内别名" }]
+                "patterns": [
+                  {
+                    "group": ["@hq/*/src", "@hq/*/src/**"],
+                    "message": "禁止穿透导入 @hq/*/src/*，请使用包根入口或显式 exports 子路径"
+                  },
+                  { "group": ["@/**"], "message": "packages 不得依赖 app 内别名" }
+                ]
               }
             }
           }

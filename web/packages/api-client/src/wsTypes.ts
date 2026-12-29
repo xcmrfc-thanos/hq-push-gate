@@ -15,6 +15,19 @@ export interface PongData {
   client_ts?: number;
 }
 
+/** 周期 K 线闭合推送（与 packages/contract/wsproto.KlinePush 对齐） */
+export interface KlinePush {
+  symbol: string;
+  period: number;
+  begin_ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  amount: number;
+}
+
 export interface ServerMsg {
   type: "pong" | "quote" | "kline" | "alert" | "sys" | "error" | "sub_ack";
   data?: unknown;

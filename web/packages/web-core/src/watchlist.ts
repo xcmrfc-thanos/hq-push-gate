@@ -20,8 +20,6 @@ export interface WatchlistState {
   /** 删除分组；若删除的是当前分组则回落到剩余首个分组。 */
   deleteGroup: (groupId: string) => void;
   setActiveGroup: (groupId: string) => void;
-  /** setActiveGroup 别名（便于消费方按 activeGroupId 命名调用）。 */
-  setActiveGroupId: (groupId: string) => void;
 }
 
 export type WatchlistStore = UseBoundStore<StoreApi<WatchlistState>>;
@@ -118,8 +116,6 @@ export function createWatchlistStore(storageKey = WATCHLIST_STORAGE_KEY): Watchl
             return { groups, activeGroupId };
           }),
         setActiveGroup: (groupId) =>
-          set((s) => (s.groups.some((g) => g.id === groupId) ? { activeGroupId: groupId } : {})),
-        setActiveGroupId: (groupId) =>
           set((s) => (s.groups.some((g) => g.id === groupId) ? { activeGroupId: groupId } : {})),
       }),
       {

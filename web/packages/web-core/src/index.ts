@@ -1,9 +1,9 @@
-// @hq/web-core：pc / h5 共用的 React 侧基础设施（会话、API、查询、实时数据层）。UI 组件不放这里。
+// @hq/web-core：pc / h5 共用的 React 侧基础设施（会话、API、查询、实时数据层、通用基础原语）。
 
 export { createWebApi } from "./api";
+export { downloadTextFile } from "./download";
 export { errorMessage } from "./errors";
-export type { I18nResources } from "./i18n";
-export { default as i18n, en, zhCN } from "./i18n";
+export { useDebounce } from "./hooks/use-debounce";
 export { lazyPage } from "./lazy-page";
 export {
   aiMetaQuery,
@@ -25,8 +25,16 @@ export {
 } from "./realtime";
 export type { RumAppName, RumEvent, RumEventType, RumOptions } from "./rum";
 export { initRum } from "./rum";
+export type { AppRuntime, AppRuntimeOptions } from "./runtime";
+export { createAppRuntime } from "./runtime";
 export type { SessionState, SessionStore } from "./session";
 export { createSessionStore } from "./session";
+export type { TurnstileWidgetProps } from "./turnstile";
+export { getTurnstileSiteKey, loadTurnstileScript, TurnstileWidget } from "./turnstile";
+export type { PctTextProps } from "./ui/pct-text";
+export { PctText } from "./ui/pct-text";
+export type { RequireAuthProps } from "./ui/require-auth";
+export { RequireAuth } from "./ui/require-auth";
 export type { WatchlistGroup, WatchlistState, WatchlistStore } from "./watchlist";
 export {
   createWatchlistStore,

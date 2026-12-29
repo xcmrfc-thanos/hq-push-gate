@@ -90,4 +90,43 @@ describe("initRum (shared web-core)", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sentEvents(fetchMock).some((e) => e.type === "api_failure")).toBe(false);
   });
+
+  it("LCP 刷新后断开 paintObserver / lcpObserver 并移除 visibilitychange 监听", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    window.fetch = fetchMock as unknown as typeof fetch;
+    Object.defineProperty(document, "readyState", { value: "complete", configurable: true });
+
+    const observers: Array<{
+      cb: (list: { getEntries: () => Array<{ name: string; startTime: number }> }) => void;
+      disconnect: ReturnType<typeof vi.fn>;
+    }> = [];
+    const OriginalPO = globalThis.PerformanceObserver;
+    class FakePO {
+      readonly disconnect = vi.fn();
+      constructor(cb: (list: { getEntries: () => Array<{ name: string; startTime: number }> }) => void) {
+        observers.push({ cb, disconnect: this.disconnect });
+      }
+      observe() {}
+    }
+    globalThis.PerformanceObserver = FakePO as unknown as typeof PerformanceObserver;
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+
+    try {
+      const { initRum } = await loadRum("");
+      initRum({ appName: "pc-web", endpoint: "/api/v1/rum" });
+      expect(observers.length).toBe(2);
+      // 触发 LCP 记录
+      observers[1]?.cb({ getEntries: () => [{ name: "", startTime: 420 }] });
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+
+      expect(observers[0]?.disconnect).toHaveBeenCalledTimes(1);
+      expect(observers[1]?.disconnect).toHaveBeenCalledTimes(1);
+      expect(removeSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+      expect(sentEvents(fetchMock).some((e) => e.type === "first_screen" && e.metric === "lcp")).toBe(true);
+    } finally {
+      globalThis.PerformanceObserver = OriginalPO;
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    }
+  });
 });

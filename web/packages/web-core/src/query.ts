@@ -9,7 +9,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-/** 失败重试策略（与 openmodel 一致）：仅 5xx / 网络错误重试 1 次；4xx 与业务错误不重试；mutation 不重放。 */
+/** 失败重试策略：仅 5xx / 网络错误重试 1 次；4xx 与业务错误不重试；mutation 不重放。 */
 export function shouldRetry(failureCount: number, error: unknown): boolean {
   if (failureCount >= 1) return false;
   if (error instanceof ApiError) return error.status >= 500;
@@ -57,7 +57,7 @@ export const klineQuery = (api: ApiClient, market: string, symbol: string, perio
     staleTime: 0, // 实时侧由 WS 增量聚合；切回标的时重新拉历史
   });
 
-/** 成功后按前缀失效相关查询的 mutation（openmodel useInvalidatingMutation 同款）。 */
+/** 成功后按前缀失效相关查询的 mutation 封装。 */
 export function useInvalidatingMutation<TData, TVars>(
   mutationFn: MutationFunction<TData, TVars>,
   invalidate: QueryKey[],

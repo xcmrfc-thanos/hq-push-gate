@@ -5,15 +5,31 @@
   "type": "module",
   "main": "src/index.ts",
   "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./api": "./src/api.ts",
+    "./download": "./src/download.ts",
+    "./errors": "./src/errors.ts",
+    "./hooks/use-debounce": "./src/hooks/use-debounce.ts",
+    "./lazy-page": "./src/lazy-page.ts",
+    "./query": "./src/query.ts",
+    "./realtime": "./src/realtime.ts",
+    "./rum": "./src/rum.ts",
+    "./runtime": "./src/runtime.ts",
+    "./session": "./src/session.ts",
+    "./turnstile": "./src/turnstile.tsx",
+    "./ui/pct-text": "./src/ui/pct-text.tsx",
+    "./ui/require-auth": "./src/ui/require-auth.tsx",
+    "./watchlist": "./src/watchlist.ts"
+  },
   "dependencies": {
     "@hq/api-client": "*",
     "@hq/shared": "*",
     "@tanstack/react-query": "^5.90.16",
-    "i18next": "^27.2.10",
-    "react-i18next": "^18.0.3",
     "zustand": "^5.0.4"
   },
   "peerDependencies": {
-    "react": "^19.1.0"
+    "react": "^19.1.0",
+    "react-router-dom": "^7.18.7"
   }
 }

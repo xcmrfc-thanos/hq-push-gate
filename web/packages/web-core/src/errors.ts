@@ -20,7 +20,7 @@ const CODE_MESSAGES: Record<number, string> = {
 };
 
 /**
- * 统一错误文案（openmodel 口径：展示本地化文案，不直接抛原始 error.message）。
+ * 统一错误文案：展示本地化中文文案，不直接暴露原始 error.message。
  * overrides 用于同一错误码在特定场景下的语义差异（如登录页 40101 = 账号或密码错误）。
  */
 export function errorMessage(
@@ -32,7 +32,7 @@ export function errorMessage(
     const byCode = overrides[e.code] ?? CODE_MESSAGES[e.code];
     if (byCode) return byCode;
     if (e.status === 429) return "请求过于频繁，请稍后再试";
-    if (e.status === 401) return overrides[40101] ?? CODE_MESSAGES[40101];
+    if (e.status === 401) return overrides[40101] ?? CODE_MESSAGES[40101] ?? "登录已过期，请重新登录";
     if (e.status === 403) return "没有权限执行该操作";
     if (e.status === 404) return "接口不存在，请确认服务已部署";
     if (e.status >= 500) return "服务暂不可用，请稍后重试";

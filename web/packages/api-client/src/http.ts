@@ -3,7 +3,6 @@ import type {
   AIFrequencyPreviewInput,
   AIFrequencyPreviewResp,
   AIMeta,
-  AIParseResp,
   AIQueryResp,
   AlertRecord,
   AlertRule,
@@ -21,68 +20,35 @@ import type {
   ScreenFilters,
   ScreenSummary,
   StrategyRadar,
+  WebhookEndpoint,
   WebhookEndpointInput,
   WebhookEndpointType,
-  WebhookEndpointView,
   WebhookTemplatePreviewInput,
   WebhookTemplatePreviewResp,
 } from "@hq/shared";
 import ky, { type KyInstance, type Options } from "ky";
 import { ApiError, isUnauthorized, readEnvelope } from "./envelope";
+import type {
+  ApiClientOptions,
+  AuthHandlers,
+  AuthSession,
+  DeleteAccountResp,
+  LogoutResp,
+  MyDataExport,
+  PlanView,
+  RequestOptions,
+} from "./http-types";
 
-/** 鉴权钩子：token 的唯一来源是调用方的会话 store（ApiClient 自身不持有 token）。 */
-export interface AuthHandlers {
-  getAccessToken(): string | null;
-  getRefreshToken(): string | null;
-  onTokensRefreshed(tokens: { accessToken: string; refreshToken?: string }): void;
-  onUnauthorized(): void;
-}
-
-export interface ApiClientOptions {
-  /** 空串 = 同源相对路径（dev 走 vite 代理，生产走 APISIX） */
-  baseUrl?: string;
-  auth?: AuthHandlers;
-  /** JSON 请求默认超时（与 openmodel 一致取 10s） */
-  timeoutMs?: number;
-  fetch?: typeof fetch;
-}
-
-export interface RequestOptions {
-  signal?: AbortSignal;
-}
-
-export interface AuthSession {
-  user_id: string;
-  access_token: string;
-  refresh_token: string;
-}
-
-/** POST /api/v1/auth/logout 响应 */
-export interface LogoutResp {
-  logged_out: boolean;
-}
-
-/** GET /api/v1/me/export 响应（个人数据导出，结构随服务端演进） */
-export type MyDataExport = Record<string, unknown>;
-
-/** DELETE /api/v1/me/account 响应 */
-export interface DeleteAccountResp {
-  deleted: boolean;
-  deleted_rows?: Record<string, number>;
-}
-
-/** GET /api/v1/me/plan 回显（保留 UserVip 全字段；webhook 已由服务端脱敏） */
-export interface PlanView {
-  userId?: string;
-  planType?: string;
-  expireTime?: number | string | null;
-  h5MaxSub?: number;
-  apiMaxSub?: number;
-  allowSms?: boolean;
-  channelDefault?: string;
-  dingtalkWebhook?: string | null;
-  feishuWebhook?: string | null;
-}
+export type {
+  ApiClientOptions,
+  AuthHandlers,
+  AuthSession,
+  DeleteAccountResp,
+  LogoutResp,
+  MyDataExport,
+  PlanView,
+  RequestOptions,
+};
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -91,6 +57,8 @@ interface CallOptions extends RequestOptions {
   timeoutMs?: number;
   /** 登录/注册等匿名接口：不带 Authorization、不触发换发 */
   anonymous?: boolean;
+  /** 跳过 401 换发与 onUnauthorized（如 logout 接口携带当前 Bearer，但过期时不刷新会话） */
+  skipRefresh?: boolean;
 }
 
 const REFRESH_PATH = "/api/v1/auth/refresh";
@@ -126,7 +94,7 @@ export class ApiClient {
 
     const resp = await this.http(this.baseUrl + path, init);
     const env = await readEnvelope<T>(resp);
-    if (isUnauthorized(resp.status, env.code) && this.auth && !opts.anonymous && !retried) {
+    if (isUnauthorized(resp.status, env.code) && this.auth && !opts.anonymous && !opts.skipRefresh && !retried) {
       if (await this.renew(token)) return this.call<T>(method, path, opts, true);
       this.auth.onUnauthorized();
     }
@@ -146,7 +114,7 @@ export class ApiClient {
     return this.refreshing;
   }
 
-  /** 一次性 WS 票据（POST /api/v1/auth/ws-ticket，w2-data-pipe 提供）：避免长效 JWT 进 WS URL Query。 */
+  /** 一次性 WS 票据（POST /api/v1/auth/ws-ticket）：避免长效 JWT 进入 WS URL Query。 */
   wsTicket() {
     return this.call<{ ticket: string; expires_in: number }>("POST", "/api/v1/auth/ws-ticket");
   }
@@ -190,15 +158,16 @@ export class ApiClient {
     });
   }
 
-  /** 登出：带当前 Bearer + refreshToken，服务端吊销 access jti 黑名单与 refresh 白名单。 */
+  /** 登出：带当前 Bearer + refreshToken，服务端吊销 access jti 与 refresh；401 时不触发 token 换发。 */
   logout() {
     const refreshToken = this.auth?.getRefreshToken();
     return this.call<LogoutResp>("POST", "/api/v1/auth/logout", {
       body: { ...(refreshToken ? { refresh_token: refreshToken } : {}) },
+      skipRefresh: true,
     });
   }
 
-  // ---- 个人中心 / 隐私（GET /api/v1/me/*） ----
+  // ---- 个人中心 / 隐私（/api/v1/me/*） ----
   bindEmail(email: string) {
     return this.call<void>("PUT", "/api/v1/me/bindings/email", { body: { email } });
   }
@@ -228,32 +197,14 @@ export class ApiClient {
     return this.call<QuoteSearchItem[]>("GET", `/api/v1/quote/search?${params}`, opts);
   }
 
-  /** 历史K线（docs/04 §6）：period 1/5 基期，15/30/60/1440 服务端由 1m 滚动。 */
+  /** 历史 K 线（docs/04 §6）：period 1/5 基期，15/30/60/1440 服务端由 1m 滚动。 */
   kline(market: string, symbol: string, period: number, limit = 500, opts?: RequestOptions) {
     const q = new URLSearchParams({ market, symbol, period: String(period), limit: String(limit) });
     return this.call<KlineBar[]>("GET", `/api/v1/quote/kline?${q}`, opts);
   }
 
-  // ---- ai 选股（docs/04 §6：/api/v1/ai/*，schema v2 ADR-042 + docs/14 P1） ----
-  /** 仅自然语言 → 条件解析（跳过 CK 查询，避免编排器双次查库） */
-  aiParse(q: string) {
-    return this.call<AIParseResp>("POST", "/api/v1/ai/parse", { body: { q }, timeoutMs: 30_000 });
-  }
-
-  /** NL2Condition + 执行筛选，超时放宽到 30s */
-  aiQuery(q: string, limit = 50, opts?: { market?: string; sortBy?: string }) {
-    return this.call<AIQueryResp>("POST", "/api/v1/ai/query", {
-      body: {
-        q,
-        limit,
-        ...(opts?.market ? { market: opts.market } : {}),
-        ...(opts?.sortBy ? { sort_by: opts.sortBy } : {}),
-      },
-      timeoutMs: 30_000,
-    });
-  }
-
-  /** 多轮对话式选股（docs/14 P2-2）：携带上一轮条件/过滤/排序/摘要增量编译并输出客观盘面总结 */
+  // ---- AI 选股（/api/v1/ai/*，schema v2 ADR-042） ----
+  /** 多轮对话式选股：携带上一轮条件/过滤/排序/摘要增量编译并输出客观盘面总结 */
   aiChat(req: {
     q: string;
     prev_condition?: Record<string, unknown> | null;
@@ -266,7 +217,7 @@ export class ApiClient {
     return this.call<AIQueryResp>("POST", "/api/v1/ai/chat", { body: req, timeoutMs: 30_000 });
   }
 
-  /** 近 N 天日均命中频次预览（POST /api/v1/ai/preview-frequency，冻结契约） */
+  /** 近 N 天日均命中频次预览（POST /api/v1/ai/preview-frequency） */
   aiPreviewFrequency(input: AIFrequencyPreviewInput) {
     return this.call<AIFrequencyPreviewResp>("POST", "/api/v1/ai/preview-frequency", {
       body: input,
@@ -278,7 +229,7 @@ export class ApiClient {
     return this.call<AIMeta>("GET", "/api/v1/ai/meta", opts);
   }
 
-  /** 条件直查（B29 + docs/14 P2 编排器执行口）：积木编译出的条件跳过 LLM 直接筛 CK */
+  /** 条件直查（编排器执行口）：跳过 LLM 直接按结构化条件筛 ClickHouse */
   aiScreen(
     condition: Record<string, unknown>,
     limit = 50,
@@ -334,11 +285,7 @@ export class ApiClient {
     return this.call<{ items: AlertRecord[]; next_cursor: number }>("GET", `/api/v1/alerts?${q}`, opts);
   }
 
-  ackAlert(deliveryId: string) {
-    return this.call<{ updated: boolean }>("POST", "/api/v1/alerts/ack", { body: { delivery_id: deliveryId } });
-  }
-
-  // ---- 策略雷达（动态选股池 Hook，docs/14 P2-3） ----
+  // ---- 策略雷达（动态选股池 Hook） ----
   listRadars(opts?: RequestOptions) {
     return this.call<StrategyRadar[]>("GET", "/api/v1/radars", opts);
   }
@@ -375,20 +322,20 @@ export class ApiClient {
     );
   }
 
-  // ---- 多端点 Hook 管理（docs/14 P3-1 / P3-2） ----
+  // ---- 多端点 Hook 管理 ----
   listHookEndpoints(opts?: RequestOptions) {
-    return this.call<WebhookEndpointView[]>("GET", "/api/v1/hooks/endpoints", opts);
+    return this.call<WebhookEndpoint[]>("GET", "/api/v1/hooks/endpoints", opts);
   }
 
   createHookEndpoint(input: WebhookEndpointInput) {
-    return this.call<WebhookEndpointView>("POST", "/api/v1/hooks/endpoints", { body: input });
+    return this.call<WebhookEndpoint>("POST", "/api/v1/hooks/endpoints", { body: input });
   }
 
   updateHookEndpoint(id: string, input: WebhookEndpointInput) {
-    return this.call<WebhookEndpointView>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
+    return this.call<WebhookEndpoint>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
   }
 
-  /** 兼容别名（与 updateHookEndpoint 等价）。 */
+  /** 过渡兼容别名（与 updateHookEndpoint 等价）。 */
   updateWebhookEndpoint(id: string, input: WebhookEndpointInput) {
     return this.updateHookEndpoint(id, input);
   }
@@ -416,7 +363,7 @@ export class ApiClient {
     });
   }
 
-  // ---- 开发者 Webhook 与 IM 渠道绑定（docs/14 P1-4 / P2-4） ----
+  // ---- 开发者 Webhook 与 IM 渠道绑定 ----
   getDeveloperConfig(opts?: RequestOptions) {
     return this.call<DeveloperConfigView>("GET", "/api/v1/developer/config", opts);
   }

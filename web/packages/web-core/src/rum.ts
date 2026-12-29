@@ -175,11 +175,24 @@ function setupPerformance(): void {
 
   if (typeof PerformanceObserver === "undefined") return;
 
+  let paintObserver: PerformanceObserver | undefined;
   try {
-    const paintObserver = new PerformanceObserver((list) => {
+    let seenFp = false;
+    let seenFcp = false;
+    paintObserver = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        if (entry.name === "first-paint") reportFirstScreen("fp", entry.startTime);
-        if (entry.name === "first-contentful-paint") reportFirstScreen("fcp", entry.startTime);
+        if (entry.name === "first-paint") {
+          seenFp = true;
+          reportFirstScreen("fp", entry.startTime);
+        }
+        if (entry.name === "first-contentful-paint") {
+          seenFcp = true;
+          reportFirstScreen("fcp", entry.startTime);
+        }
+      }
+      if (seenFp && seenFcp) {
+        paintObserver?.disconnect();
+        paintObserver = undefined;
       }
     });
     paintObserver.observe({ type: "paint", buffered: true } as PerformanceObserverInit);
@@ -189,22 +202,32 @@ function setupPerformance(): void {
 
   try {
     let lastLcp = 0;
+    let lcpFlushed = false;
     const lcpObserver = new PerformanceObserver((list) => {
       const entries = list.getEntries();
       const last = entries[entries.length - 1];
       if (last) lastLcp = last.startTime;
     });
     lcpObserver.observe({ type: "largest-contentful-paint", buffered: true } as PerformanceObserverInit);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flushLcp();
+    };
     const flushLcp = () => {
+      if (lcpFlushed) return;
+      lcpFlushed = true;
       if (lastLcp > 0) {
         reportFirstScreen("lcp", lastLcp);
         lastLcp = 0;
       }
+      lcpObserver.disconnect();
+      paintObserver?.disconnect();
+      paintObserver = undefined;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", flushLcp);
     };
     window.addEventListener("pagehide", flushLcp, { once: true });
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden") flushLcp();
-    });
+    document.addEventListener("visibilitychange", onVisibilityChange);
   } catch {
     // 不支持 LCP 观察时忽略
   }

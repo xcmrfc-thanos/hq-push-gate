@@ -23,6 +23,13 @@ function makeAuth(initial = { access: "a1", refresh: "r1" }) {
   return auth;
 }
 
+function reqAt(mock: ReturnType<typeof vi.fn>, idx: number): Request {
+  const call = mock.mock.calls[idx];
+  const req = call?.[0] as Request | undefined;
+  if (!req) throw new Error(`fetchMock call[${idx}] missing`);
+  return req;
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("ApiClient", () => {
@@ -33,7 +40,7 @@ describe("ApiClient", () => {
     const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
 
     await expect(api.listRules()).resolves.toEqual([{ id: "01900000-0000-7000-8000-000000000001" }]);
-    const req = fetchMock.mock.calls[0][0];
+    const req = reqAt(fetchMock, 0);
     expect(req.url).toBe(`${BASE}/api/v1/rules`);
     expect(req.headers.get("Authorization")).toBe("Bearer a1");
   });
@@ -45,7 +52,7 @@ describe("ApiClient", () => {
 
     await expect(api.login("u", "p")).rejects.toMatchObject({ code: 40101, status: 401 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0].headers.get("Authorization")).toBeNull();
+    expect(reqAt(fetchMock, 0).headers.get("Authorization")).toBeNull();
     expect(auth.onUnauthorized).not.toHaveBeenCalled();
   });
 
@@ -77,7 +84,7 @@ describe("ApiClient", () => {
     const api = new ApiClient({ baseUrl: BASE, auth, fetch: fetchMock as typeof fetch });
 
     await expect(api.listRules()).rejects.toBeInstanceOf(ApiError);
-    expect(fetchMock).toHaveBeenCalledTimes(2); // 原请求 + 一次 refresh
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(auth.onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
@@ -108,7 +115,7 @@ describe("ApiClient", () => {
     const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
 
     await expect(api.wsTicket()).resolves.toEqual({ ticket: "tk_123", expires_in: 60 });
-    const req = fetchMock.mock.calls[0][0];
+    const req = reqAt(fetchMock, 0);
     expect(req.method).toBe("POST");
     expect(req.url).toBe(`${BASE}/api/v1/auth/ws-ticket`);
     expect(req.headers.get("Authorization")).toBe("Bearer a1");
@@ -126,7 +133,7 @@ describe("ApiClient", () => {
     const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
 
     await expect(api.getPlan()).resolves.toEqual(plan);
-    expect(fetchMock.mock.calls[0][0].url).toBe(`${BASE}/api/v1/me/plan`);
+    expect(reqAt(fetchMock, 0).url).toBe(`${BASE}/api/v1/me/plan`);
   });
 
   it("login / register 可选 captchaToken 序列化为 captcha_token", async () => {
@@ -142,9 +149,8 @@ describe("ApiClient", () => {
     await api.register("u2", "p2", "cap-register");
     await api.login("u3", "p3");
 
-    const [loginReq, registerReq] = fetchMock.mock.calls.map((c) => c[0]);
-    expect(loginReq.url).toBe(`${BASE}/api/v1/auth/login`);
-    expect(registerReq.url).toBe(`${BASE}/api/v1/auth/register`);
+    expect(reqAt(fetchMock, 0).url).toBe(`${BASE}/api/v1/auth/login`);
+    expect(reqAt(fetchMock, 1).url).toBe(`${BASE}/api/v1/auth/register`);
     expect(bodies).toEqual([
       { username: "u", password: "p", captcha_token: "cap-login" },
       { username: "u2", password: "p2", captcha_token: "cap-register" },
@@ -152,7 +158,7 @@ describe("ApiClient", () => {
     ]);
   });
 
-  it("logout 携带当前 Bearer 与 refresh_token", async () => {
+  it("logout 携带当前 Bearer 与 refresh_token，401 时不触发 token 换发或 onUnauthorized", async () => {
     const bodies: unknown[] = [];
     const fetchMock = vi.fn(async (req: Request) => {
       bodies.push(await req.json());
@@ -161,11 +167,19 @@ describe("ApiClient", () => {
     const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
 
     await expect(api.logout()).resolves.toEqual({ logged_out: true });
-    const req = fetchMock.mock.calls[0][0];
+    const req = reqAt(fetchMock, 0);
     expect(req.method).toBe("POST");
     expect(req.url).toBe(`${BASE}/api/v1/auth/logout`);
     expect(req.headers.get("Authorization")).toBe("Bearer a1");
     expect(bodies).toEqual([{ refresh_token: "r1" }]);
+
+    // 401 场景：不刷新 token、不回调 onUnauthorized
+    const auth = makeAuth();
+    const expiredFetch = vi.fn(async (_req: Request) => json({ code: 40101, msg: "expired" }, 401));
+    const expiredApi = new ApiClient({ baseUrl: BASE, auth, fetch: expiredFetch as typeof fetch });
+    await expect(expiredApi.logout()).rejects.toMatchObject({ status: 401, code: 40101 });
+    expect(expiredFetch).toHaveBeenCalledTimes(1);
+    expect(auth.onUnauthorized).not.toHaveBeenCalled();
   });
 
   it("个人中心 API：bindEmail / bindPhone / exportMyData / deleteAccount", async () => {
@@ -182,16 +196,15 @@ describe("ApiClient", () => {
     await api.exportMyData();
     await api.deleteAccount("pw");
 
-    const [emailReq, phoneReq, exportReq, deleteReq] = fetchMock.mock.calls.map((c) => c[0]);
-    expect(emailReq.method).toBe("PUT");
-    expect(emailReq.url).toBe(`${BASE}/api/v1/me/bindings/email`);
-    expect(phoneReq.method).toBe("PUT");
-    expect(phoneReq.url).toBe(`${BASE}/api/v1/me/bindings/phone`);
-    expect(exportReq.method).toBe("GET");
-    expect(exportReq.url).toBe(`${BASE}/api/v1/me/export`);
-    expect(deleteReq.method).toBe("DELETE");
-    expect(deleteReq.url).toBe(`${BASE}/api/v1/me/account`);
-    expect(deleteReq.headers.get("Authorization")).toBe("Bearer a1");
+    expect(reqAt(fetchMock, 0).method).toBe("PUT");
+    expect(reqAt(fetchMock, 0).url).toBe(`${BASE}/api/v1/me/bindings/email`);
+    expect(reqAt(fetchMock, 1).method).toBe("PUT");
+    expect(reqAt(fetchMock, 1).url).toBe(`${BASE}/api/v1/me/bindings/phone`);
+    expect(reqAt(fetchMock, 2).method).toBe("GET");
+    expect(reqAt(fetchMock, 2).url).toBe(`${BASE}/api/v1/me/export`);
+    expect(reqAt(fetchMock, 3).method).toBe("DELETE");
+    expect(reqAt(fetchMock, 3).url).toBe(`${BASE}/api/v1/me/account`);
+    expect(reqAt(fetchMock, 3).headers.get("Authorization")).toBe("Bearer a1");
     expect(bodies).toEqual([{ email: "a@b.com" }, { phone: "13800138000" }, undefined, { password: "pw" }]);
   });
 
@@ -206,7 +219,7 @@ describe("ApiClient", () => {
     const body = { name: "n", market: "A_SHARE", condition: { type: "PCT_CHANGE", threshold: 5 } };
 
     await expect(api.updateRadar("r1", body)).resolves.toEqual(radar);
-    const req = fetchMock.mock.calls[0][0];
+    const req = reqAt(fetchMock, 0);
     expect(req.method).toBe("PUT");
     expect(req.url).toBe(`${BASE}/api/v1/radars/r1`);
     expect(bodies).toEqual([body]);
@@ -220,10 +233,8 @@ describe("ApiClient", () => {
     await expect(api.searchQuotes("茅台")).resolves.toEqual(items);
     await api.searchQuotes("600519", "A_SHARE");
 
-    const first = fetchMock.mock.calls[0][0].url;
-    expect(first).toBe(`${BASE}/api/v1/quote/search?keyword=${encodeURIComponent("茅台")}`);
-    const second = fetchMock.mock.calls[1][0].url;
-    expect(second).toBe(`${BASE}/api/v1/quote/search?keyword=600519&market=A_SHARE`);
+    expect(reqAt(fetchMock, 0).url).toBe(`${BASE}/api/v1/quote/search?keyword=${encodeURIComponent("茅台")}`);
+    expect(reqAt(fetchMock, 1).url).toBe(`${BASE}/api/v1/quote/search?keyword=600519&market=A_SHARE`);
   });
 
   it("updateHookEndpoint / updateWebhookEndpoint 透传 clearSecret", async () => {
@@ -248,15 +259,15 @@ describe("ApiClient", () => {
     await expect(api.updateHookEndpoint("e1", input)).resolves.toEqual(view);
     await expect(api.updateWebhookEndpoint("e1", input)).resolves.toEqual(view);
 
-    for (const call of fetchMock.mock.calls) {
-      const req = call[0];
+    for (let i = 0; i < 2; i++) {
+      const req = reqAt(fetchMock, i);
       expect(req.method).toBe("PUT");
       expect(req.url).toBe(`${BASE}/api/v1/hooks/endpoints/e1`);
     }
     expect(bodies).toEqual([input, input]);
   });
 
-  it("v3 新端点：preview-frequency / aiChat 透传 / dry-run / batch-status / preview-template", async () => {
+  it("v3 端点：preview-frequency / aiChat / dry-run / batch-status / preview-template", async () => {
     const urls: string[] = [];
     const bodies: unknown[] = [];
     const fetchMock = vi.fn(async (req: Request) => {
@@ -323,6 +334,6 @@ describe("ApiClient", () => {
     expect(bodies[3]).toEqual({ ids: ["r1", "r2"], status: 1 });
     expect(bodies[4]).toEqual(previewInput);
     expect(bodies[5]).toEqual({ endpointType: "dd", templateBody: "body {{pct}}" });
-    expect(fetchMock.mock.calls.every((c) => c[0].method === "POST")).toBe(true);
+    expect(fetchMock.mock.calls.every((_, i) => reqAt(fetchMock, i).method === "POST")).toBe(true);
   });
 });
