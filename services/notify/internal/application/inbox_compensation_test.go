@@ -50,41 +50,29 @@ func TestInboxOnceDisableTransientFailureRetryStillDeliversExternalAndDisables(t
 		rule:            &RuleRow{ID: ruleID, UserID: "01900000-0000-7000-8000-000000000042", Once: true},
 		disableFailures: 1,
 	}
-	pub := &fakePublisher{}
-	svc := NewInboxService(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, pub, slog.Default(), obs.NewMetrics(), 72*time.Hour)
+	svc := NewInboxService(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, &fakePublisher{}, slog.Default(), obs.NewMetrics(), 72*time.Hour)
 	channelCalls := 0
-	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string) { channelCalls++ })
+	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string, string) { channelCalls++ })
 
-	// 第一次：落库成功但 DisableOnceRule 瞬时失败 -> 返回错误供重试，通知尚未发送
 	if err := svc.HandleAlertEvent(context.Background(), evt); err == nil {
 		t.Fatal("first attempt must propagate transient disable error")
 	}
 	if channelCalls != 0 || len(store.disabled) != 0 || store.disableCalls != 1 {
-		t.Fatalf("after first failure: channel=%d disabled=%v disableCalls=%d",
-			channelCalls, store.disabled, store.disableCalls)
+		t.Fatalf("after first failure: channel=%d disabled=%v disableCalls=%d", channelCalls, store.disabled, store.disableCalls)
 	}
 
-	// 第二次：重复插入返回 0，但必须补偿停用并补发外发通知（不因 inserted==0 永久丢失）
 	if err := svc.HandleAlertEvent(context.Background(), evt); err != nil {
 		t.Fatalf("retry should succeed, got %v", err)
 	}
-	if channelCalls != 1 {
-		t.Fatalf("external channel notification must be delivered once on retry, got %d", channelCalls)
-	}
-	if len(store.disabled) != 1 || store.disabled[0] != ruleID {
-		t.Fatalf("once rule should be disabled on retry, got %v", store.disabled)
-	}
-	if store.disableCalls != 2 {
-		t.Fatalf("disable calls = %d, want 2", store.disableCalls)
+	if channelCalls != 1 || len(store.disabled) != 1 || store.disableCalls != 2 {
+		t.Fatalf("retry compensation mismatch: ch=%d disabled=%v calls=%d", channelCalls, store.disabled, store.disableCalls)
 	}
 
-	// 第三次：补偿已完成，重复事件不再触发外发通知或重复停用
 	if err := svc.HandleAlertEvent(context.Background(), evt); err != nil {
 		t.Fatalf("third duplicate should succeed, got %v", err)
 	}
 	if channelCalls != 1 || store.disableCalls != 2 {
-		t.Fatalf("duplicate after success must not resend/disable: channel=%d disableCalls=%d",
-			channelCalls, store.disableCalls)
+		t.Fatalf("duplicate after success must not resend/disable: ch=%d calls=%d", channelCalls, store.disableCalls)
 	}
 }
 
@@ -123,40 +111,13 @@ func TestInboxOnceUsesAtomicTransactionalInsertAndKeepsHook(t *testing.T) {
 	}
 	svc := NewInboxService(store, &fakeRoute{gw: "ws-a", slots: []uint32{1}}, &fakePublisher{}, slog.Default(), obs.NewMetrics(), 72*time.Hour)
 	channelCalls := 0
-	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string) { channelCalls++ })
+	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string, string) { channelCalls++ })
 
 	if err := svc.HandleAlertEvent(context.Background(), testEvent("evt-atomic", ruleID)); err != nil {
 		t.Fatalf("atomic handle failed: %v", err)
 	}
-	if store.atomicCalls != 1 || store.plainInsert != 0 || store.disableCalls != 0 {
-		t.Fatalf("expected atomic insert+disable only: atomic=%d plain=%d disable=%d",
-			store.atomicCalls, store.plainInsert, store.disableCalls)
-	}
-	if channelCalls != 1 {
-		t.Fatalf("channel notifications = %d, want 1", channelCalls)
-	}
-	if len(store.markedSent) != 1 {
-		t.Fatalf("should mark SENT after WS delivery, got %v", store.markedSent)
-	}
-}
-
-func TestInboxUsesRuleOnceWithoutDuplicateQuery(t *testing.T) {
-	ruleID := "01900000-0000-7000-8000-000000000007"
-	store := &fakeStore{
-		rule:    &RuleRow{ID: ruleID, UserID: "u-once", Once: true},
-		onceErr: errors.New("RuleOnce must not be called anymore"),
-	}
-	svc := NewInboxService(store, &fakeRoute{gw: "ws-a", slots: []uint32{1}}, &fakePublisher{}, slog.Default(), obs.NewMetrics(), 72*time.Hour)
-	channelCalls := 0
-	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string) { channelCalls++ })
-
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("evt-no-dup-query", ruleID)); err != nil {
-		t.Fatalf("RuleByID Once should eliminate RuleOnce query, got err: %v", err)
-	}
-	if store.onceCalls != 0 {
-		t.Fatalf("RuleOnce called %d times, want 0", store.onceCalls)
-	}
-	if len(store.disabled) != 1 || channelCalls != 1 {
-		t.Fatalf("once rule disable=%v channelCalls=%d", store.disabled, channelCalls)
+	if store.atomicCalls != 1 || store.plainInsert != 0 || store.disableCalls != 0 || channelCalls != 1 || len(store.markedSent) != 1 {
+		t.Fatalf("atomic once mismatch: atomic=%d plain=%d disable=%d ch=%d sent=%d",
+			store.atomicCalls, store.plainInsert, store.disableCalls, channelCalls, len(store.markedSent))
 	}
 }

@@ -7,79 +7,108 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hqpush/gate/packages/contract"
+	"github.com/hqpush/gate/packages/resilience"
 )
 
 const (
-	// touchBatchSize 单次 Redis Pipeline 的命令/键批大小：20 万在线用户心跳按 500 分批，
-	// 避免单条超大 Pipeline 阻塞 Redis 事件循环（管道风暴）。
+	// touchBatchSize 单次 Redis Pipeline 批大小：心跳续期按 500 条拆分，避免超大 Pipeline 阻塞 Redis。
 	touchBatchSize = 500
-	// connKeyTTL 建连即写 conn:{uid} 的 TTL（与心跳续期一致，消除前 0–5s 告警盲窗）。
+	// connKeyTTL 建连写入 conn:{uid} 的 TTL（与心跳续期保持一致）。
 	connKeyTTL = 30 * time.Second
+	// subIndexCallTimeout 未注入熔断器时的单次 Redis 调用超时。
+	subIndexCallTimeout = 2 * time.Second
 )
 
-// SubIndex 订阅聚合索引（Redis 适配）：
-// symgw:{market}:{symbol} <- gatewayId 集合（quote-push 路由用）
-// gwsubs:{gatewayId}      <- market:symbol 集合（实例订阅摘要）
-// conn:{userId}           <- gatewayId（TTL 心跳×3）
+// removeConnScript 原子删除 conn:{uid}：仅当值仍指向本实例 gateway_id 时才 DEL，
+// 避免并发场景下误删用户在其他网关实例上的新连接映射。
+var removeConnScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+// SubIndex 基于 Redis 的订阅与在线路由聚合索引：
+//   - symgw:{market}:{symbol} <- gatewayId 集合（供 quote-push 路由）；
+//   - gwsubs:{gatewayId}      <- market:symbol 集合（实例订阅摘要）；
+//   - conn:{userId}           <- gatewayId（TTL 心跳×3，供 notify 路由告警）。
 type SubIndex struct {
 	r         *redis.Client
 	gatewayID string
 	ttl       time.Duration
+	exec      *resilience.Executor
 }
 
+// NewSubIndex 创建带默认 2s 调用超时保护的订阅索引适配器。
 func NewSubIndex(r *redis.Client, gatewayID string, ttl time.Duration) *SubIndex {
-	return &SubIndex{r: r, gatewayID: gatewayID, ttl: ttl}
+	return &SubIndex{
+		r:         r,
+		gatewayID: gatewayID,
+		ttl:       ttl,
+		exec:      resilience.NewExecutor(subIndexCallTimeout, nil),
+	}
 }
 
-// MarkConn 建连成功注册 Hub 后立即写入 conn:{uid} -> gatewayId（消除心跳周期前 0–5s 的告警路由盲窗）。
+// WithBreaker 注入共享 Redis 熔断器（nil 恢复为默认 2s 超时执行器）。
+func (s *SubIndex) WithBreaker(b *resilience.Breaker) *SubIndex {
+	if b != nil {
+		s.exec = resilience.NewExecutor(0, b)
+	} else {
+		s.exec = resilience.NewExecutor(subIndexCallTimeout, nil)
+	}
+	return s
+}
+
+// MarkConn 建连后立即写入 conn:{uid} -> gatewayId，消除首次心跳前的告警路由盲窗。
 func (s *SubIndex) MarkConn(ctx context.Context, userID string) error {
-	return s.r.Set(ctx, contract.RedisConnPrefix+userID, s.gatewayID, connKeyTTL).Err()
+	return s.exec.Do(ctx, func(cctx context.Context) error {
+		return s.r.Set(cctx, contract.RedisConnPrefix+userID, s.gatewayID, connKeyTTL).Err()
+	})
 }
 
-// RemoveConn 用户最后一个连接断开时清理 conn:{uid} 映射；仅当映射仍指向本实例时才删除，
-// 避免误删用户在其他 gateway 上的新连接映射。
+// RemoveConn 用户最后一条连接断开时以 Lua 脚本原子清理 conn:{uid}（仅当仍指向本实例才删除）。
 func (s *SubIndex) RemoveConn(ctx context.Context, userID string) error {
 	key := contract.RedisConnPrefix + userID
-	cur, err := s.r.Get(ctx, key).Result()
-	if err == redis.Nil {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if cur != s.gatewayID {
-		return nil
-	}
-	return s.r.Del(ctx, key).Err()
+	return s.exec.Do(ctx, func(cctx context.Context) error {
+		return removeConnScript.Run(cctx, s.r, []string{key}, s.gatewayID).Err()
+	})
 }
 
-// Subscribe 登记本实例对该 symbol 的需要（幂等）。
+// Subscribe 幂等登记本实例对指定 symbol 集合的订阅需求。
 func (s *SubIndex) Subscribe(ctx context.Context, symKeys ...string) error {
-	pipe := s.r.Pipeline()
-	for _, k := range symKeys {
-		pipe.SAdd(ctx, contract.RedisSymGwPrefix+k, s.gatewayID)
-		pipe.Expire(ctx, contract.RedisSymGwPrefix+k, s.ttl)
-		pipe.SAdd(ctx, contract.RedisGwSubsPrefix+s.gatewayID, k)
+	if len(symKeys) == 0 {
+		return nil
 	}
-	pipe.Expire(ctx, contract.RedisGwSubsPrefix+s.gatewayID, s.ttl)
-	_, err := pipe.Exec(ctx)
-	return err
+	return s.exec.Do(ctx, func(cctx context.Context) error {
+		pipe := s.r.Pipeline()
+		for _, k := range symKeys {
+			pipe.SAdd(cctx, contract.RedisSymGwPrefix+k, s.gatewayID)
+			pipe.Expire(cctx, contract.RedisSymGwPrefix+k, s.ttl)
+			pipe.SAdd(cctx, contract.RedisGwSubsPrefix+s.gatewayID, k)
+		}
+		pipe.Expire(cctx, contract.RedisGwSubsPrefix+s.gatewayID, s.ttl)
+		_, err := pipe.Exec(cctx)
+		return err
+	})
 }
 
-// Unsubscribe 移除本实例对该 symbol 的需要；
-// symgw 集合只有在本实例不再需要时才移除实例成员。
+// Unsubscribe 移除本实例对指定 symbol 集合的订阅登记（由调用方保证本实例引用计数归零）。
 func (s *SubIndex) Unsubscribe(ctx context.Context, symKeys ...string) error {
-	pipe := s.r.Pipeline()
-	for _, k := range symKeys {
-		pipe.SRem(ctx, contract.RedisGwSubsPrefix+s.gatewayID, k)
-		pipe.SRem(ctx, contract.RedisSymGwPrefix+k, s.gatewayID)
+	if len(symKeys) == 0 {
+		return nil
 	}
-	_, err := pipe.Exec(ctx)
-	return err
+	return s.exec.Do(ctx, func(cctx context.Context) error {
+		pipe := s.r.Pipeline()
+		for _, k := range symKeys {
+			pipe.SRem(cctx, contract.RedisGwSubsPrefix+s.gatewayID, k)
+			pipe.SRem(cctx, contract.RedisSymGwPrefix+k, s.gatewayID)
+		}
+		_, err := pipe.Exec(cctx)
+		return err
+	})
 }
 
-// Touch 心跳续期：conn:{userId} 与订阅摘要 TTL。
-// 每批 500 条拆分独立 Pipeline 发送，杜绝单次 20 万命令打爆 Redis。
+// Touch 心跳续期 conn:{uid} 与活跃订阅索引 TTL（每批 500 条拆分 Pipeline，避免管道风暴）。
 func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string) error {
 	var firstErr error
 	for start := 0; start < len(userIDs); start += touchBatchSize {
@@ -87,11 +116,16 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 		if end > len(userIDs) {
 			end = len(userIDs)
 		}
-		pipe := s.r.Pipeline()
-		for _, uid := range userIDs[start:end] {
-			pipe.Set(ctx, contract.RedisConnPrefix+uid, s.gatewayID, connKeyTTL)
-		}
-		if _, err := pipe.Exec(ctx); err != nil && firstErr == nil {
+		batch := userIDs[start:end]
+		err := s.exec.Do(ctx, func(cctx context.Context) error {
+			pipe := s.r.Pipeline()
+			for _, uid := range batch {
+				pipe.Set(cctx, contract.RedisConnPrefix+uid, s.gatewayID, connKeyTTL)
+			}
+			_, e := pipe.Exec(cctx)
+			return e
+		})
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -103,20 +137,22 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 				end = len(symKeys)
 			}
 			chunk := symKeys[start:end]
-			pipe := s.r.Pipeline()
-			for _, k := range chunk {
-				// 活跃 symbol 自愈：索引键过期丢失后由心跳重新登记并续期
-				pipe.SAdd(ctx, contract.RedisSymGwPrefix+k, s.gatewayID)
-				pipe.Expire(ctx, contract.RedisSymGwPrefix+k, s.ttl)
-			}
-			// gwsubs 摘要自愈：集合键被驱逐/过期后，由心跳按活跃 symbol 批量写回并续期。
-			members := make([]interface{}, len(chunk))
-			for i, k := range chunk {
-				members[i] = k
-			}
-			pipe.SAdd(ctx, gwSubsKey, members...)
-			pipe.Expire(ctx, gwSubsKey, s.ttl)
-			if _, err := pipe.Exec(ctx); err != nil && firstErr == nil {
+			err := s.exec.Do(ctx, func(cctx context.Context) error {
+				pipe := s.r.Pipeline()
+				for _, k := range chunk {
+					pipe.SAdd(cctx, contract.RedisSymGwPrefix+k, s.gatewayID)
+					pipe.Expire(cctx, contract.RedisSymGwPrefix+k, s.ttl)
+				}
+				members := make([]any, len(chunk))
+				for i, k := range chunk {
+					members[i] = k
+				}
+				pipe.SAdd(cctx, gwSubsKey, members...)
+				pipe.Expire(cctx, gwSubsKey, s.ttl)
+				_, e := pipe.Exec(cctx)
+				return e
+			})
+			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}

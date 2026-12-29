@@ -1,5 +1,3 @@
-// 用户数据导出/注销清理内部端点（账号数据可携带/删除，docs/ops/user-data.md）。
-// 仅内部令牌可调用；biz-service 在账号导出/注销流程中调用。
 package transport
 
 import (
@@ -11,18 +9,18 @@ import (
 	"github.com/hqpush/gate/packages/httpx"
 )
 
-// UserDataStore notify 侧用户数据导出/删除。
+// UserDataStore 账号数据导出与注销清理持久化接口（参见 docs/ops/security/user-data.md）。
 type UserDataStore interface {
 	ExportUserData(ctx context.Context, userID string) (map[string]any, error)
 	DeleteUserData(ctx context.Context, userID string) (map[string]int64, error)
 }
 
-// RegisterUserData 挂载 /internal/v1/users/:user_id/export 与 /internal/v1/users/:user_id/data。
+// RegisterUserData 挂载 /internal/v1/users/:user_id/export 与 /internal/v1/users/:user_id/data 端点。
 func RegisterUserData(r *gin.Engine, store UserDataStore, token string) {
 	if store == nil {
 		return
 	}
-	auth := ginAuth(token)
+	auth := httpx.GinInternalAuth(token)
 	r.GET("/internal/v1/users/:user_id/export", auth, func(c *gin.Context) {
 		uid := c.Param("user_id")
 		if uid == "" {

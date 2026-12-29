@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
-
 	"github.com/hqpush/gate/packages/contract"
+	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/domain"
 )
@@ -18,20 +17,11 @@ type fakeStore struct {
 	inserted   []*domain.AlertRecord
 	markedSent []string
 	disabled   []string
-	onceCalls  int
-	onceErr    error
 	disableErr error
-	insertRows int64 // 0 表示使用 len(rs)；显式设置 -1 强制 0 条新插入（重复事件）
+	insertRows int64
 }
 
 func (f *fakeStore) RuleByID(context.Context, string) (*RuleRow, error) { return f.rule, nil }
-func (f *fakeStore) RuleOnce(_ context.Context, id string) (bool, error) {
-	f.onceCalls++
-	if f.onceErr != nil {
-		return false, f.onceErr
-	}
-	return f.rule != nil && f.rule.ID == id && f.rule.Once, nil
-}
 func (f *fakeStore) DisableOnceRule(_ context.Context, id string) error {
 	if f.disableErr != nil {
 		return f.disableErr
@@ -82,107 +72,70 @@ func testEvent(id, ruleID string) *hqv1.AlertEvent {
 	return &hqv1.AlertEvent{EventId: id, RuleId: ruleID, TriggerTs: time.Now().UnixMilli()}
 }
 
-func TestInboxOnlineUserDelivered(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
-	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
-	pub := &fakePublisher{}
-	svc := newTestInbox(store, route, pub)
+func TestInboxOnlineAndOfflineDelivery(t *testing.T) {
+	ruleID := "01900000-0000-7000-8000-000000000005"
+	userID := "01900000-0000-7000-8000-000000000042"
+	evtID := "r" + ruleID + "-v1-w100"
 
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+	store := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID}}
+	pub := &fakePublisher{}
+	svc := newTestInbox(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, pub)
+	if err := svc.HandleAlertEvent(context.Background(), testEvent(evtID, ruleID)); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.inserted) != 1 {
-		t.Fatalf("want 1 record inserted, got %d", len(store.inserted))
+	if len(store.inserted) != 1 || store.inserted[0].DeliveryID != contract.DeliveryID(evtID, userID) ||
+		pub.published != 1 || len(store.markedSent) != 1 {
+		t.Fatalf("online delivery mismatch: inserted=%d pub=%d sent=%d", len(store.inserted), pub.published, len(store.markedSent))
 	}
-	if want := contract.DeliveryID("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000042"); store.inserted[0].DeliveryID != want {
-		t.Fatalf("delivery_id mismatch: got %s want %s", store.inserted[0].DeliveryID, want)
-	}
-	if pub.published != 1 {
-		t.Fatalf("want 1 published, got %d", pub.published)
-	}
-	if len(store.markedSent) != 1 {
-		t.Fatal("delivered alert should be marked SENT")
+
+	// 离线与无槽位均保持 PENDING
+	for _, route := range []*fakeRoute{{gw: ""}, {gw: "ws-a", slots: nil}} {
+		st := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID}}
+		p := &fakePublisher{}
+		if err := newTestInbox(st, route, p).HandleAlertEvent(context.Background(), testEvent(evtID, ruleID)); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.inserted) != 1 || p.published != 0 || len(st.markedSent) != 0 {
+			t.Fatalf("offline/noslot should remain pending: %+v", route)
+		}
 	}
 }
 
-func TestInboxOfflineUserStaysPending(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
-	route := &fakeRoute{gw: "", slots: nil} // 不在线
+func TestInboxDuplicateMissingRuleAndEndpointHook(t *testing.T) {
+	ruleID := "01900000-0000-7000-8000-000000000005"
+	userID := "01900000-0000-7000-8000-000000000042"
+
+	store := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID}, insertRows: -1}
 	pub := &fakePublisher{}
-	svc := newTestInbox(store, route, pub)
-
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
-		t.Fatal(err)
-	}
-	if len(store.inserted) != 1 {
-		t.Fatal("offline user should still be persisted (PENDING)")
-	}
-	if pub.published != 0 {
-		t.Fatal("offline user should not be pushed")
-	}
-	if len(store.markedSent) != 0 {
-		t.Fatal("offline delivery must stay PENDING for 补拉")
-	}
-}
-
-func TestInboxGatewayWithoutSlotsStaysPending(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}}
-	route := &fakeRoute{gw: "ws-a", slots: nil} // 实例无租约槽位
-	pub := &fakePublisher{}
-	svc := newTestInbox(store, route, pub)
-
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
-		t.Fatal(err)
-	}
-	if pub.published != 0 || len(store.markedSent) != 0 {
-		t.Fatal("no slot should mean no publish and stay PENDING")
-	}
-}
-
-func TestInboxDuplicateSkipsChannelButStillRetriesWS(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{ID: "01900000-0000-7000-8000-000000000005", UserID: "01900000-0000-7000-8000-000000000042"}, insertRows: -1}
-	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
-	pub := &fakePublisher{}
-	svc := newTestInbox(store, route, pub)
+	svc := newTestInbox(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, pub)
 	channelCalls := 0
-	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string) { channelCalls++ })
-
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+	svc.SetDeliverHook(func(context.Context, *hqv1.AlertDelivery, string, string, string) { channelCalls++ })
+	if err := svc.HandleAlertEvent(context.Background(), testEvent("evt-dup", ruleID)); err != nil {
 		t.Fatal(err)
 	}
-	if channelCalls != 0 {
-		t.Fatalf("duplicate event must not re-send external channels, got %d", channelCalls)
+	if channelCalls != 0 || pub.published != 1 || len(store.markedSent) != 1 {
+		t.Fatalf("duplicate must skip external channel but retry WS: ch=%d pub=%d sent=%d", channelCalls, pub.published, len(store.markedSent))
 	}
-	if pub.published != 1 || len(store.markedSent) != 1 {
-		t.Fatal("duplicate retry should still be safe to retry WS routing and mark SENT")
-	}
-}
 
-func TestInboxMissingRuleSkips(t *testing.T) {
-	store := &fakeStore{rule: nil}
-	svc := newTestInbox(store, &fakeRoute{}, &fakePublisher{})
-
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("r01900000-0000-7000-8000-000000000099-v1-w100", "01900000-0000-7000-8000-000000000099")); err != nil {
+	missingStore := &fakeStore{rule: nil}
+	if err := newTestInbox(missingStore, &fakeRoute{}, &fakePublisher{}).HandleAlertEvent(context.Background(), testEvent("evt-miss", ruleID)); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.inserted) != 0 {
+	if len(missingStore.inserted) != 0 {
 		t.Fatal("missing rule should skip delivery")
 	}
-}
 
-func TestInboxPassesRuleEndpointIDsToDeliverHook(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{
-		ID: "r-1", UserID: "u-1", ChannelPrefer: "webhook",
-		EndpointIDsJSON: `["ep-1","ep-2"]`,
+	epStore := &fakeStore{rule: &RuleRow{
+		ID: "r-1", UserID: "u-1", ChannelPrefer: "webhook", EndpointIDsJSON: `["ep-1","ep-2"]`,
 	}}
-	svc := newTestInbox(store, &fakeRoute{}, &fakePublisher{})
+	epSvc := newTestInbox(epStore, &fakeRoute{}, &fakePublisher{})
 	var gotPrefer, gotEndpoints string
 	calls := 0
-	svc.SetDeliverHookWithEndpoints(func(_ context.Context, _ *hqv1.AlertDelivery, _ string, prefer, endpoints string) {
+	epSvc.SetDeliverHook(func(_ context.Context, _ *hqv1.AlertDelivery, _ string, prefer, endpoints string) {
 		calls++
 		gotPrefer, gotEndpoints = prefer, endpoints
 	})
-	if err := svc.HandleAlertEvent(context.Background(), testEvent("evt-ep", "r-1")); err != nil {
+	if err := epSvc.HandleAlertEvent(context.Background(), testEvent("evt-ep", "r-1")); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || gotPrefer != "webhook" || gotEndpoints != `["ep-1","ep-2"]` {
@@ -190,65 +143,29 @@ func TestInboxPassesRuleEndpointIDsToDeliverHook(t *testing.T) {
 	}
 }
 
-func TestInboxOnceRuleDisabledAfterNewInsert(t *testing.T) {
-	store := &fakeStore{rule: &RuleRow{
-		ID:     "01900000-0000-7000-8000-000000000005",
-		UserID: "01900000-0000-7000-8000-000000000042",
-		Once:   true,
-	}}
-	route := &fakeRoute{gw: "ws-a", slots: []uint32{3}}
+func TestInboxOnceRuleLifecycle(t *testing.T) {
+	ruleID := "01900000-0000-7000-8000-000000000005"
+	userID := "01900000-0000-7000-8000-000000000042"
+
+	store := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID, Once: true}}
 	pub := &fakePublisher{}
-	svc := newTestInbox(store, route, pub)
-
-	if err := svc.HandleAlertEvent(context.Background(),
-		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+	if err := newTestInbox(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, pub).HandleAlertEvent(context.Background(), testEvent("evt-1", ruleID)); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.disabled) != 1 || store.disabled[0] != "01900000-0000-7000-8000-000000000005" {
-		t.Fatalf("once rule must be disabled after new alert insert, got %v", store.disabled)
+	if len(store.disabled) != 1 || store.disabled[0] != ruleID || pub.published != 1 {
+		t.Fatalf("once rule disable/deliver mismatch: disabled=%v pub=%d", store.disabled, pub.published)
 	}
-	if pow := pub.published; pow != 1 {
-		t.Fatalf("once rule alert should still be delivered, published=%d", pow)
-	}
-}
 
-func TestInboxOnceRuleDuplicateDoesNotDisableAgain(t *testing.T) {
-	store := &fakeStore{
-		rule: &RuleRow{
-			ID:     "01900000-0000-7000-8000-000000000005",
-			UserID: "01900000-0000-7000-8000-000000000042",
-			Once:   true,
-		},
-		insertRows: -1,
-	}
-	svc := newTestInbox(store, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, &fakePublisher{})
-
-	if err := svc.HandleAlertEvent(context.Background(),
-		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err != nil {
+	dupStore := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID, Once: true}, insertRows: -1}
+	if err := newTestInbox(dupStore, &fakeRoute{gw: "ws-a", slots: []uint32{3}}, &fakePublisher{}).HandleAlertEvent(context.Background(), testEvent("evt-1", ruleID)); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.disabled) != 0 || store.onceCalls != 0 {
-		t.Fatalf("duplicate event must not trigger once disable: disabled=%v onceCalls=%d",
-			store.disabled, store.onceCalls)
+	if len(dupStore.disabled) != 0 {
+		t.Fatalf("duplicate event must not disable again: %v", dupStore.disabled)
 	}
-}
 
-func TestInboxOnceDisableFailurePropagates(t *testing.T) {
-	store := &fakeStore{
-		rule: &RuleRow{
-			ID:     "01900000-0000-7000-8000-000000000005",
-			UserID: "01900000-0000-7000-8000-000000000042",
-			Once:   true,
-		},
-		disableErr: context.DeadlineExceeded,
-	}
-	svc := newTestInbox(store, &fakeRoute{gw: "", slots: nil}, &fakePublisher{})
-
-	if err := svc.HandleAlertEvent(context.Background(),
-		testEvent("r01900000-0000-7000-8000-000000000005-v1-w100", "01900000-0000-7000-8000-000000000005")); err == nil {
-		t.Fatal("once disable failure must propagate for retry")
-	}
-	if len(store.disabled) != 0 {
-		t.Fatal("failed disable must not be recorded as success")
+	errStore := &fakeStore{rule: &RuleRow{ID: ruleID, UserID: userID, Once: true}, disableErr: context.DeadlineExceeded}
+	if err := newTestInbox(errStore, &fakeRoute{}, &fakePublisher{}).HandleAlertEvent(context.Background(), testEvent("evt-2", ruleID)); err == nil {
+		t.Fatal("once disable failure must propagate")
 	}
 }

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,10 +12,11 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/hqpush/gate/packages/contract"
+	"github.com/hqpush/gate/packages/resilience"
 )
 
 func TestSubIndexMarkConnWritesUserMappingWithTTL(t *testing.T) {
-	srv := newW3CRedis(t)
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-1", 90*time.Second)
 
@@ -40,7 +42,7 @@ func TestSubIndexMarkConnWritesUserMappingWithTTL(t *testing.T) {
 }
 
 func TestSubIndexUnsubscribeOnlyWhenHubRefCountReachesZero(t *testing.T) {
-	srv := newW3CRedis(t)
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-1", 90*time.Second)
 	ctx := context.Background()
@@ -64,13 +66,11 @@ func TestSubIndexUnsubscribeOnlyWhenHubRefCountReachesZero(t *testing.T) {
 		t.Fatalf("symgw members after first subscribe=%v", got)
 	}
 
-	// 第二个连接订阅同一 symbol：引用计数 1->2，不重复登记 Redis（added 为空）。
 	b.Subs.Add(sym)
 	if added := hub.LinkSym(b, sym); len(added) != 0 {
 		t.Fatalf("second connection must not be reported as newly added, got %v", added)
 	}
 
-	// 第一个连接退订：引用计数 2->1，未归零 -> 不应取消 Redis 订阅。
 	a.Subs.Remove(sym)
 	if removed := hub.UnlinkSym(a, sym); len(removed) != 0 {
 		t.Fatalf("refcount still 1, must not remove symbol, got %v", removed)
@@ -79,7 +79,6 @@ func TestSubIndexUnsubscribeOnlyWhenHubRefCountReachesZero(t *testing.T) {
 		t.Fatalf("Redis subscription must stay while another conn holds it, got %v", got)
 	}
 
-	// 最后一个连接退订：引用计数归零 -> 才调用 Unsubscribe 清理 Redis 索引。
 	b.Subs.Remove(sym)
 	removed := hub.UnlinkSym(b, sym)
 	if len(removed) != 1 || removed[0] != sym {
@@ -96,16 +95,15 @@ func TestSubIndexUnsubscribeOnlyWhenHubRefCountReachesZero(t *testing.T) {
 	}
 }
 
-type w3cPipelineHook struct {
+type pipelineHook struct {
 	mu        sync.Mutex
 	pipelines [][]string
 }
 
-func (h *w3cPipelineHook) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (h *pipelineHook) DialHook(next redis.DialHook) redis.DialHook          { return next }
+func (h *pipelineHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
 
-func (h *w3cPipelineHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
-
-func (h *w3cPipelineHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+func (h *pipelineHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
 		names := make([]string, len(cmds))
 		for i, cmd := range cmds {
@@ -122,17 +120,15 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 	if touchBatchSize != 500 {
 		t.Fatalf("touchBatchSize=%d, want 500", touchBatchSize)
 	}
-	srv := newW3CRedis(t)
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-2", 90*time.Second)
 	ctx := context.Background()
-	// 真实流程中 gwsubs 由建连/订阅创建；Touch 仅续期既有索引摘要。
 	if err := sub.Subscribe(ctx, "m:warm"); err != nil {
 		t.Fatalf("warm Subscribe: %v", err)
 	}
-	hook := &w3cPipelineHook{}
+	hook := &pipelineHook{}
 	rdb.AddHook(hook)
-	// 将 gwsubs TTL 压短，验证 Touch 将其续期回配置 TTL。
 	srv.mu.Lock()
 	srv.keyExp[contract.RedisGwSubsPrefix+"gw-2"] = time.Now().Add(5 * time.Second)
 	srv.mu.Unlock()
@@ -153,7 +149,6 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 	hook.mu.Lock()
 	pipelines := append([][]string(nil), hook.pipelines...)
 	hook.mu.Unlock()
-	// 1201 userIDs -> 3 批（500/500/201）；501 symKeys -> 2 批（500/1）。
 	if len(pipelines) != 5 {
 		t.Fatalf("expected 5 pipeline batches, got %d", len(pipelines))
 	}
@@ -177,9 +172,8 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 		}
 	}
 	for i, want := range wantSymSadds {
-		// 每批 symbol 逐键 SADD symgw，外加 1 条批量 SADD 自愈写回 gwsubs。
 		if got := countCmd(pipelines[3+i], "sadd"); got != want+1 {
-			t.Fatalf("symbol batch %d sadd commands=%d, want %d (symgw per-key + gwsubs self-heal)", i, got, want+1)
+			t.Fatalf("symbol batch %d sadd commands=%d, want %d", i, got, want+1)
 		}
 		if got := countCmd(pipelines[3+i], "expire"); got != want+1 {
 			t.Fatalf("symbol batch %d expire commands=%d, want %d", i, got, want+1)
@@ -188,39 +182,32 @@ func TestSubIndexTouchBatchesEvery500Commands(t *testing.T) {
 
 	for _, uid := range userIDs {
 		val, exp, ok := srv.kvValue(contract.RedisConnPrefix + uid)
-		if !ok {
-			t.Fatalf("conn key for %s missing after Touch", uid)
-		}
-		if val != "gw-2" {
-			t.Fatalf("conn key %s value=%q want gw-2", uid, val)
-		}
-		if exp.IsZero() || time.Until(exp) <= 0 {
-			t.Fatalf("conn key %s TTL not refreshed", uid)
+		if !ok || val != "gw-2" || exp.IsZero() || time.Until(exp) <= 0 {
+			t.Fatalf("conn key for %s invalid after Touch: val=%q ok=%v exp=%v", uid, val, ok, exp)
 		}
 	}
 	for _, sym := range symKeys {
-		members := srv.setMembers(contract.RedisSymGwPrefix + sym)
 		found := false
-		for _, m := range members {
+		for _, m := range srv.setMembers(contract.RedisSymGwPrefix + sym) {
 			if m == "gw-2" {
 				found = true
 				break
 			}
 		}
 		if !found {
-			t.Fatalf("symgw key %s missing gateway gw-2: %v", sym, members)
+			t.Fatalf("symgw key %s missing gateway gw-2", sym)
 		}
 	}
 	srv.mu.Lock()
 	exp, ok := srv.keyExp[contract.RedisGwSubsPrefix+"gw-2"]
 	srv.mu.Unlock()
 	if !ok || time.Until(exp) <= 60*time.Second {
-		t.Fatalf("gwsubs TTL not refreshed after Touch, ok=%v exp=%v remaining=%v", ok, exp, time.Until(exp))
+		t.Fatalf("gwsubs TTL not refreshed after Touch, ok=%v remaining=%v", ok, time.Until(exp))
 	}
 }
 
 func TestSubIndexTouchSelfHealsGwSubsAfterEviction(t *testing.T) {
-	srv := newW3CRedis(t)
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-heal", 60*time.Second)
 	ctx := context.Background()
@@ -228,7 +215,6 @@ func TestSubIndexTouchSelfHealsGwSubsAfterEviction(t *testing.T) {
 	if err := sub.Subscribe(ctx, syms...); err != nil {
 		t.Fatalf("Subscribe: %v", err)
 	}
-	// 模拟 gwsubs 集合被 Redis 驱逐/过期：删除键后仅剩 symgw。
 	srv.mu.Lock()
 	delete(srv.sets, contract.RedisGwSubsPrefix+"gw-heal")
 	delete(srv.keyExp, contract.RedisGwSubsPrefix+"gw-heal")
@@ -254,8 +240,8 @@ func TestSubIndexTouchSelfHealsGwSubsAfterEviction(t *testing.T) {
 	}
 }
 
-func TestSubIndexRemoveConnOnlyDeletesOwnMapping(t *testing.T) {
-	srv := newW3CRedis(t)
+func TestSubIndexRemoveConnAtomicLuaOnlyDeletesOwnMapping(t *testing.T) {
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-own", 90*time.Second)
 	ctx := context.Background()
@@ -270,8 +256,10 @@ func TestSubIndexRemoveConnOnlyDeletesOwnMapping(t *testing.T) {
 	if srv.hasKey(contract.RedisConnPrefix + uid) {
 		t.Fatalf("own conn mapping %s must be removed", contract.RedisConnPrefix+uid)
 	}
+	if len(srv.scriptsSeen()) == 0 {
+		t.Fatal("RemoveConn must use atomic Lua script")
+	}
 
-	// 映射已指向另一个 gateway 时不得误删。
 	other := "01900000-0000-7000-8000-000000000078"
 	if err := rdb.Set(ctx, contract.RedisConnPrefix+other, "gw-other", time.Minute).Err(); err != nil {
 		t.Fatalf("seed other mapping: %v", err)
@@ -285,10 +273,26 @@ func TestSubIndexRemoveConnOnlyDeletesOwnMapping(t *testing.T) {
 }
 
 func TestSubIndexRemoveConnMissingIsNoop(t *testing.T) {
-	srv := newW3CRedis(t)
+	srv := newFakeRedis(t)
 	rdb := srv.client(t)
 	sub := NewSubIndex(rdb, "gw-own", 90*time.Second)
 	if err := sub.RemoveConn(context.Background(), "no-such-user"); err != nil {
 		t.Fatalf("RemoveConn missing key must be no-op: %v", err)
+	}
+}
+
+func TestSubIndexUsesBreakerExecutor(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 50 * time.Millisecond})
+	defer rdb.Close()
+	breaker := resilience.NewBreaker("subindex_test", resilience.Config{
+		MaxFailures: 1, OpenTimeout: 10 * time.Second, Timeout: 200 * time.Millisecond,
+	}, nil)
+	sub := NewSubIndex(rdb, "gw-b", 30*time.Second).WithBreaker(breaker)
+
+	if err := sub.MarkConn(context.Background(), "u1"); err == nil {
+		t.Fatal("expected dial error on first call")
+	}
+	if err := sub.MarkConn(context.Background(), "u1"); !errors.Is(err, resilience.ErrOpen) {
+		t.Fatalf("expected ErrOpen when breaker tripped, got %v", err)
 	}
 }

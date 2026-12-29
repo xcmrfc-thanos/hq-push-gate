@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hqpush/gate/packages/obs"
 )
 
-type w3cAckRequest struct {
+type ackRequest struct {
 	DeliveryID string `json:"delivery_id"`
 	UserID     string `json:"user_id"`
 }
@@ -38,7 +40,7 @@ func TestAckForwarderConcurrentWorkersCarryUserID(t *testing.T) {
 		if r.Header.Get("Content-Type") != "application/json" || r.Header.Get("X-Internal-Token") != "test-internal-token" {
 			headerErrors.Add(1)
 		}
-		var req w3cAckRequest
+		var req ackRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad body", http.StatusBadRequest)
 			return
@@ -73,7 +75,6 @@ func TestAckForwarderConcurrentWorkersCarryUserID(t *testing.T) {
 		fwd.AckAsync(fmt.Sprintf("d-%d", i), fmt.Sprintf("u-%d", i))
 	}
 
-	// 若退化为单 worker，第二个请求永远不会同时 in-flight。
 	for inFlight := 0; inFlight < 2; inFlight++ {
 		select {
 		case <-started:
@@ -121,11 +122,11 @@ func TestAckForwarderConcurrentWorkersCarryUserID(t *testing.T) {
 
 func TestAckForwarderDoesNotRetry4xx(t *testing.T) {
 	var attempts atomic.Int32
-	var lastBody w3cAckRequest
+	var lastBody ackRequest
 	var bodyMu sync.Mutex
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts.Add(1)
-		var req w3cAckRequest
+		var req ackRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		bodyMu.Lock()
 		lastBody = req
@@ -240,7 +241,7 @@ func TestAckForwarderQueueFullCountsFailure(t *testing.T) {
 	}
 }
 
-func TestAckForwarderPostInjectsTraceHeaders(t *testing.T) {
+func TestAckForwarderPostInjectsTraceparentHeader(t *testing.T) {
 	traceID := "0123456789abcdef0123456789abcdef"
 	gotHeaders := make(chan http.Header, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -254,10 +255,7 @@ func TestAckForwarderPostInjectsTraceHeaders(t *testing.T) {
 
 	select {
 	case h := <-gotHeaders:
-		if got := h.Get("X-Trace-Id"); got != traceID {
-			t.Fatalf("X-Trace-Id=%q, want %q", got, traceID)
-		}
-		tp := h.Get("traceparent")
+		tp := h.Get(obs.TraceparentHeader)
 		if !strings.HasPrefix(tp, "00-"+traceID+"-") || !strings.HasSuffix(tp, "-01") {
 			t.Fatalf("traceparent=%q, want W3C traceparent for trace %s", tp, traceID)
 		}

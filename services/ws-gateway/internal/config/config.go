@@ -1,3 +1,4 @@
+// Package config 提供 ws-gateway 环境变量配置加载（前缀 WS_GATEWAY_）。
 package config
 
 import (
@@ -8,7 +9,7 @@ import (
 	"github.com/hqpush/gate/packages/configx"
 )
 
-// Config ws-gateway 配置（前缀 WS_GATEWAY_）。
+// Config ws-gateway 运行配置（前缀 WS_GATEWAY_）。
 type Config struct {
 	HTTPAddr      string
 	KafkaBrokers  []string
@@ -20,24 +21,23 @@ type Config struct {
 	JWTSecret     string
 	NotifyURL     string // notify 内部 API（ACK 回调）
 	InternalToken string
-	// BizEntitlementURL / HQInternalToken 可选 VIP 缓存未命中回源配置（BIZ_ENTITLEMENT_URL + HQ_INTERNAL_TOKEN）；
+	// BizEntitlementURL 与 HQInternalToken 为可选 VIP 缓存未命中回源配置（BIZ_ENTITLEMENT_URL + HQ_INTERNAL_TOKEN）；
 	// 两者均配置时才启用 GET /internal/v1/entitlement/{uid} 回源，否则保持既有降级行为。
 	BizEntitlementURL string
 	HQInternalToken   string
-	// AllowedOrigins Origin 白名单（WS_GATEWAY_ALLOWED_ORIGINS，逗号分隔；空=默认同源检查）
+	// AllowedOrigins Origin 白名单（WS_GATEWAY_ALLOWED_ORIGINS，逗号分隔；空表示默认同源检查）。
 	AllowedOrigins []string
 
 	LeaseTTL        time.Duration // 槽位租约 TTL
 	LeaseRenew      time.Duration // 租约续期周期
 	MaxSubs         int           // 单连接订阅上限（冻结契约：200）
 	FrameRate       int           // 单连接帧速率上限（冻结契约：20/s）
-	MaxConns        int           // 单实例最大在线连接数（0=不限；默认 200000）
-	MaxConnsPerUser int           // 单用户最大在线连接数（0=不限；默认 10）
+	MaxConns        int           // 单实例最大在线连接数（0 表示不限；默认 200000）
+	MaxConnsPerUser int           // 单用户最大在线连接数（0 表示不限；默认 10）
 	PingInterval    time.Duration // 服务端主动 ping 周期（默认 30s；<=0 关闭）
 	ReadTimeout     time.Duration // 连接读超时（pong 续期；默认 90s）
-	DrainGrace      time.Duration // drain 优雅退出等待
-
-	EntitleRecheck time.Duration // B22 套餐复核周期（ADR-040：5min）
+	DrainGrace      time.Duration // 摘流优雅退出等待时长
+	EntitleRecheck  time.Duration // 在线连接套餐权益复核周期（见 docs/architecture/07-adr.md）
 }
 
 func allSlots() []uint32 {
@@ -48,6 +48,7 @@ func allSlots() []uint32 {
 	return out
 }
 
+// Load 从环境变量加载 ws-gateway 配置并填充默认值。
 func Load() Config {
 	e := configx.New("WS_GATEWAY")
 	gwID := e.Str("GATEWAY_ID", "")

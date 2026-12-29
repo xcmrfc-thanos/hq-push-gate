@@ -1,4 +1,4 @@
-// Package application 用例编排：连接 Hub、订阅索引、槽位租约与 ws_push 分区消费。
+// Package application 编排 ws-gateway 核心用例：连接注册 Hub、订阅索引、槽位租约、分区消费、权益复核与 ACK 转发。
 package application
 
 import (
@@ -10,54 +10,49 @@ import (
 	"github.com/hqpush/gate/services/ws-gateway/internal/domain"
 )
 
-// SubAck 订阅确认帧载荷（冻结契约：{"action":"subscribe","count":N}）。
+// SubAck 订阅确认帧载荷（冻结契约见 docs/architecture/03-data-and-contracts.md）。
 type SubAck struct {
 	Action string `json:"action"`
 	Count  int    `json:"count"`
 }
 
-// OutFrame 读循环按序排入写循环的控制帧（子订阅确认/pong 等），
-// 经单一通道保证同连接控制帧 FIFO 顺序。
+// OutFrame 读循环按序排入写循环的控制帧（sub_ack / pong），经单一通道保证 FIFO 顺序。
 type OutFrame struct {
 	Type string
 	Data any
 }
 
-// Conn 一条客户端连接的服务端状态。
+// Conn 单条客户端 WebSocket 连接的服务端状态。
 type Conn struct {
 	UserID    string
 	Subs      *domain.Subs
 	Quotes    *domain.QuoteBuffer
 	AlertCh   chan wsproto.AlertPush
-	KlineCh   chan []byte          // 周期闭合 K 线（预编码 JSON 帧，B21 低频：每 symbol 每周期 1 条）
-	KlineSubs *domain.KlinePeriods // K 线周期订阅（channels kline@1m 等）
+	KlineCh   chan []byte          // 周期闭合 K 线（预编码 JSON 帧）
+	KlineSubs *domain.KlinePeriods // K 线周期订阅（如 kline@1m）
 	SysCh     chan wsproto.SysData
-	ErrCh     chan wsproto.ErrorData // 非法帧/越权订阅错误提示通道（docs/11 §2.3）
-	PongCh    chan struct{}          // 应用层 ping → pong 帧触发（cap=1 非阻塞；兼容旧路径）
-	ControlCh chan OutFrame          // 有序列化控制帧（sub_ack / pong client_ts 回显）
+	ErrCh     chan wsproto.ErrorData // 非法帧/越权订阅错误提示通道（见 docs/architecture/05-security-and-api.md）
+	ControlCh chan OutFrame          // 有序控制帧（sub_ack / pong）
 	Done      chan struct{}
 	CloseOnce sync.Once
-	Ent       atomic.Pointer[domain.Entitlement] // B22 行情权益快照（atomic 整值替换：建连 Store，复核器周期更新；读用 Load）
+	Ent       atomic.Pointer[domain.Entitlement] // 行情权益快照（atomic 整值替换）
 }
 
-// CloseOnceClose 幂等关闭连接。
+// CloseOnceClose 幂等关闭连接退出信号通道。
 func (c *Conn) CloseOnceClose() { c.CloseOnce.Do(func() { close(c.Done) }) }
 
 const hubShards = 64
 
-// connShard 按 fnv32a(userID)%64 分片的用户连接集合。
 type connShard struct {
 	mu    sync.RWMutex
 	conns map[string]map[*Conn]struct{}
 }
 
-// symShard 按 fnv32a(symKey)%64 分片的订阅反向索引。
 type symShard struct {
 	mu       sync.RWMutex
 	symIndex map[string]map[*Conn]struct{}
 }
 
-// fnv32a FNV-1a 32-bit（内联实现避免每次分配 hash.Hash32）。
 func fnv32a(s string) uint32 {
 	const (
 		offset32 = 2166136261
@@ -71,16 +66,25 @@ func fnv32a(s string) uint32 {
 	return h
 }
 
-// Hub 本实例连接注册表、订阅反向索引与消息分发。
-// symIndex 为进程内扇出索引（symKey -> 订阅连接）：Dispatch 由"全连接扫描"降为
-// "仅命中连接"——20 万连接目标下逐 tick 扫描全部连接是不可接受的 CPU 开销。
-// 全局单锁拆为 64 分片（用户连接按 userID、反向索引按 symKey），Count 走原子计数。
+// Hub 本实例连接注册表、订阅反向索引与消息扇出中心。
+// 全局锁按 64 分片拆分（用户连接按 userID、反向索引按 symKey），Count 走 O(1) 原子计数
+// （容量口径见 docs/ops/deploy/ws-gateway-capacity.md）。
 type Hub struct {
 	connShards [hubShards]connShard
 	symShards  [hubShards]symShard
 	count      atomic.Int64
 	total      *TotalGauge
-	onSlowDrop func(tier, msgType string) // 慢消费者队列满丢弃回调（指标）
+	onSlowDrop func(tier, msgType string)
+}
+
+// NewHub 创建 64 分片的连接 Hub；total 可为 nil。
+func NewHub(total *TotalGauge) *Hub {
+	h := &Hub{total: total}
+	for i := 0; i < hubShards; i++ {
+		h.connShards[i].conns = make(map[string]map[*Conn]struct{})
+		h.symShards[i].symIndex = make(map[string]map[*Conn]struct{})
+	}
+	return h
 }
 
 // WithSlowConsumerMetrics 注入慢消费者队列满丢弃指标回调（tier=free/vip, msgType=alert/kline）。
@@ -89,7 +93,6 @@ func (h *Hub) WithSlowConsumerMetrics(fn func(tier, msgType string)) *Hub {
 	return h
 }
 
-// connTier 归一化连接套餐档位标签：vip1~vip3 -> vip，其余 -> free。
 func connTier(c *Conn) string {
 	if c != nil {
 		if ent := c.Ent.Load(); ent != nil && ent.IsVip() {
@@ -105,18 +108,10 @@ func (h *Hub) recordSlowDrop(c *Conn, msgType string) {
 	}
 }
 
-func NewHub(total *TotalGauge) *Hub {
-	h := &Hub{total: total}
-	for i := 0; i < hubShards; i++ {
-		h.connShards[i].conns = make(map[string]map[*Conn]struct{})
-		h.symShards[i].symIndex = make(map[string]map[*Conn]struct{})
-	}
-	return h
-}
-
 func connShardOf(userID string) int { return int(fnv32a(userID) & (hubShards - 1)) }
 func symShardOf(symKey string) int  { return int(fnv32a(symKey) & (hubShards - 1)) }
 
+// Register 将新连接登记到对应用户分片并递增在线计数。
 func (h *Hub) Register(c *Conn) {
 	sh := &h.connShards[connShardOf(c.UserID)]
 	sh.mu.Lock()
@@ -133,8 +128,8 @@ func (h *Hub) Register(c *Conn) {
 	}
 }
 
-// Unregister 摘除连接并返回本实例引用计数归零（不再有任何连接订阅）的 symbol。
-func (h *Hub) Unregister(c *Conn) []string {
+// DetachConn 仅从用户连接分片摘除连接并递减在线计数（不处理 symbol 反向索引，供分片锁清理路径调用）。
+func (h *Hub) DetachConn(c *Conn) {
 	sh := &h.connShards[connShardOf(c.UserID)]
 	sh.mu.Lock()
 	if set, ok := sh.conns[c.UserID]; ok {
@@ -148,12 +143,15 @@ func (h *Hub) Unregister(c *Conn) []string {
 	if h.total != nil {
 		h.total.Add(-1)
 	}
-	// 反向索引摘除：调用方保证此时该连接的读循环已退出，Subs 不再变更
+}
+
+// Unregister 摘除连接并清理其全部反向索引，返回本实例引用计数归零的 symbol 列表。
+func (h *Hub) Unregister(c *Conn) []string {
+	h.DetachConn(c)
 	return h.UnlinkSym(c, c.Subs.List()...)
 }
 
-// LinkSym 反向索引登记：serveConn 在 Subs 实际接纳后调用，键与 Subs 精确一致。
-// 返回本实例上首次从 0→1（此前无任何连接订阅）的 symbol 列表。
+// LinkSym 登记 symbol 反向索引，返回本实例首次从 0→1 的 symbol 列表。
 func (h *Hub) LinkSym(c *Conn, symKeys ...string) []string {
 	var added []string
 	for _, k := range symKeys {
@@ -173,8 +171,7 @@ func (h *Hub) LinkSym(c *Conn, symKeys ...string) []string {
 	return added
 }
 
-// UnlinkSym 反向索引摘除（幂等，未登记键安全）。
-// 返回本实例引用计数归零的 symbol 列表。
+// UnlinkSym 幂等摘除 symbol 反向索引，返回本实例引用计数归零的 symbol 列表。
 func (h *Hub) UnlinkSym(c *Conn, symKeys ...string) []string {
 	var removed []string
 	for _, k := range symKeys {
@@ -194,10 +191,10 @@ func (h *Hub) UnlinkSym(c *Conn, symKeys ...string) []string {
 	return removed
 }
 
-// Count 当前实例连接数（O(1) 原子读）。
+// Count 返回当前实例在线连接数（O(1) 原子读）。
 func (h *Hub) Count() int { return int(h.count.Load()) }
 
-// UserConns 返回某用户的全部连接（快照）。
+// UserConns 返回指定用户当前在线连接列表快照。
 func (h *Hub) UserConns(userID string) []*Conn {
 	sh := &h.connShards[connShardOf(userID)]
 	sh.mu.RLock()
@@ -210,8 +207,7 @@ func (h *Hub) UserConns(userID string) []*Conn {
 	return out
 }
 
-// DispatchQuote 行情分发：仅投给反向索引中订阅了该 symbol 的连接（丢旧保新缓冲）。
-// 返回实际投递的连接数。
+// DispatchQuote 将行情推送到订阅该 symbol 的连接（丢旧保新缓冲），返回命中连接数。
 func (h *Hub) DispatchQuote(symKey string, q wsproto.QuotePush) int {
 	sh := &h.symShards[symShardOf(symKey)]
 	sh.mu.RLock()
@@ -224,17 +220,7 @@ func (h *Hub) DispatchQuote(symKey string, q wsproto.QuotePush) int {
 	return n
 }
 
-// DispatchKline 周期闭合 K 线分发（兼容入口）：预编码一次 JSON 帧再扇出。
-func (h *Hub) DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush) int {
-	frame, err := wsproto.Encode(wsproto.TypeKline, k)
-	if err != nil {
-		return 0
-	}
-	return h.DispatchKlineFrame(symKey, periodMin, frame)
-}
-
-// DispatchKlineFrame 分发已预编码的 K 线帧：反向索引命中 symbol 的连接里再按周期过滤。
-// 返回实际投递的连接数。
+// DispatchKlineFrame 将预编码的 K 线帧扇出至订阅对应 symbol 与周期的连接，返回投递连接数。
 func (h *Hub) DispatchKlineFrame(symKey string, periodMin int32, frame []byte) int {
 	sh := &h.symShards[symShardOf(symKey)]
 	sh.mu.RLock()
@@ -248,15 +234,14 @@ func (h *Hub) DispatchKlineFrame(symKey string, periodMin int32, frame []byte) i
 		select {
 		case c.KlineCh <- frame:
 			n++
-		default: // K 线缓冲满：丢旧保新语义下允许跳过（下周期即有新 bar）
+		default:
 			h.recordSlowDrop(c, "kline")
 		}
 	}
 	return n
 }
 
-// DeliverAlert 告警分发：高优先级通道（独立于行情缓冲，docs/07 §5.1）。
-// 用户不在线/不在本实例返回 false（记录保持 PENDING，等待补拉）。
+// DeliverAlert 经高优先级独立通道向用户全部连接投递告警；用户不在线或全部通道满返回 false。
 func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
 	delivered := false
 	for _, c := range h.UserConns(userID) {
@@ -264,15 +249,13 @@ func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
 		case c.AlertCh <- a:
 			delivered = true
 		default:
-			// 单连接队列满：跳过该连接继续尝试同用户其他连接（多端/多标签页）；
-			// 全部失败返回 false，保留 PENDING 等待补拉。
 			h.recordSlowDrop(c, "alert")
 		}
 	}
 	return delivered
 }
 
-// UserIDs 当前在线用户列表（快照）。
+// UserIDs 返回当前在线用户 ID 列表快照。
 func (h *Hub) UserIDs() []string {
 	out := make([]string, 0)
 	for i := 0; i < hubShards; i++ {
@@ -286,7 +269,7 @@ func (h *Hub) UserIDs() []string {
 	return out
 }
 
-// Symbols 本实例订阅的 symbol 全集（反向索引键；心跳续期 symgw/gwsubs 索引用）。
+// Symbols 返回本实例当前活跃订阅的 symbol 全集快照。
 func (h *Hub) Symbols() []string {
 	out := make([]string, 0)
 	for i := 0; i < hubShards; i++ {
@@ -300,7 +283,7 @@ func (h *Hub) Symbols() []string {
 	return out
 }
 
-// DrainAll 优雅下线：通知全部连接重连。
+// DrainAll 优雅下线时遍历全部在线连接并执行通知回调。
 func (h *Hub) DrainAll(notify func(c *Conn)) {
 	var all []*Conn
 	for i := 0; i < hubShards; i++ {

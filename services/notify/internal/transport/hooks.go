@@ -1,4 +1,3 @@
-// 服务商回调入口（Gin 版）：EventBridge 邮件事件（投递回执/退订）。
 package transport
 
 import (
@@ -8,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,21 +20,21 @@ import (
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/httpx"
 	"github.com/hqpush/gate/packages/obs"
-	"github.com/hqpush/gate/services/notify/internal/repository"
+	"github.com/hqpush/gate/services/notify/internal/infrastructure/repository"
 )
 
-// RuleBcastPublisher 向 rule_bcast 发规则撤销事件的接口（kafkax 适配）。
+// RuleBcastPublisher 向 rule_bcast 发布规则撤销事件的接口。
 type RuleBcastPublisher interface {
 	PublishRuleDelete(ctx context.Context, msg *hqv1.RuleMsg) error
 }
 
-// HookStore 服务商回调所需的持久化能力（*repository.PGStore 实现；单测可替换）。
+// HookStore 服务商回调所需的持久化能力（退订与投递回执）。
 type HookStore interface {
 	UnsubscribeByEmail(ctx context.Context, email string) (*repository.UnsubResult, error)
 	RecordDeliveryReceipt(ctx context.Context, email, status string) error
 }
 
-// HookReplayStore 回调 nonce 防重放存储（Redis SET NX EX 600 / 内存实现）。
+// HookReplayStore 回调 nonce 防重放存储接口（Redis SET NX EX 600 或进程内回退实现）。
 type HookReplayStore interface {
 	Claim(ctx context.Context, nonce string, ttl time.Duration) (claimed bool, err error)
 }
@@ -49,10 +49,10 @@ type hookConfig struct {
 	now    func() time.Time
 }
 
-// HookOption 回调处理器可选依赖。
+// HookOption 服务商回调处理器的可选配置函数。
 type HookOption func(*hookConfig)
 
-// WithHookRedis 使用 Redis SET NX EX 600 做 nonce 防重放。
+// WithHookRedis 注入 Redis 客户端执行 nonce 防重放（SET NX EX 600）。
 func WithHookRedis(rdb *redis.Client) HookOption {
 	return func(c *hookConfig) {
 		if rdb != nil {
@@ -61,7 +61,7 @@ func WithHookRedis(rdb *redis.Client) HookOption {
 	}
 }
 
-// WithHookReplayStore 注入自定义防重放存储（单测/自定义部署）。
+// WithHookReplayStore 注入自定义防重放存储（供单测或自定义部署使用）。
 func WithHookReplayStore(s HookReplayStore) HookOption {
 	return func(c *hookConfig) {
 		if s != nil {
@@ -70,7 +70,7 @@ func WithHookReplayStore(s HookReplayStore) HookOption {
 	}
 }
 
-// WithHookClock 注入时钟（单测时间窗口）。
+// WithHookClock 注入时钟函数（单测时间窗口校验）。
 func WithHookClock(now func() time.Time) HookOption {
 	return func(c *hookConfig) {
 		if now != nil {
@@ -115,41 +115,42 @@ func (m *memoryHookReplay) Claim(_ context.Context, nonce string, ttl time.Durat
 	return true, nil
 }
 
-// RegisterHooks 挂载 /internal/hooks/* 到 Gin 路由器。
-// 公网入口禁止 X-Internal-Token 明文回退：统一校验专用 hookSecret 的 HMAC 签名、
-// ±300s 时间戳窗口与 nonce 防重放（Redis SET NX EX 600；无 Redis 时内存兜底）。
+// RegisterHooks 挂载 /internal/hooks/* 服务商回调入口（dmail 与 sms）。
+// 强制校验基于 hookSecret 的防重放签名（HMAC-SHA256 绑定 ts + "." + nonce + "." + sha256Hex(body)）、
+// ±300s 时间窗口与 nonce 唯一性（参见 docs/architecture/05-security-and-api.md）。
 func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
-	internalToken, hookSecret string, log interface {
-		Error(msg string, args ...any)
-	}, opts ...HookOption) {
+	hookSecret string, log *slog.Logger, opts ...HookOption) {
+	if log == nil {
+		log = slog.Default()
+	}
 	cfg := hookConfig{replay: newMemoryHookReplay(), now: time.Now}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	// internalToken 参数仅为向后兼容保留；公网回调入口绝不接受内部令牌回退。
-	_ = internalToken
 
-	verify := func(c *gin.Context, body []byte) (bool, bool) {
+	verify := func(c *gin.Context, body []byte) bool {
 		ok, err := authHookRequest(c, body, hookSecret, cfg.replay, cfg.now())
 		if err != nil {
 			log.Error("hook replay protection failed", "err", err)
 			httpx.GinErr(c, http.StatusServiceUnavailable, 50304, "replay protection unavailable")
-			return false, true
+			return false
 		}
 		if !ok {
 			httpx.GinErr(c, http.StatusUnauthorized, 40102, "unauthorized")
-			return false, false
+			return false
 		}
-		return true, false
+		return true
 	}
 
-	r.POST("/internal/hooks/dmail", func(c *gin.Context) {
+	limitBody := httpx.MaxBodyMiddleware(maxInternalBodyBytes)
+
+	r.POST("/internal/hooks/dmail", limitBody, func(c *gin.Context) {
 		body, err := readBody(c)
 		if err != nil {
 			httpx.GinErr(c, http.StatusBadRequest, 40006, "read body failed")
 			return
 		}
-		if ok, _ := verify(c, body); !ok {
+		if !verify(c, body) {
 			return
 		}
 		var evt struct {
@@ -180,7 +181,7 @@ func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
 			for _, r2 := range res.Rules {
 				msg := hqv1.RuleMsg{
 					RuleId:      r2.ID,
-					Version:     r2.Version, // RETURNING 已返回 version+1 后的新版本，勿重复 +1
+					Version:     r2.Version,
 					Op:          "DELETE",
 					Market:      hqv1.Market(hqv1.Market_value[r2.Market]),
 					Symbol:      r2.Symbol,
@@ -194,7 +195,7 @@ func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
 					}
 				}
 			}
-			log.Error("unsubscribe by email processed", "event", evt.Type,
+			log.Info("unsubscribe by email processed", "event", evt.Type,
 				"email", obs.MaskEmail(evt.Data.ToAddress), "user", res.UserID, "rules_disabled", len(res.Rules))
 		case "dm:Deliver:Succeed", "dm:Deliver:Fail":
 			status := "SENT"
@@ -210,25 +211,26 @@ func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
 		httpx.GinOK(c, http.StatusOK, gin.H{})
 	})
 
-	r.POST("/internal/hooks/sms", func(c *gin.Context) {
+	r.POST("/internal/hooks/sms", limitBody, func(c *gin.Context) {
 		body, err := readBody(c)
 		if err != nil {
 			httpx.GinErr(c, http.StatusBadRequest, 40006, "read body failed")
 			return
 		}
-		if ok, _ := verify(c, body); !ok {
+		if !verify(c, body) {
 			return
 		}
 		httpx.GinOK(c, http.StatusOK, gin.H{})
 	})
 }
 
-// authHookRequest 校验签名 + 时间戳窗口 + nonce 防重放。
 func authHookRequest(c *gin.Context, body []byte, hookSecret string, replay HookReplayStore, now time.Time) (bool, error) {
-	if !validHookSignature(c, body, hookSecret) {
+	tsRaw := strings.TrimSpace(c.GetHeader("X-Hook-Timestamp"))
+	nonce := strings.TrimSpace(c.GetHeader("X-Hook-Nonce"))
+	if tsRaw == "" || nonce == "" || len(nonce) > 256 {
 		return false, nil
 	}
-	ts, ok := parseHookTimestamp(c.GetHeader("X-Hook-Timestamp"))
+	ts, ok := parseHookTimestamp(tsRaw)
 	if !ok {
 		return false, nil
 	}
@@ -236,39 +238,33 @@ func authHookRequest(c *gin.Context, body []byte, hookSecret string, replay Hook
 	if delta < -hookTimestampWindow || delta > hookTimestampWindow {
 		return false, nil
 	}
-	nonce := strings.TrimSpace(c.GetHeader("X-Hook-Nonce"))
-	if nonce == "" || len(nonce) > 256 {
+	if !validHookSignature(c.GetHeader("X-Hook-Sign"), tsRaw, nonce, body, hookSecret) {
 		return false, nil
 	}
 	if replay == nil {
 		replay = newMemoryHookReplay()
 	}
-	claimed, err := replay.Claim(c.Request.Context(), nonce, hookNonceTTL)
-	if err != nil {
-		return false, err
-	}
-	return claimed, nil
+	return replay.Claim(c.Request.Context(), nonce, hookNonceTTL)
 }
 
-// validHookSignature 使用专用 hookSecret 计算 HMAC-SHA256 并恒定时间比较。
-func validHookSignature(c *gin.Context, body []byte, hookSecret string) bool {
-	if hookSecret == "" {
+// validHookSignature 使用专用 hookSecret 对 ts + "." + nonce + "." + sha256Hex(body) 计算 HMAC-SHA256，
+// 将时间戳与随机串密码学绑定到请求体，彻底阻断重放与头篡改。
+func validHookSignature(sigHeader, tsRaw, nonce string, body []byte, hookSecret string) bool {
+	if hookSecret == "" || tsRaw == "" || nonce == "" {
 		return false
 	}
-	sig := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Hook-Sign")))
+	sig := strings.ToLower(strings.TrimSpace(sigHeader))
 	if sig == "" {
 		return false
 	}
-	if strings.HasPrefix(sig, "sha256=") {
-		sig = strings.TrimPrefix(sig, "sha256=")
-	}
+	sig = strings.TrimPrefix(sig, "sha256=")
+	bodySum := sha256.Sum256(body)
 	mac := hmac.New(sha256.New, []byte(hookSecret))
-	mac.Write(body)
+	mac.Write([]byte(tsRaw + "." + nonce + "." + hex.EncodeToString(bodySum[:])))
 	expected := hex.EncodeToString(mac.Sum(nil))
 	return subtle.ConstantTimeCompare([]byte(sig), []byte(expected)) == 1
 }
 
-// parseHookTimestamp 解析 X-Hook-Timestamp：支持秒/毫秒 Unix 时间戳与 RFC3339。
 func parseHookTimestamp(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -287,17 +283,4 @@ func parseHookTimestamp(raw string) (time.Time, bool) {
 		return t, true
 	}
 	return time.Time{}, false
-}
-
-// authHookBody 旧签名兼容测试辅助：内部令牌回退已移除，仅校验签名与时间窗口。
-func authHookBody(c *gin.Context, body []byte, _, hookSecret string) bool {
-	if !validHookSignature(c, body, hookSecret) {
-		return false
-	}
-	ts, ok := parseHookTimestamp(c.GetHeader("X-Hook-Timestamp"))
-	if !ok {
-		return false
-	}
-	delta := time.Since(ts)
-	return delta >= -hookTimestampWindow && delta <= hookTimestampWindow
 }

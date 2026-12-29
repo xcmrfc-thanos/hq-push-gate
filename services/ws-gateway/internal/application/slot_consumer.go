@@ -18,16 +18,21 @@ import (
 	"github.com/hqpush/gate/packages/obs"
 )
 
-// SlotSink 槽位消息出口：由 Hub 处理（行情分发、告警投递）。
+// SlotSink 槽位消息分发出口（由 Hub 实现）。
 type SlotSink interface {
 	DispatchQuote(symKey string, q wsproto.QuotePush) int
 	DeliverAlert(userID string, a wsproto.AlertPush) bool
-	DispatchKline(symKey string, periodMin int32, k wsproto.KlinePush) int
 	DispatchKlineFrame(symKey string, periodMin int32, frame []byte) int
 }
 
-// SlotConsumer 手动消费本实例租约持有的 ws_push 分区；
-// offset 提交到 Redis（at-least-once），消息按 gateway_id fencing 过滤旧实例残留。
+// RedisOffsetStore 分区消费 offset 持久化端口（提交必须经过 fencing 校验）。
+type RedisOffsetStore interface {
+	GetSlotOffset(ctx context.Context, slot uint32) (int64, bool, error)
+	SetSlotOffset(ctx context.Context, slot uint32, offset int64) error
+	SetSlotOffsetFenced(ctx context.Context, slot uint32, gatewayID string, fencing int64, offset int64) error
+}
+
+// SlotConsumer 消费本实例租约持有的 ws_push 分区，offset 经 fencing 校验持久化至 Redis。
 type SlotConsumer struct {
 	brokers []string
 	slot    uint32
@@ -48,34 +53,26 @@ type SlotConsumer struct {
 	fencingToken func(slot uint32) (int64, bool)
 }
 
-// RedisOffsetStore 分区 offset 存取（提交需带 fencing 校验）。
-type RedisOffsetStore interface {
-	GetSlotOffset(ctx context.Context, slot uint32) (int64, bool, error)
-	SetSlotOffset(ctx context.Context, slot uint32, offset int64) error
-	SetSlotOffsetFenced(ctx context.Context, slot uint32, gatewayID string, fencing int64, offset int64) error
-}
-
+// NewSlotConsumer 创建指定槽位的 ws_push 分区消费者。
 func NewSlotConsumer(brokers []string, slot uint32, selfID string, rdb RedisOffsetStore, sink SlotSink, log *slog.Logger) *SlotConsumer {
 	return &SlotConsumer{
 		brokers: brokers, slot: slot, selfID: selfID, rdb: rdb, sink: sink, log: log,
 	}
 }
 
-// WithMetrics 注入指标回调。
-func (c *SlotConsumer) WithMetrics(staleSkipped func(), quotesSent func(int), alertsSent func(),
-	klinesSent func(n int)) *SlotConsumer {
+// WithMetrics 注入消息分发与旧消息过滤指标回调。
+func (c *SlotConsumer) WithMetrics(staleSkipped func(), quotesSent func(int), alertsSent func(), klinesSent func(int)) *SlotConsumer {
 	c.staleSkipped, c.quotesSent, c.alertsSent, c.klinesSent = staleSkipped, quotesSent, alertsSent, klinesSent
 	return c
 }
 
-// WithLeaseGuard 注入租约归属校验（消费侧 fencing）：每 1s 最多校验一次 Redis 当前租约，
-// 租约已迁移/过期时过滤消息，避免 OnLose 回调前旧实例继续投递。
+// WithLeaseGuard 注入消费侧租约校验回调（最多每秒校验一次 Redis 当前租约）。
 func (c *SlotConsumer) WithLeaseGuard(fn func(ctx context.Context, slot uint32) bool) *SlotConsumer {
 	c.leaseGuard = fn
 	return c
 }
 
-// WithFencingToken 注入当前槽位 fencing token 读取器（offset 提交带 fencing 校验）。
+// WithFencingToken 注入当前槽位 fencing_token 读取函数（供 offset 提交校验）。
 func (c *SlotConsumer) WithFencingToken(fn func(slot uint32) (int64, bool)) *SlotConsumer {
 	c.fencingToken = fn
 	return c
@@ -93,12 +90,9 @@ func (c *SlotConsumer) leaseStillValid(ctx context.Context) bool {
 	return c.leaseValid
 }
 
-// commitEvery 行情/K线消息的 offset 提交节流阈值（条数）。
-// 行情丢旧保新、K线按周期覆盖，崩溃回放 ≤N 条无害；告警不受节流（即时提交，
-// 避免重启后整批重投造成客户端重复推送）。
 const commitEvery = 1024
 
-// Run 阻塞消费直到 ctx 取消。
+// Run 阻塞消费分区消息直到 ctx 取消，退出前冲刷未提交 offset。
 func (c *SlotConsumer) Run(ctx context.Context) {
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:   c.brokers,
@@ -111,12 +105,7 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 	defer reader.Close()
 
 	startOffset, ok := c.loadStartOffset(ctx)
-	if !ok {
-		return
-	}
-	// 必须确认起始 offset 设置成功：首次接入（无 offset）从最新开始，失败时退避重试直到成功，
-	// 禁止吞错后按 kafka.Reader 默认 offset 回放 1h 历史消息。
-	if !c.applyStartOffset(ctx, reader, startOffset) {
+	if !ok || !c.applyStartOffset(ctx, reader, startOffset) {
 		return
 	}
 
@@ -125,15 +114,17 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 	flush := func(fctx context.Context, offset int64) {
 		lastCommitted = c.commitOffset(fctx, offset, lastCommitted)
 	}
+	flushOnExit := func() {
+		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		flush(fctx, pending)
+		cancel()
+	}
 	backoff := 100 * time.Millisecond
 	for {
 		m, err := reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				// 退出冲刷：重启续读不回放大段行情（ctx 已取消，换独立短超时 context）
-				fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				flush(fctx, pending)
-				cancel()
+				flushOnExit()
 				return
 			}
 			if errors.Is(err, kafka.OffsetOutOfRange) {
@@ -145,22 +136,14 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 				continue
 			}
 			c.log.Error("fetch ws_push failed", "slot", c.slot, "err", err, "backoff", backoff)
-			select {
-			case <-ctx.Done():
-				fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				flush(fctx, pending)
-				cancel()
+			if !sleepBackoff(ctx, &backoff) {
+				flushOnExit()
 				return
-			case <-time.After(backoff):
-			}
-			if backoff < 2*time.Second {
-				backoff *= 2
 			}
 			continue
 		}
 		backoff = 100 * time.Millisecond
 		if !c.leaseStillValid(ctx) {
-			// 失租：不推进 pending、不提交 offset（避免旧实例覆盖继任者进度）
 			if c.staleSkipped != nil {
 				c.staleSkipped()
 			}
@@ -169,18 +152,15 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 		isAlert := c.handle(ctx, m)
 		pending = m.Offset + 1
 		if isAlert || pending-lastCommitted >= commitEvery {
-			flush(ctx, pending) // 告警即时提交；行情/K线节流提交（幂等消费 + 重启续读）
+			flush(ctx, pending)
 		}
 	}
 }
 
-// offsetSetter kafka.Reader.SetOffset 的最小接口（便于单测注入失败）。
 type offsetSetter interface {
 	SetOffset(offset int64) error
 }
 
-// applyStartOffset 设置起始 offset，失败按退避重试直到成功或 ctx 取消。
-// 返回 false 表示 ctx 已取消、无法安全开始消费。
 func (c *SlotConsumer) applyStartOffset(ctx context.Context, setter offsetSetter, offset int64) bool {
 	backoff := 100 * time.Millisecond
 	for {
@@ -191,22 +171,12 @@ func (c *SlotConsumer) applyStartOffset(ctx context.Context, setter offsetSetter
 		if c.log != nil {
 			c.log.Error("set slot start offset failed, retrying", "slot", c.slot, "offset", offset, "err", err, "backoff", backoff)
 		}
-		if ctx.Err() != nil {
+		if !sleepBackoff(ctx, &backoff) {
 			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(backoff):
-		}
-		if backoff < 2*time.Second {
-			backoff *= 2
 		}
 	}
 }
 
-// commitOffset 带 fencing 校验提交 offset；仅在 SetSlotOffsetFenced 成功后更新 lastCommitted。
-// 失租（fencing token 不存在或租约不匹配）时不提交、不推进 lastCommitted。
 func (c *SlotConsumer) commitOffset(ctx context.Context, offset, lastCommitted int64) int64 {
 	if offset < 0 || offset == lastCommitted {
 		return lastCommitted
@@ -231,7 +201,6 @@ func (c *SlotConsumer) commitOffset(ctx context.Context, offset, lastCommitted i
 	return offset
 }
 
-// loadStartOffset 读取已提交 offset；Redis 错误时退避重试，不静默跳到 LastOffset。
 func (c *SlotConsumer) loadStartOffset(ctx context.Context) (int64, bool) {
 	backoff := 100 * time.Millisecond
 	for {
@@ -246,18 +215,27 @@ func (c *SlotConsumer) loadStartOffset(ctx context.Context) (int64, bool) {
 			return 0, false
 		}
 		c.log.Error("read slot offset failed, retrying", "slot", c.slot, "err", err, "backoff", backoff)
-		select {
-		case <-ctx.Done():
+		if !sleepBackoff(ctx, &backoff) {
 			return 0, false
-		case <-time.After(backoff):
-		}
-		if backoff < 2*time.Second {
-			backoff *= 2
 		}
 	}
 }
 
-// handle 处理单条 ws_push 消息；返回该消息是否为告警帧（offset 提交策略用）。
+func sleepBackoff(ctx context.Context, backoff *time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(*backoff):
+	}
+	if *backoff < 2*time.Second {
+		*backoff *= 2
+	}
+	return true
+}
+
 func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 	if !c.leaseStillValid(ctx) {
 		if c.staleSkipped != nil {
@@ -267,12 +245,15 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 	}
 	var msg hqv1.WsPushMsg
 	if err := proto.Unmarshal(m.Value, &msg); err != nil {
-		// trace 贯穿：ws_push 消息头 x-trace-id 关联 notify/quote-push 链路日志
+		// trace 贯穿：从 ws_push 消息头 traceparent 提取链路上下文关联上游日志。
 		obs.LoggerWithTrace(kafkax.ContextWithTrace(ctx, m), c.log).
 			Error("bad ws_push payload", "slot", c.slot, "err", err)
 		return false
 	}
-	// fencing：非本实例的消息直接丢弃（槽位租约切换期间的旧实例残留）
+	return c.dispatchMsg(ctx, m, &msg)
+}
+
+func (c *SlotConsumer) dispatchMsg(ctx context.Context, m kafka.Message, msg *hqv1.WsPushMsg) bool {
 	if msg.GatewayId != c.selfID || msg.GatewaySlot != c.slot {
 		if c.staleSkipped != nil {
 			c.staleSkipped()
@@ -281,7 +262,13 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 	}
 	switch p := msg.Payload.(type) {
 	case *hqv1.WsPushMsg_Quotes:
+		if p.Quotes == nil {
+			return false
+		}
 		for _, t := range p.Quotes.Ticks {
+			if t == nil {
+				continue
+			}
 			q := wsproto.QuotePush{
 				Symbol: t.Market.String() + ":" + t.Symbol,
 				Last:   t.LastPrice,
@@ -295,6 +282,9 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 		}
 		return false
 	case *hqv1.WsPushMsg_Kline:
+		if p.Kline == nil {
+			return false
+		}
 		k := wsproto.KlinePush{
 			Symbol:  p.Kline.Market.String() + ":" + p.Kline.Symbol,
 			Period:  p.Kline.PeriodMin,
@@ -306,7 +296,6 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 			Volume:  p.Kline.Volume,
 			Amount:  p.Kline.Amount,
 		}
-		// 广播前预编码一次 JSON 帧，各订阅连接直接发送同一 []byte（避免 per-conn 重复 Marshal）。
 		frame, err := wsproto.Encode(wsproto.TypeKline, k)
 		if err != nil {
 			c.log.Error("encode kline frame failed", "slot", c.slot, "err", err)
@@ -317,6 +306,9 @@ func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
 		}
 		return false
 	case *hqv1.WsPushMsg_Alert:
+		if p.Alert == nil {
+			return false
+		}
 		traceCtx := kafkax.ContextWithTrace(ctx, m)
 		if obs.TraceFromCtx(traceCtx) == "" && msg.GetTraceId() != "" {
 			traceCtx = obs.WithTrace(traceCtx, msg.GetTraceId())
@@ -348,10 +340,8 @@ func pct(last, preClose float64) float64 {
 	return math.Round((last-preClose)/preClose*10000) / 100
 }
 
-// ruleFromEventID 从 event_id（r{rule}-v{ver}-w{win}）解析规则 ID；
-// AlertDelivery 契约不携带 rule_id（docs/04 §1），WS 协议的 ruleId 由 event_id 还原。
+// ruleFromEventID 从 event_id（r{uuid-v7}-v{ver}-w{win}）提取规则 ID（见 docs/architecture/03-data-and-contracts.md）。
 func ruleFromEventID(eventID string) string {
-	// 格式：r{uuid-v7}-v{version}-w{window}；UUID 自身含 "-"，用 "-v" 定位分隔。
 	if !strings.HasPrefix(eventID, "r") {
 		return ""
 	}

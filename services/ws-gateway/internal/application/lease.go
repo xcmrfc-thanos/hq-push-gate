@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -13,17 +14,16 @@ import (
 	"github.com/hqpush/gate/packages/contract"
 )
 
-// LeaseRecord 槽位租约（带版本与 fencing token，docs/07 §5.2）。
+// LeaseRecord 槽位租约记录（带单调版本与 fencing token，见 docs/architecture/03-data-and-contracts.md）。
 type LeaseRecord struct {
 	GatewayID    string `json:"gateway_id"`
 	Version      int64  `json:"version"`
 	FencingToken int64  `json:"fencing_token"`
 }
 
-// leaseScript 原子租约操作：
-// KEYS[1]=gwslease:{slot}
-// ARGV: gateway_id, ttl_ms, new_record_json, expected_fencing_token
-// 返回: 1=acquired(原本空闲) 2=renewed(本实例持有且 fencing 匹配) 0=held/失配
+// leaseScript 原子租约获取与续期：
+// KEYS[1]=gwslease:{slot}，ARGV: gateway_id, ttl_ms, new_record_json, expected_fencing_token。
+// 返回：1=新获取，2=匹配续期，0=他实例持有或 fencing 失配。
 var leaseScript = redis.NewScript(`
 local cur = redis.call('GET', KEYS[1])
 if cur == false then
@@ -38,8 +38,7 @@ end
 return 0
 `)
 
-// releaseLeaseScript 原子释放：仅当租约仍属于本实例且 fencing_token 匹配才 DEL，
-// 避免误删继任者租约。
+// releaseLeaseScript 原子释放租约：仅当 gateway_id 与 fencing_token 均匹配时才 DEL。
 var releaseLeaseScript = redis.NewScript(`
 local cur = redis.call('GET', KEYS[1])
 if cur then
@@ -51,10 +50,8 @@ end
 return 0
 `)
 
-// LeaseManager 管理本实例的槽位租约：acquire/renew/lose 生命周期，
-// 状态变化通过回调驱动分区消费的启停（禁止动态创建 Topic，仅槽位迁移）。
-// 候选槽位可以是全部 64 槽，maxHeld 限制单实例最多持有的槽位数，
-// 让多副本启动时自然分摊槽位而不是首个实例独占全部。
+// LeaseManager 管理本实例 ws_push 槽位租约生命周期（acquire/renew/lose），
+// 通过回调驱动分区消费者启停，多副本按 maxHeld 自然分摊槽位。
 type LeaseManager struct {
 	r         *redis.Client
 	gatewayID string
@@ -72,18 +69,19 @@ type LeaseManager struct {
 	fencing int64
 }
 
+// NewLeaseManager 创建槽位租约管理器；maxHeld<=0 时默认最多持有 4 个槽位。
 func NewLeaseManager(r *redis.Client, gatewayID string, slots []uint32, ttl time.Duration, maxHeld int, log *slog.Logger) *LeaseManager {
 	if maxHeld <= 0 {
 		maxHeld = 4
 	}
-	base := time.Now().UnixMilli() // 毫秒级基数：在 cjson double 精度内精确表示且跨实例单调
+	base := time.Now().UnixMilli()
 	return &LeaseManager{
 		r: r, gatewayID: gatewayID, slots: slots, maxHeld: maxHeld, ttl: ttl, log: log,
 		held: make(map[uint32]LeaseRecord), ver: base, fencing: base,
 	}
 }
 
-// Run 周期续租，阻塞直到 ctx 取消。首次调用立即执行一轮。
+// Run 周期续租并阻塞直到 ctx 取消，取消后主动释放全部已持有租约。
 func (m *LeaseManager) Run(ctx context.Context, renew time.Duration) {
 	m.tick(ctx)
 	ticker := time.NewTicker(renew)
@@ -108,29 +106,28 @@ func (m *LeaseManager) tick(ctx context.Context) {
 		heldCount := len(m.held)
 		m.mu.Unlock()
 		if !isHeld && heldCount >= m.maxHeld {
-			continue // 本实例已达槽位上限，留给其他副本认领
+			continue
 		}
 
 		candidate := rec
 		if !isHeld {
-			// 每次新获租约递增 version 与 fencing_token
 			m.mu.Lock()
 			m.ver++
 			m.fencing++
 			candidate = LeaseRecord{GatewayID: m.gatewayID, Version: m.ver, FencingToken: m.fencing}
 			m.mu.Unlock()
 		}
-		key := contract.RedisSlotLeasePfx + itoa64(int64(slot))
+		key := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
 		val, _ := json.Marshal(candidate)
 		res, err := leaseScript.Run(ctx, m.r, []string{key},
-			m.gatewayID, m.ttl.Milliseconds(), string(val), itoa64(candidate.FencingToken)).Int()
+			m.gatewayID, m.ttl.Milliseconds(), string(val), strconv.FormatInt(candidate.FencingToken, 10)).Int()
 		if err != nil {
 			m.log.Error("lease script failed", "slot", slot, "err", err)
 			continue
 		}
 		setKey := contract.RedisGwSlotsPfx + m.gatewayID
 		switch res {
-		case 1: // 新获得
+		case 1:
 			m.mu.Lock()
 			m.held[slot] = candidate
 			m.mu.Unlock()
@@ -139,7 +136,7 @@ func (m *LeaseManager) tick(ctx context.Context) {
 			if m.OnAcquire != nil {
 				m.OnAcquire(ctx, slot)
 			}
-		case 2: // 续期（gateway_id + fencing 校验通过）
+		case 2:
 			wasHeld := false
 			m.mu.Lock()
 			if cur, ok := m.held[slot]; !ok || cur.FencingToken != candidate.FencingToken {
@@ -147,15 +144,11 @@ func (m *LeaseManager) tick(ctx context.Context) {
 				wasHeld = true
 			}
 			m.mu.Unlock()
-			// 每次续租都确认 gwidslots:{gatewayId} 包含本槽位：Redis 集合被驱逐或
-			// 首次 SAdd 失败后，下一次续租可自动自愈重建索引。
 			m.ensureSlotRegistered(ctx, setKey, slot)
-			if wasHeld {
-				if m.OnAcquire != nil {
-					m.OnAcquire(ctx, slot)
-				}
+			if wasHeld && m.OnAcquire != nil {
+				m.OnAcquire(ctx, slot)
 			}
-		default: // 他实例持有 / fencing 失配
+		default:
 			lost := false
 			m.mu.Lock()
 			if _, ok := m.held[slot]; ok {
@@ -172,24 +165,20 @@ func (m *LeaseManager) tick(ctx context.Context) {
 			}
 		}
 	}
-	// gwidslots 集合带 TTL：实例崩溃后索引残留自动过期，不会永久指向无主槽位。
 	if _, err := m.r.Expire(ctx, contract.RedisGwSlotsPfx+m.gatewayID, 3*m.ttl).Result(); err != nil {
 		m.log.Warn("expire gws idslots failed", "err", err)
 	}
 }
 
-// ensureSlotRegistered 幂等确认 gwidslots:{gatewayId} 包含本槽位（失败仅记录，
-// 后续续租周期会持续重试直到成功）。
 func (m *LeaseManager) ensureSlotRegistered(ctx context.Context, setKey string, slot uint32) {
 	if _, err := m.r.SAdd(ctx, setKey, slot).Result(); err != nil {
 		m.log.Error("register slot failed", "slot", slot, "err", err)
 	}
 }
 
-// ValidateOwnership 消费侧 fencing 校验：读取 Redis 当前槽位租约，确认仍由本实例
-// 持有且 fencing_token 未被继任者替换。
+// ValidateOwnership 校验 Redis 中槽位租约是否仍归属本实例且 fencing_token 未被替换。
 func (m *LeaseManager) ValidateOwnership(ctx context.Context, slot uint32) bool {
-	cur, err := m.r.Get(ctx, contract.RedisSlotLeasePfx+itoa64(int64(slot))).Result()
+	cur, err := m.r.Get(ctx, contract.RedisSlotLeasePfx+strconv.FormatUint(uint64(slot), 10)).Result()
 	if err != nil {
 		return false
 	}
@@ -206,7 +195,7 @@ func (m *LeaseManager) ValidateOwnership(ctx context.Context, slot uint32) bool 
 	return rec.GatewayID == m.gatewayID && rec.FencingToken == held.FencingToken
 }
 
-// FencingToken 返回本实例当前持有槽位的 fencing token（offset 提交带 fencing 校验用）。
+// FencingToken 返回本实例当前持有槽位的 fencing_token。
 func (m *LeaseManager) FencingToken(slot uint32) (int64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -217,7 +206,7 @@ func (m *LeaseManager) FencingToken(slot uint32) (int64, bool) {
 	return rec.FencingToken, true
 }
 
-// Held 当前持有槽位（副本，已排序）。
+// Held 返回当前持有槽位的升序副本。
 func (m *LeaseManager) Held() []uint32 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -229,7 +218,6 @@ func (m *LeaseManager) Held() []uint32 {
 	return out
 }
 
-// releaseAll 进程退出时主动释放（drain 语义：槽位尽快被冗余实例接管）。
 func (m *LeaseManager) releaseAll(ctx context.Context) {
 	m.mu.Lock()
 	toRelease := make(map[uint32]LeaseRecord, len(m.held))
@@ -239,33 +227,11 @@ func (m *LeaseManager) releaseAll(ctx context.Context) {
 	m.held = make(map[uint32]LeaseRecord)
 	m.mu.Unlock()
 	for slot, rec := range toRelease {
-		key := contract.RedisSlotLeasePfx + itoa64(int64(slot))
-		_ = releaseLeaseScript.Run(ctx, m.r, []string{key}, m.gatewayID, itoa64(rec.FencingToken)).Err()
+		key := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
+		_ = releaseLeaseScript.Run(ctx, m.r, []string{key}, m.gatewayID, strconv.FormatInt(rec.FencingToken, 10)).Err()
 		_, _ = m.r.SRem(ctx, contract.RedisGwSlotsPfx+m.gatewayID, slot).Result()
 		if m.OnLose != nil {
 			m.OnLose(ctx, slot)
 		}
 	}
-}
-
-func itoa64(v int64) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

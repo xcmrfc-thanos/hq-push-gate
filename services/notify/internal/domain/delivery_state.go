@@ -1,10 +1,11 @@
-// Package domain 领域模型：告警投递状态机与幂等规则，不依赖 Kafka、Redis 和 Web 框架。
+// Package domain 定义 notify 核心领域模型：告警投递状态机、静默时段值对象与统一 12 变量模板渲染器。
+// 本包零基础设施依赖，不依赖 Kafka、Redis、PostgreSQL 或 Web 框架。
 package domain
 
 import "time"
 
-// DeliveryStatus 投递状态机：PENDING -> SENT -> ACKED；超窗未 ACK -> EXPIRED。
-// （docs/07 §6：notify 消费后幂等落库 PENDING，推送后推进状态，客户端 ACK 置 ACKED）
+// 告警投递状态机常量：PENDING -> SENT -> ACKED；超窗未 ACK -> EXPIRED
+// （契约见 docs/architecture/03-data-and-contracts.md）。
 const (
 	StatusPending = "PENDING"
 	StatusSent    = "SENT"
@@ -12,7 +13,7 @@ const (
 	StatusExpired = "EXPIRED"
 )
 
-// CanTransition 状态迁移合法性。
+// CanTransition 判断投递状态迁移是否合法（ACKED 与 EXPIRED 为终态，不可回退）。
 func CanTransition(from, to string) bool {
 	switch from {
 	case StatusPending:
@@ -20,11 +21,11 @@ func CanTransition(from, to string) bool {
 	case StatusSent:
 		return to == StatusAcked || to == StatusExpired
 	default:
-		return false // ACKED/EXPIRED 为终态
+		return false
 	}
 }
 
-// AlertRecord alert-inbox 落库模型（alert_record 表）。
+// AlertRecord 告警收件箱持久化领域模型（对应 alert_record 表）。
 type AlertRecord struct {
 	DeliveryID string
 	EventID    string
@@ -38,15 +39,18 @@ type AlertRecord struct {
 	CursorID   int64
 }
 
-// Pullable 未 ACK 且未过期的投递可被补拉（docs/04 §6 /alerts）。
+// Pullable 判断告警记录是否在补拉窗口内且尚未进入终态。
 func Pullable(r *AlertRecord, now time.Time, window time.Duration) bool {
+	if r == nil {
+		return false
+	}
 	if r.Status != StatusPending && r.Status != StatusSent {
 		return false
 	}
 	return now.Sub(r.TriggerAt) < window
 }
 
-// RuleStat 单规则投递聚合（B28 条件质量报表：ACK 率 = acked/总投递；0 ACK 高触发 = 噪声规则信号）。
+// RuleStat 单规则投递聚合统计模型（供条件质量报表查询）。
 type RuleStat struct {
 	RuleID  string `json:"rule_id"`
 	Market  string `json:"market"`

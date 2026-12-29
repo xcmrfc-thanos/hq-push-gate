@@ -1,6 +1,3 @@
-// 套餐复核器（B22，ADR-040）：周期性地对在线连接按 user_id 复核 user_vip 权益，
-// 降级/封号后存量连接在下一复核周期内被降权（差频降档 + 摘除越权 kline 周期）或保持。
-// 查询走 Redis 缓存批量 MGET（biz-service 写路径同步 user_vip:{id}，TTL 24h），避免逐连接打库。
 package application
 
 import (
@@ -14,15 +11,16 @@ import (
 
 const reconcileBatchSize = 500
 
-// UserVipReader 权益读取（repository.RedisUserVipStore 实现；接口定在消费方避免包环）。
+// UserVipReader 用户权益读取端口（由 infrastructure.RedisUserVipStore 实现）。
 type UserVipReader interface {
-	// PlanType 返回用户套餐（free|vip1|vip2|vip3）；无缓存/格式非法返回 ("", false)。
+	// PlanType 返回用户套餐（free|vip1|vip2|vip3）；无缓存或格式非法返回 ("", false)。
 	PlanType(ctx context.Context, uid string) (string, bool)
-	// PlanTypesBatch 批量读取用户套餐（MGET 每批 500 键）；无缓存用户不在 map 中。
+	// PlanTypesBatch 批量读取用户套餐（每批 500 键）；无缓存用户不出现在返回 map 中。
 	PlanTypesBatch(ctx context.Context, uids []string) (map[string]string, error)
 }
 
-// EntitlementReconciler 在线连接权益复核器。
+// EntitlementReconciler 在线连接套餐权益周期复核器（见 docs/architecture/07-adr.md）：
+// 批量查询 Redis 缓存同步在线连接差频与 K 线周期权限，并对非 VIP 连接自愈清理越权周期。
 type EntitlementReconciler struct {
 	store    UserVipReader
 	hub      *Hub
@@ -30,11 +28,12 @@ type EntitlementReconciler struct {
 	log      *slog.Logger
 }
 
+// NewEntitlementReconciler 创建在线连接权益复核器。
 func NewEntitlementReconciler(store UserVipReader, hub *Hub, interval time.Duration, log *slog.Logger) *EntitlementReconciler {
 	return &EntitlementReconciler{store: store, hub: hub, interval: interval, log: log}
 }
 
-// Run 启动复核循环（ctx 取消即停）。
+// Run 启动周期复核循环，ctx 取消时立即返回。
 func (r *EntitlementReconciler) Run(ctx context.Context) {
 	t := time.NewTicker(r.interval)
 	defer t.Stop()
@@ -48,7 +47,6 @@ func (r *EntitlementReconciler) Run(ctx context.Context) {
 	}
 }
 
-// reconcile 一次全量复核：批量查在线用户套餐并更新连接权益，同时自愈清理非 VIP 越权周期。
 func (r *EntitlementReconciler) reconcile(ctx context.Context) {
 	updated := 0
 	users := r.hub.UserIDs()
@@ -78,12 +76,10 @@ func (r *EntitlementReconciler) reconcile(ctx context.Context) {
 				old := c.Ent.Load()
 				if ok && (old == nil || old.PlanType != planType) {
 					next := domain.NewEntitlement(planType)
-					c.Ent.Store(next) // 整值替换，writeLoop 下轮按新权益差频
+					c.Ent.Store(next)
 					old = next
 					updated++
 				}
-				// 对非 VIP 连接始终自愈清理越权周期（修复 TOCTOU：即使套餐已是 free，
-				// 也不因 old.PlanType == planType 提前 continue 而遗留 kline@5m/60m）。
 				if old == nil || !old.IsVip() {
 					c.dropOvertierKline(old)
 				}
@@ -95,7 +91,6 @@ func (r *EntitlementReconciler) reconcile(ctx context.Context) {
 	}
 }
 
-// dropOvertierKline 摘除当前权益不允许的 kline 周期（free 仅 kline@1m）。
 func (c *Conn) dropOvertierKline(ent *domain.Entitlement) {
 	if c.KlineSubs == nil {
 		return

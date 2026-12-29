@@ -144,13 +144,21 @@ func TestDispatchKlineRequiresSymbolAndPeriod(t *testing.T) {
 	link(h, a, "m:600000")
 	a.KlineSubs.Add("1")
 
-	if n := h.DispatchKline("m:600000", 1, wsproto.KlinePush{Symbol: "m:600000", Period: 1}); n != 1 {
+	frame1, err := wsproto.Encode(wsproto.TypeKline, wsproto.KlinePush{Symbol: "m:600000", Period: 1})
+	if err != nil {
+		t.Fatalf("encode kline: %v", err)
+	}
+	frame5, err := wsproto.Encode(wsproto.TypeKline, wsproto.KlinePush{Symbol: "m:600000", Period: 5})
+	if err != nil {
+		t.Fatalf("encode kline: %v", err)
+	}
+	if n := h.DispatchKlineFrame("m:600000", 1, frame1); n != 1 {
 		t.Fatalf("expect 1 kline hit, got %d", n)
 	}
-	if n := h.DispatchKline("m:600000", 5, wsproto.KlinePush{Symbol: "m:600000", Period: 5}); n != 0 {
+	if n := h.DispatchKlineFrame("m:600000", 5, frame5); n != 0 {
 		t.Fatalf("expect 0 for unsubscribed period, got %d", n)
 	}
-	if n := h.DispatchKline("m:000001", 1, wsproto.KlinePush{Symbol: "m:000001", Period: 1}); n != 0 {
+	if n := h.DispatchKlineFrame("m:000001", 1, frame1); n != 0 {
 		t.Fatalf("expect 0 for unsubscribed symbol, got %d", n)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/segmentio/kafka-go"
 
+	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/obs"
 )
 
@@ -171,5 +172,25 @@ func TestSlotConsumerApplyStartOffsetStopsOnContextCancel(t *testing.T) {
 	}
 	if time.Since(start) > time.Second {
 		t.Fatalf("applyStartOffset took too long to honor cancellation: %v", time.Since(start))
+	}
+}
+
+func TestSlotConsumerNilPayloadsDoNotPanic(t *testing.T) {
+	c := &SlotConsumer{
+		slot:   0,
+		selfID: "gw-1",
+		sink:   newTestHub(),
+		log:    obs.NewLogger("test"),
+	}
+	cases := []*hqv1.WsPushMsg{
+		{GatewayId: "gw-1", GatewaySlot: 0, Payload: &hqv1.WsPushMsg_Quotes{Quotes: nil}},
+		{GatewayId: "gw-1", GatewaySlot: 0, Payload: &hqv1.WsPushMsg_Quotes{Quotes: &hqv1.QuoteBatch{Ticks: []*hqv1.Tick{nil}}}},
+		{GatewayId: "gw-1", GatewaySlot: 0, Payload: &hqv1.WsPushMsg_Kline{Kline: nil}},
+		{GatewayId: "gw-1", GatewaySlot: 0, Payload: &hqv1.WsPushMsg_Alert{Alert: nil}},
+	}
+	for i, msg := range cases {
+		if c.dispatchMsg(context.Background(), kafka.Message{}, msg) {
+			t.Fatalf("case %d: nil payload must return false", i)
+		}
 	}
 }
