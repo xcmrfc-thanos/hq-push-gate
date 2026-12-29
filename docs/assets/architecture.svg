@@ -430,7 +430,7 @@
       <text x="1266" y="1044" font-size="14.5" font-weight="700" fill="#F8FAFC">Doris（可选归档）</text>
       <text x="1520" y="1044" text-anchor="end" font-size="10" font-weight="700" fill="#FCD34D">默认关闭</text>
       <text x="1266" y="1067" font-size="10.5" fill="#94A3B8">alert_event 历史离线归档分析</text>
-      <text x="1266" y="1086" font-size="10.5" fill="#94A3B8">U2 起按需启用 · V1~V2</text>
+      <text x="1266" y="1086" font-size="10.5" fill="#94A3B8">按需启用 · V1</text>
     </g>
 
     <!-- ══════════════════════════════════════════════════════════════════ -->

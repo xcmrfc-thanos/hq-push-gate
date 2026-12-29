@@ -304,8 +304,7 @@ CREATE TABLE notify_send_log (
 ALTER TABLE alert_record MODIFY id BIGINT NOT NULL AUTO_INCREMENT;
 ```
 
-> 注（审计校准）：实际 V3 中 `channel_prefer` 注释为 `'sms|email'`——订阅级 dd/feishu 偏好未开放
-> （钉钉/飞书走 user_vip.channel_default + 自助绑定字段），订阅级白名单扩展为演进项（版本演进记录 D10-3）。
+> 注（v1.0.0 现状）：Webhook / 飞书 / 钉钉 / 企业微信多端点已统一收口至单表 `user_webhook_endpoint`，支持按规则与策略雷达多对多绑定。
 
 ### 8.2 V4 已实施（Branch 12 开放层，已整合至 `migrations/postgres/V1__init.sql`）
 

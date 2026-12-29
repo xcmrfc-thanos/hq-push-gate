@@ -42,7 +42,7 @@
 
 ### Changed
 - **全链路追踪纯化为 W3C `traceparent`**：跨 Go / Java / Python / Flink 统一采用标准 W3C `traceparent` 上下文传播与 OTel Collector → Tempo 导出。
-- **文档体系重组为连续英文 `kebab-case` 布局**：收敛至 `docs/architecture/01..07`、`docs/product/01..02`、`docs/ops/{deploy,observability,runbooks,security}/`，清理全部历史过程归档并修正断链与事实漂移。
+- **文档体系重组为连续英文 `kebab-case` 布局**：收敛至 `docs/architecture/`（`01-overview.md` 至 `07-adr.md`）、`docs/product/`（`01-ai-screener-and-hooks.md` 与 `02-plans-and-channels.md`）、`docs/ops/`（`deploy/`、`observability/`、`runbooks/`、`security/`），清理全部历史过程归档并修正断链与事实漂移。
 - **根环境模板与自动化门禁**：新增 `.env.example` 与自动化架构/安全/迁移/链接检查脚本。
 
 ### Security
