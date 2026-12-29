@@ -7,14 +7,14 @@ import type {
   ScreenSummary,
 } from "@hq/shared";
 
-/** 气泡对话消息（user/assistant）。 */
+/** 气泡对话消息（user / assistant）。 */
 export interface ChatBubble {
   id: number;
   role: "user" | "assistant";
   text: string;
 }
 
-/** 撤回上一轮所需快照：回退 cond / filters / sortBy（并同步结果与对话气泡）。 */
+/** 撤回上一轮所需快照：回退条件、过滤、排序并同步结果与对话气泡。 */
 export interface ChatSnapshot {
   cond: CondNode | null;
   filters: ScreenFilters;
@@ -35,15 +35,16 @@ export function compactSummaryText(summary: ScreenSummary | null | undefined): s
     const name = summary.top_gainer.name || summary.top_gainer.symbol;
     parts.push(`领涨${name} ${summary.top_gainer.pct.toFixed(2)}%`);
   }
-  if (summary.top_industries?.length) {
-    const first = summary.top_industries[0];
-    parts.push(`热点行业${first.name}(${first.count})`);
+  const firstIndustry = summary.top_industries?.[0];
+  if (firstIndustry) {
+    parts.push(`热点行业${firstIndustry.name}(${firstIndustry.count})`);
   }
-  if (summary.highlights?.length) parts.push(summary.highlights[0] as string);
+  const firstHighlight = summary.highlights?.[0];
+  if (firstHighlight) parts.push(firstHighlight);
   return parts.join("；").slice(0, 240);
 }
 
-/** 组装结构化白名单 prev_summary（字段与后端 sanitize_prev_summary 一致；前 5 只标的精简字段控制上下文体积）。 */
+/** 组装结构化白名单 prev_summary（前 5 只标的精简字段，控制多轮上下文体积）。 */
 export function compactSummary(
   result: Pick<AIQueryResp, "summary" | "symbols"> | null | undefined,
 ): AIChatPrevSummary | undefined {

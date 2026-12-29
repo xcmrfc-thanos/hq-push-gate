@@ -4,6 +4,7 @@ import {
   buildDryRunInput,
   buildRulePayload,
   describeRuleCondition,
+  formatRuleTypeLabel,
   parseRuleEndpointIds,
   parseRuleToForm,
   RULE_CONDITION_OPTIONS,
@@ -53,7 +54,7 @@ describe("toRuleInput", () => {
     });
   });
 
-  it("COMPOSITE 生成 all/any 组合叶子", () => {
+  it("COMPOSITE 生成对齐 hq-rule-core 的 all/any 组合叶子（含 AMPLITUDE 与 LIMIT_UP）", () => {
     expect(
       toRuleInput({
         ...base,
@@ -63,6 +64,8 @@ describe("toRuleInput", () => {
           { kind: "PRICE_ABOVE", threshold: 10 },
           { kind: "VOLUME_BELOW", value: 5000 },
           { kind: "PCT_RANGE", lowPct: -2, highPct: 4 },
+          { kind: "AMPLITUDE_ABOVE", threshold: 6 },
+          { kind: "LIMIT_UP", threshold: 9.8, st: true },
         ],
       }),
     ).toEqual({
@@ -73,13 +76,15 @@ describe("toRuleInput", () => {
           { type: "PRICE_ABOVE", threshold: 10 },
           { type: "VOLUME_BELOW", threshold: 5000 },
           { type: "PCT_RANGE", low_pct: -2, high_pct: 4 },
+          { type: "AMPLITUDE", op: ">", value: 6 },
+          { type: "LIMIT_UP", threshold: 9.8, st: true },
         ],
       },
     });
   });
 });
 
-describe("parseRuleToForm 回显", () => {
+describe("parseRuleToForm 回显与规范 endpointIds", () => {
   it("INDICATOR / COMPOSITE 全类型可编辑回显", () => {
     const rule: AlertRule = {
       id: "r1",
@@ -90,18 +95,22 @@ describe("parseRuleToForm 回显", () => {
         indicator: "COMPOSITE",
         all: [
           { type: "PRICE_ABOVE", threshold: 10 },
-          { type: "PCT_CHANGE", threshold: 3, direction: "up" },
+          { type: "AMPLITUDE", op: ">", value: 6 },
+          { type: "LIMIT_UP", threshold: 9.8, st: true },
         ],
       }),
       cooldownSec: 60,
       status: 1,
+      endpointIds: ["ep1"],
     };
     const form = parseRuleToForm(rule);
     expect(form.kind).toBe("COMPOSITE");
     expect(form.compositeMode).toBe("all");
+    expect(form.endpointIds).toEqual(["ep1"]);
     expect(form.compositeItems).toEqual([
       { kind: "PRICE_ABOVE", threshold: 10 },
-      { kind: "PCT_CHANGE", threshold: 3, direction: "up" },
+      { kind: "AMPLITUDE_ABOVE", threshold: 6 },
+      { kind: "LIMIT_UP", threshold: 9.8, st: true },
     ]);
     expect(
       parseRuleToForm({
@@ -118,7 +127,7 @@ describe("parseRuleToForm 回显", () => {
     ).toBe("down");
   });
 
-  it("解析多端点绑定（json 串或数组）", () => {
+  it("仅解析规范字段 endpointIds，不解析旧 endpointIdsJson", () => {
     const rule: AlertRule = {
       market: "A_SHARE",
       symbol: "600519",
@@ -127,18 +136,18 @@ describe("parseRuleToForm 回显", () => {
       cooldownSec: 60,
       status: 1,
     };
-    expect(parseRuleEndpointIds({ ...rule, endpointIdsJson: '["ep1","ep2"]' } as AlertRule)).toEqual(["ep1", "ep2"]);
-    expect(parseRuleEndpointIds({ ...rule, endpointIds: ["ep3"] } as AlertRule)).toEqual(["ep3"]);
+    expect(parseRuleEndpointIds({ ...rule, endpointIds: ["ep3", " "] })).toEqual(["ep3"]);
+    expect(parseRuleEndpointIds({ ...rule, endpointIdsJson: '["ep1"]' })).toEqual([]);
     expect(parseRuleEndpointIds(rule)).toEqual([]);
   });
 });
 
 describe("buildRulePayload", () => {
-  it("包含多端点绑定与规范化代码", () => {
+  it("仅提交规范字段 endpointIds，不再双写 endpointIdsJson", () => {
     const payload = buildRulePayload({ ...base, symbol: " 600519 ", endpointIds: ["ep1"] });
     expect(payload.symbol).toBe("600519");
     expect(payload.endpointIds).toEqual(["ep1"]);
-    expect(payload.endpointIdsJson).toBe('["ep1"]');
+    expect("endpointIdsJson" in payload).toBe(false);
     expect(JSON.parse(payload.condition)).toEqual({ threshold: 1500 });
   });
 
@@ -158,7 +167,7 @@ describe("buildRulePayload", () => {
     expect(payload.status).toBe(0);
     expect(payload.version).toBe(4);
     expect(payload.endpointIds).toEqual([]);
-    expect(payload.endpointIdsJson).toBe("[]");
+    expect("endpointIdsJson" in payload).toBe(false);
   });
 });
 
@@ -177,14 +186,12 @@ describe("toSymbolOptions", () => {
   });
 });
 
-describe("新增条件类型 AMPLITUDE_ABOVE / LIMIT_UP", () => {
-  it("选项列表包含振幅与涨停", () => {
+describe("AMPLITUDE_ABOVE / LIMIT_UP 与中文标签", () => {
+  it("选项列表包含振幅与涨停，且 INDICATOR 生成规范形态", () => {
     const values = RULE_CONDITION_OPTIONS.map((o) => o.value);
     expect(values).toContain("AMPLITUDE_ABOVE");
     expect(values).toContain("LIMIT_UP");
-  });
 
-  it("toRuleInput 生成 INDICATOR 形态（对齐共享契约）", () => {
     expect(toRuleInput({ ...base, kind: "AMPLITUDE_ABOVE", threshold: 5.5 })).toEqual({
       ruleType: "INDICATOR",
       condition: { indicator: "AMPLITUDE", op: ">", value: 5.5 },
@@ -199,55 +206,7 @@ describe("新增条件类型 AMPLITUDE_ABOVE / LIMIT_UP", () => {
     });
   });
 
-  it("parseRuleToForm 可回显 INDICATOR 包装的振幅/涨停", () => {
-    const amp = parseRuleToForm({
-      market: "A_SHARE",
-      symbol: "600519",
-      ruleType: "INDICATOR",
-      condition: '{"indicator":"AMPLITUDE","op":">","value":5.5}',
-      cooldownSec: 60,
-      status: 1,
-    });
-    expect(amp.kind).toBe("AMPLITUDE_ABOVE");
-    expect(amp.threshold).toBe(5.5);
-
-    const limitUp = parseRuleToForm({
-      market: "A_SHARE",
-      symbol: "000001",
-      ruleType: "INDICATOR",
-      condition: '{"indicator":"LIMIT_UP","threshold":4.8,"st":true}',
-      cooldownSec: 60,
-      status: 1,
-    });
-    expect(limitUp.kind).toBe("LIMIT_UP");
-    expect(limitUp.threshold).toBe(4.8);
-    expect(limitUp.st).toBe(true);
-  });
-
-  it("COMPOSITE 支持振幅/涨停叶子条件", () => {
-    expect(
-      toRuleInput({
-        ...base,
-        kind: "COMPOSITE",
-        compositeMode: "all",
-        compositeItems: [
-          { kind: "AMPLITUDE_ABOVE", threshold: 6 },
-          { kind: "LIMIT_UP", threshold: 9.8, st: true },
-        ],
-      }),
-    ).toEqual({
-      ruleType: "INDICATOR",
-      condition: {
-        indicator: "COMPOSITE",
-        all: [
-          { type: "AMPLITUDE_ABOVE", threshold: 6 },
-          { type: "LIMIT_UP", threshold: 9.8, st: true },
-        ],
-      },
-    });
-  });
-
-  it("describeRuleCondition 中文化新条件", () => {
+  it("formatRuleTypeLabel 与 describeRuleCondition 输出规范中文标签", () => {
     const amp: AlertRule = {
       market: "A_SHARE",
       symbol: "600519",
@@ -256,18 +215,33 @@ describe("新增条件类型 AMPLITUDE_ABOVE / LIMIT_UP", () => {
       cooldownSec: 60,
       status: 1,
     };
+    expect(formatRuleTypeLabel(amp)).toBe("振幅高于");
     expect(describeRuleCondition(amp)).toBe("振幅 ≥ 5.5%");
-    expect(
-      describeRuleCondition({
-        ...amp,
-        condition: '{"indicator":"LIMIT_UP","threshold":9.8}',
+
+    const limitUp: AlertRule = {
+      ...amp,
+      condition: '{"indicator":"LIMIT_UP","threshold":9.8}',
+    };
+    expect(formatRuleTypeLabel(limitUp)).toBe("涨停");
+    expect(describeRuleCondition(limitUp)).toContain("涨停");
+
+    const composite: AlertRule = {
+      ...amp,
+      condition: JSON.stringify({
+        indicator: "COMPOSITE",
+        all: [
+          { type: "AMPLITUDE", op: ">", value: 6 },
+          { type: "LIMIT_UP", threshold: 9.8 },
+        ],
       }),
-    ).toContain("涨停");
+    };
+    expect(formatRuleTypeLabel(composite)).toBe("组合条件");
+    expect(describeRuleCondition(composite)).toContain("振幅 ≥ 6%");
   });
 });
 
 describe("buildDryRunInput", () => {
-  it("严格透传冻结契约字段", () => {
+  it("严格透传试跑契约字段", () => {
     const rule: AlertRule = {
       id: "r1",
       market: "A_SHARE",

@@ -1,11 +1,11 @@
 import type { AuthSession } from "@hq/api-client";
+import { getTurnstileSiteKey, TurnstileWidget } from "@hq/web-core";
 import { useMutation } from "@tanstack/react-query";
 import { Button, Card, Form, Input, Tabs, Typography } from "antd";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, session } from "@/shared/api";
 import { useNotify } from "@/shared/ui/notify";
-import { getTurnstileSiteKey, TurnstileWidget } from "./turnstile";
 
 type Mode = "login" | "register";
 interface Credentials {
@@ -19,6 +19,7 @@ interface SubmitPayload extends Credentials {
 /** 登录/注册失败的 40101 是「账号或密码错误」，不是会话过期。 */
 const AUTH_ERRORS = { 40101: "用户名或密码错误" };
 
+/** 登录与注册页：仅在失败时重置人机校验组件，保留已输入的账号与密码。 */
 export function LoginPage() {
   const nav = useNavigate();
   const location = useLocation();
@@ -43,7 +44,7 @@ export function LoginPage() {
       nav(from, { replace: true });
     },
     onError: (e) => {
-      // 失败后重置人机验证（token 一次性）
+      // 失败后仅重置人机校验令牌（token 一次性），不销毁表单输入
       setCaptchaNonce((n) => n + 1);
       notify.error(e, AUTH_ERRORS);
     },
@@ -51,7 +52,8 @@ export function LoginPage() {
 
   const form = (mode: Mode) => (
     <AuthForm
-      key={`${mode}-${captchaNonce}`}
+      key={mode}
+      captchaNonce={captchaNonce}
       submitting={auth.isPending}
       onFinish={(values) => auth.mutate({ mode, values })}
     />
@@ -60,7 +62,7 @@ export function LoginPage() {
   return (
     <div className="login-backdrop">
       <Typography.Title level={2} style={{ color: "#fff", marginBottom: 4 }}>
-        hq-push-gate
+        智析平台 · hq-push-gate
       </Typography.Title>
       <Typography.Paragraph style={{ color: "rgba(255,255,255,0.75)", marginBottom: 32 }}>
         多市场行情 · 条件预警 · 实时推送
@@ -81,11 +83,23 @@ export function LoginPage() {
   );
 }
 
-function AuthForm({ submitting, onFinish }: { submitting: boolean; onFinish: (v: SubmitPayload) => void }) {
+function AuthForm({
+  captchaNonce,
+  submitting,
+  onFinish,
+}: {
+  captchaNonce: number;
+  submitting: boolean;
+  onFinish: (v: SubmitPayload) => void;
+}) {
   const notify = useNotify();
   const siteKey = getTurnstileSiteKey();
   const [captchaToken, setCaptchaToken] = useState("");
   const handleCaptchaError = useCallback(() => setCaptchaToken(""), []);
+
+  useEffect(() => {
+    if (captchaNonce > 0) setCaptchaToken("");
+  }, [captchaNonce]);
 
   const submit = (values: Credentials) => {
     if (siteKey && !captchaToken) {
@@ -105,7 +119,12 @@ function AuthForm({ submitting, onFinish }: { submitting: boolean; onFinish: (v:
       </Form.Item>
       {siteKey && (
         <Form.Item>
-          <TurnstileWidget siteKey={siteKey} onToken={setCaptchaToken} onError={handleCaptchaError} />
+          <TurnstileWidget
+            key={captchaNonce}
+            siteKey={siteKey}
+            onToken={setCaptchaToken}
+            onError={handleCaptchaError}
+          />
         </Form.Item>
       )}
       <Button type="primary" htmlType="submit" block size="large" loading={submitting}>

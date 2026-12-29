@@ -84,13 +84,6 @@ export const useDeveloperConfig = () =>
     retry: false,
   });
 
-export const useMyPlan = () =>
-  useQuery({
-    queryKey: queryKeys.mePlan(),
-    queryFn: ({ signal }) => api.getPlan({ signal }),
-    retry: false,
-  });
-
 export const useCreateDeveloperConfig = () =>
   useInvalidatingMutation(
     ({ pushMode, hookUrl }: { pushMode: "ws" | "webhook"; hookUrl: string }) =>
@@ -109,9 +102,3 @@ export const useUpdateDeveloperPush = () =>
   );
 
 export const useTestDeveloperHook = () => useMutation({ mutationFn: () => api.testDeveloperHook() });
-
-export const useUpdateWebhookBindings = () =>
-  useInvalidatingMutation(
-    (body: { dingtalk?: string; feishu?: string; channelDefault?: string }) => api.updateWebhookBindings(body),
-    [queryKeys.mePlan()],
-  );

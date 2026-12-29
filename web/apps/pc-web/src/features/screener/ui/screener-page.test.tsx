@@ -49,6 +49,18 @@ const ROW: AIScreenSymbol = {
   hit_reason: "涨幅 ≥ 3%",
 };
 
+const BASE_SUMMARY = {
+  total: 2,
+  avg_pct: 2.1,
+  up_count: 2,
+  down_count: 0,
+  total_amount: 168800000,
+  top_gainer: { symbol: "600519", name: "贵州茅台", pct: 3.25 },
+  top_industries: [{ name: "白酒", count: 1 }],
+  highlights: ["白酒板块领涨"],
+  disclaimer: "仅为客观统计，不构成投资建议",
+};
+
 function makeResult(overrides: Partial<AIQueryResp> = {}): AIQueryResp {
   return {
     condition: { type: "PCT_CHANGE", threshold: 3, direction: "up" },
@@ -56,17 +68,7 @@ function makeResult(overrides: Partial<AIQueryResp> = {}): AIQueryResp {
     sort_by: "pct_desc",
     market: "A_SHARE",
     symbols: [ROW],
-    summary: {
-      total: 2,
-      avg_pct: 2.1,
-      up_count: 2,
-      down_count: 0,
-      total_amount: 168800000,
-      top_gainer: { symbol: "600519", name: "贵州茅台", pct: 3.25 },
-      top_industries: [{ name: "白酒", count: 1 }],
-      highlights: ["白酒板块领涨"],
-      disclaimer: "仅为客观统计，不构成投资建议",
-    },
+    summary: BASE_SUMMARY,
     condition_version: 2,
     ...overrides,
   };
@@ -87,7 +89,7 @@ function renderPage() {
   );
 }
 
-describe("ScreenerPage 选股工作台跃迁", () => {
+describe("ScreenerPage 选股工作台", () => {
   beforeEach(() => {
     localStorage.clear();
     watchlistStore.setState({
@@ -116,6 +118,7 @@ describe("ScreenerPage 选股工作台跃迁", () => {
       },
     });
     vi.spyOn(api, "aiMeta").mockResolvedValue(META);
+    vi.spyOn(api, "listHookEndpoints").mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -128,7 +131,7 @@ describe("ScreenerPage 选股工作台跃迁", () => {
     const second = makeResult({
       filters: { exclude_st: true, boards: ["MAIN"] },
       sort_by: "amount_desc",
-      summary: { ...first.summary!, total: 5, avg_pct: 4.2 },
+      summary: { ...BASE_SUMMARY, total: 5, avg_pct: 4.2 },
     });
     const chatSpy = vi.spyOn(api, "aiChat").mockResolvedValueOnce(first).mockResolvedValueOnce(second);
     const freqSpy = vi.spyOn(api, "aiPreviewFrequency").mockResolvedValue({

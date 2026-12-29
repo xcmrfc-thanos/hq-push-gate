@@ -1,5 +1,5 @@
 import { type CondNode, SCREENER_TEMPLATES, type ScreenerTemplate, type ScreenFilters } from "@hq/shared";
-import { Button, Card, Empty, Input, Space, Tag, Typography } from "antd";
+import { Button, Card, Empty, Input, Space, Tag, Typography, theme } from "antd";
 import { useState } from "react";
 import { addFavorite, loadFavorites, persistFavorites, removeFavorite, type ScreenerFavorite } from "../lib/favorites";
 
@@ -11,7 +11,7 @@ export interface ScreenerTemplatePayload {
 }
 
 export interface TemplateGalleryProps {
-  /** 当前工作台状态：有 cond 时才允许收藏为「我的方案」 */
+  /** 当前工作台状态：存在有效条件时允许收藏为「我的方案」 */
   current?: {
     condition: CondNode;
     filters: ScreenFilters;
@@ -38,13 +38,18 @@ function applyFavorite(favorite: ScreenerFavorite): ScreenerTemplatePayload {
   };
 }
 
-/**
- * 8 套精选模板库（@hq/shared SCREENER_TEMPLATES）+ 我的收藏方案（localStorage 持久化，一键复跑）。
- */
+/** 精选选股模板库与本机收藏方案（使用 AntD 主题令牌适配明暗双主题）。 */
 export function TemplateGallery({ current, onApply }: TemplateGalleryProps) {
+  const { token } = theme.useToken();
   const [favorites, setFavorites] = useState<ScreenerFavorite[]>(() => loadFavorites());
   const [favName, setFavName] = useState("");
   const [expanded, setExpanded] = useState(true);
+
+  const itemStyle = {
+    border: `1px solid ${token.colorBorderSecondary}`,
+    borderRadius: 6,
+    padding: "4px 8px",
+  };
 
   const saveCurrent = () => {
     if (!current) return;
@@ -63,10 +68,6 @@ export function TemplateGallery({ current, onApply }: TemplateGalleryProps) {
     const next = removeFavorite(favorites, id);
     setFavorites(next);
     persistFavorites(next);
-  };
-
-  const applyFavoriteItem = (item: ScreenerFavorite) => {
-    onApply(applyFavorite(item));
   };
 
   return (
@@ -97,16 +98,7 @@ export function TemplateGallery({ current, onApply }: TemplateGalleryProps) {
         <Space orientation="vertical" size={10} style={{ width: "100%" }}>
           <Space wrap size={8}>
             {SCREENER_TEMPLATES.map((template) => (
-              <Space
-                key={template.id}
-                size={4}
-                style={{
-                  border: "1px solid #f0f0f0",
-                  borderRadius: 6,
-                  padding: "4px 8px",
-                  maxWidth: 360,
-                }}
-              >
+              <Space key={template.id} size={4} style={{ ...itemStyle, maxWidth: 360 }}>
                 <Tag color="blue" style={{ marginInlineEnd: 0 }}>
                   {template.category}
                 </Tag>
@@ -156,11 +148,7 @@ export function TemplateGallery({ current, onApply }: TemplateGalleryProps) {
           ) : (
             <Space wrap size={8}>
               {favorites.map((fav) => (
-                <Space
-                  key={fav.id}
-                  size={4}
-                  style={{ border: "1px solid #f0f0f0", borderRadius: 6, padding: "4px 8px" }}
-                >
+                <Space key={fav.id} size={4} style={itemStyle}>
                   <Tag color="gold" style={{ marginInlineEnd: 0 }}>
                     收藏
                   </Tag>
@@ -169,7 +157,7 @@ export function TemplateGallery({ current, onApply }: TemplateGalleryProps) {
                     size="small"
                     type="link"
                     aria-label={`复跑收藏 ${fav.name}`}
-                    onClick={() => applyFavoriteItem(fav)}
+                    onClick={() => onApply(applyFavorite(fav))}
                   >
                     一键复跑
                   </Button>

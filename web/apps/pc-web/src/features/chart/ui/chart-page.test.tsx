@@ -1,10 +1,12 @@
 import type { AlertRule, KlineBar } from "@hq/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App as AntdApp } from "antd";
+import type { KLineData } from "klinecharts";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/shared/api";
+import { dispatchKlineFrame } from "../model/use-kline-stream";
 import { ChartPage } from "./chart-page";
 
 const { chartMock, initMock, disposeMock } = vi.hoisted(() => {
@@ -40,7 +42,7 @@ function renderPage() {
 
 const bars: KlineBar[] = [{ t: 1_700_000_040_000, o: 10, h: 10.5, l: 9.8, c: 10.25, v: 1000 }];
 
-describe("ChartPage 叠加指标、预警横线与快捷建预警", () => {
+describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭合帧", () => {
   beforeEach(() => {
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
@@ -121,7 +123,7 @@ describe("ChartPage 叠加指标、预警横线与快捷建预警", () => {
     expect(screen.getByText("低于 11.2")).toBeTruthy();
   });
 
-  it("按当前价与按价格线快捷建预警均直接调用 api.createRule（方向与阈值正确）", async () => {
+  it("按当前价与按价格线快捷建预警，且拖拽平移不误触点图取价", async () => {
     const createSpy = vi.spyOn(api, "createRule").mockImplementation(async (rule: AlertRule) => rule);
     renderPage();
 
@@ -139,11 +141,20 @@ describe("ChartPage 叠加指标、预警横线与快捷建预警", () => {
       }),
     );
 
+    // 拖拽平移（位移 > 5px）不触发取价
+    const chartBox = screen.getByTitle("点击图表可取价格线");
+    chartMock.convertFromPixel.mockReturnValue([{ value: 8.88 }]);
+    fireEvent.mouseDown(chartBox, { clientX: 100, clientY: 100 });
+    fireEvent.click(chartBox, { clientX: 140, clientY: 100 });
+    const priceInput = screen.getByLabelText("价格线价格") as HTMLInputElement;
+    expect(priceInput.value).toBe("");
+
+    // 原地点击触发取价并提交
     fireEvent.click(screen.getByText("价格低于"));
     chartMock.convertFromPixel.mockReturnValue([{ value: 9.876 }]);
-    fireEvent.click(screen.getByTitle("点击图表可取价格线"));
-    const priceInput = screen.getByLabelText("价格线价格");
-    await waitFor(() => expect((priceInput as HTMLInputElement).value).toBe("9.88"));
+    fireEvent.mouseDown(chartBox, { clientX: 100, clientY: 100 });
+    fireEvent.click(chartBox, { clientX: 101, clientY: 101 });
+    await waitFor(() => expect(priceInput.value).toBe("9.88"));
     fireEvent.click(screen.getByRole("button", { name: "按价格线建预警" }));
     await waitFor(() =>
       expect(createSpy).toHaveBeenCalledWith(
@@ -154,5 +165,68 @@ describe("ChartPage 叠加指标、预警横线与快捷建预警", () => {
         }),
       ),
     );
+  });
+
+  it("接收匹配标的与周期的 onKline 闭合帧并增量推送至图表，忽略其它周期/标的", async () => {
+    const barCallback = vi.fn<(bar: KLineData) => void>();
+    chartMock.setDataLoader.mockImplementation(
+      (loader: { subscribeBar?: (opts: { callback: (bar: KLineData) => void }) => void }) => {
+        loader.subscribeBar?.({ callback: barCallback });
+      },
+    );
+
+    renderPage();
+    await waitFor(() => expect(chartMock.setDataLoader).toHaveBeenCalled());
+
+    act(() => {
+      // 不匹配的周期（5m）与不匹配的标的应被过滤
+      dispatchKlineFrame({
+        symbol: "A_SHARE:600000",
+        period: 5,
+        begin_ts: 1_700_000_100_000,
+        open: 10,
+        high: 11,
+        low: 9,
+        close: 10.5,
+        volume: 500,
+        amount: 5250,
+      });
+      dispatchKlineFrame({
+        symbol: "A_SHARE:600519",
+        period: 1,
+        begin_ts: 1_700_000_100_000,
+        open: 1600,
+        high: 1610,
+        low: 1590,
+        close: 1605,
+        volume: 500,
+        amount: 800000,
+      });
+    });
+    expect(barCallback).not.toHaveBeenCalled();
+
+    act(() => {
+      dispatchKlineFrame({
+        symbol: "A_SHARE:600000",
+        period: 1,
+        begin_ts: 1_700_000_100_000,
+        open: 10.25,
+        high: 10.9,
+        low: 10.2,
+        close: 10.8,
+        volume: 2200,
+        amount: 23500,
+      });
+    });
+
+    expect(barCallback).toHaveBeenCalledWith({
+      timestamp: 1_700_000_100_000,
+      open: 10.25,
+      high: 10.9,
+      low: 10.2,
+      close: 10.8,
+      volume: 2200,
+      turnover: 23500,
+    });
   });
 });

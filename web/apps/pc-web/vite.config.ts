@@ -6,13 +6,14 @@ const src = fileURLToPath(new URL("./src", import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
-  // 分层别名（openmodel 口径）：只允许 @/app/*、@/features/*、@/shared/*
+  // 分层别名：只允许 @/app/*、@/features/*、@/shared/*
   resolve: { alias: [{ find: /^@\/(app|features|shared)\//, replacement: `${src}/$1/` }] },
   server: {
     port: 23031,
     proxy: {
-      // 开发期直连各服务（生产由 APISIX 统一路由，见 deploy/apisix/apisix.yaml；端口规划见 deploy/docker-compose.yml 头注释）
+      // 开发期直连各服务（生产由 APISIX 统一路由）
       "/api/v1/ai": { target: "http://localhost:23041", changeOrigin: true }, // ai-query 独立端口，须排在 /api 之前
+      "/api/v1/rum": { target: "http://localhost:23043", changeOrigin: true }, // rum-collector 独立端口，须排在 /api 之前
       "/api": { target: "http://localhost:23026", changeOrigin: true },
       "/ws": { target: "ws://localhost:23024", ws: true },
     },

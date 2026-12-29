@@ -16,16 +16,9 @@ export interface MarketSortableRow {
   quote: QuotePush | undefined;
 }
 
-type QuoteWithAmount = QuotePush & { amount?: number };
-
-/**
- * 成交额：优先取行情对象上若存在的 amount，缺失时用 last * vol 估算
- * （WS 推送契约仅含 symbol/last/pct/vol/ts，前端做兜底排序指标）。
- */
+/** 估算成交额：基于实时行情 last * vol 计算，供列表展示与前端排序使用。 */
 export function quoteAmount(quote: QuotePush | undefined): number | undefined {
   if (!quote) return undefined;
-  const raw = (quote as QuoteWithAmount).amount;
-  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
   if (!Number.isFinite(quote.last) || !Number.isFinite(quote.vol)) return undefined;
   return quote.last * quote.vol;
 }

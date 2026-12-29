@@ -1,5 +1,5 @@
 import type { PlanView } from "@hq/api-client";
-import { queryKeys } from "@hq/web-core";
+import { downloadTextFile, queryKeys } from "@hq/web-core";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Descriptions, Form, Input, Modal, Space, Typography } from "antd";
 import { useState } from "react";
@@ -7,39 +7,14 @@ import { useNavigate } from "react-router-dom";
 import { api, queryClient, session } from "@/shared/api";
 import { useNotify } from "@/shared/ui/notify";
 
-/** 到期时间兼容秒/毫秒时间戳与 ISO 字符串；空值视为未设置。 */
+/** 格式化到期时间：统一按 ISO 时间串或毫秒时间戳解析，空值显示“未设置”。 */
 export function formatExpireTime(value: PlanView["expireTime"]): string {
   if (value === null || value === undefined || value === "") return "未设置";
-  if (typeof value === "number") {
-    const d = new Date(value < 1e12 ? value * 1000 : value);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
-  }
-  const asNumber = Number(value);
-  if (Number.isFinite(asNumber)) {
-    const d = new Date(asNumber < 1e12 ? asNumber * 1000 : asNumber);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
-  }
-  const d = new Date(value);
+  const d = typeof value === "number" ? new Date(value) : new Date(value);
   return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
 }
 
-function downloadJson(filename: string, data: unknown): void {
-  const json = JSON.stringify(data, null, 2);
-  const blob = new Blob([json], { type: "application/json" });
-  const href =
-    typeof URL.createObjectURL === "function"
-      ? URL.createObjectURL(blob)
-      : `data:application/json;charset=utf-8,${encodeURIComponent(json)}`;
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  if (typeof URL.revokeObjectURL === "function" && href.startsWith("blob:")) URL.revokeObjectURL(href);
-}
-
-/** 个人中心：套餐配额/到期、邮箱与手机绑定、个人数据导出与注销账号。 */
+/** 个人中心：套餐配额与到期时间、邮箱/手机绑定、个人数据导出与注销账号。 */
 export function AccountPage() {
   const nav = useNavigate();
   const notify = useNotify();
@@ -68,7 +43,11 @@ export function AccountPage() {
   const exportData = useMutation({
     mutationFn: () => api.exportMyData(),
     onSuccess: (data) => {
-      downloadJson(`hq-my-data-${userId ?? "me"}.json`, data);
+      downloadTextFile(
+        `hq-my-data-${userId ?? "me"}.json`,
+        JSON.stringify(data, null, 2),
+        "application/json;charset=utf-8",
+      );
       notify.success("个人数据已导出");
     },
     onError: (e) => notify.error(e),
@@ -78,6 +57,7 @@ export function AccountPage() {
     mutationFn: (pwd: string) => api.deleteAccount(pwd),
     onSuccess: () => {
       setDeleteOpen(false);
+      setPassword("");
       session.getState().clear();
       queryClient.clear();
       notify.success("账号已注销");
@@ -85,6 +65,11 @@ export function AccountPage() {
     },
     onError: (e) => notify.error(e),
   });
+
+  const closeDeleteModal = () => {
+    setDeleteOpen(false);
+    setPassword("");
+  };
 
   const confirmDelete = () => {
     if (!password.trim()) {
@@ -103,7 +88,7 @@ export function AccountPage() {
       </Typography.Title>
 
       <Card title="当前套餐与配额" loading={plan.isLoading}>
-        {plan.isError && <Alert type="error" showIcon message="套餐信息加载失败" style={{ marginBottom: 16 }} />}
+        {plan.isError && <Alert type="error" showIcon title="套餐信息加载失败" style={{ marginBottom: 16 }} />}
         <Descriptions size="small" column={2} bordered>
           <Descriptions.Item label="套餐类型">{view?.planType || "free"}</Descriptions.Item>
           <Descriptions.Item label="到期时间">{formatExpireTime(view?.expireTime)}</Descriptions.Item>
@@ -173,7 +158,7 @@ export function AccountPage() {
         okButtonProps={{ danger: true }}
         confirmLoading={deleteAccount.isPending}
         onOk={confirmDelete}
-        onCancel={() => setDeleteOpen(false)}
+        onCancel={closeDeleteModal}
       >
         <Space orientation="vertical" style={{ width: "100%" }}>
           <Typography.Paragraph>此操作不可撤销。请输入当前密码进行二次确认：</Typography.Paragraph>

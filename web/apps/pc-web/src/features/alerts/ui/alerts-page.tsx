@@ -4,8 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { realtime, useUnreadAlertCount } from "@/shared/api";
 
 /**
- * 告警中心。送达 ACK 由实时层在收到时自动回执（docs/04 §7-2）；本页的「已读」只是本地阅读状态，
- * 与服务端投递状态无关，因此这里不调用 ACK 接口。
+ * 告警中心。送达回执由实时层在收到时自动发送；本页的「已读」仅表示本地阅读状态，
+ * 与服务端投递状态解耦。
  */
 export function AlertsPage() {
   const nav = useNavigate();
@@ -14,7 +14,7 @@ export function AlertsPage() {
 
   const open = (a: AlertItem) => {
     realtime.markRead([a.deliveryId]);
-    nav(`/chart?symbol=${a.symbol}`);
+    nav(`/chart?symbol=${encodeURIComponent(a.symbol)}`);
   };
 
   return (

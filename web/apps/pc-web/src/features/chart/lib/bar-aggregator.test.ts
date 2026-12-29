@@ -47,4 +47,54 @@ describe("MinuteBarAggregator", () => {
     const next = agg.apply({ last: 12, vol: 180, ts: bucket + bucketMs });
     expect(next).toMatchObject({ timestamp: bucket + bucketMs, open: 12, volume: 30 });
   });
+
+  it("applyKline 权威覆盖同时间戳闭合 bar、追加新闭合 bar 并按时间序修正早先 bar", () => {
+    const agg = new MinuteBarAggregator();
+    agg.seed([{ timestamp: t0, open: 10, high: 10.5, low: 9.8, close: 10.2, volume: 100 }]);
+
+    // 覆盖最新一根 bar
+    const overwrite = agg.applyKline({
+      symbol: "A_SHARE:600000",
+      period: 1,
+      begin_ts: t0,
+      open: 10,
+      high: 10.8,
+      low: 9.7,
+      close: 10.6,
+      volume: 150,
+      amount: 1560,
+    });
+    expect(overwrite.isLatest).toBe(true);
+    expect(overwrite.bar).toMatchObject({ timestamp: t0, high: 10.8, close: 10.6, volume: 150, turnover: 1560 });
+
+    // 追加下一分钟闭合 bar
+    const appended = agg.applyKline({
+      symbol: "A_SHARE:600000",
+      period: 1,
+      begin_ts: t0 + 60_000,
+      open: 10.6,
+      high: 11,
+      low: 10.5,
+      close: 10.9,
+      volume: 200,
+      amount: 2150,
+    });
+    expect(appended.isLatest).toBe(true);
+    expect(agg.snapshot().map((b) => b.timestamp)).toEqual([t0, t0 + 60_000]);
+
+    // 修正早先 bar（非最新）
+    const earlier = agg.applyKline({
+      symbol: "A_SHARE:600000",
+      period: 1,
+      begin_ts: t0,
+      open: 10,
+      high: 10.9,
+      low: 9.7,
+      close: 10.7,
+      volume: 160,
+      amount: 1660,
+    });
+    expect(earlier.isLatest).toBe(false);
+    expect(agg.snapshot()[0]?.close).toBe(10.7);
+  });
 });

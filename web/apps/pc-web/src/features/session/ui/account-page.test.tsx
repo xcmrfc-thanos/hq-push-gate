@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { App as AntdApp } from "antd";
+import { App as AntdApp, ConfigProvider } from "antd";
+import zhCN from "antd/locale/zh_CN";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient } from "@/shared/api";
@@ -10,21 +11,25 @@ function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <AntdApp>
-        <MemoryRouter>
-          <AccountPage />
-        </MemoryRouter>
-      </AntdApp>
+      <ConfigProvider locale={zhCN}>
+        <AntdApp>
+          <MemoryRouter>
+            <AccountPage />
+          </MemoryRouter>
+        </AntdApp>
+      </ConfigProvider>
     </QueryClientProvider>,
   );
 }
 
 describe("formatExpireTime", () => {
-  it("兼容毫秒/秒时间戳与空值", () => {
+  it("按 ISO 字符串或毫秒时间戳格式化，空值返回未设置", () => {
     expect(formatExpireTime(null)).toBe("未设置");
-    expect(formatExpireTime(0)).not.toBe("未设置");
-    const ms = 1_800_000_000_000;
-    expect(formatExpireTime(ms)).toBe(formatExpireTime(ms / 1000));
+    expect(formatExpireTime(undefined)).toBe("未设置");
+    expect(formatExpireTime("")).toBe("未设置");
+    const iso = "2027-01-15T08:00:00.000Z";
+    const ms = Date.parse(iso);
+    expect(formatExpireTime(ms)).toBe(formatExpireTime(iso));
   });
 });
 
@@ -50,10 +55,10 @@ describe("AccountPage", () => {
     vi.restoreAllMocks();
   });
 
-  it("展示套餐配额并支持导出数据与注销账号", async () => {
+  it("展示套餐配额、支持导出数据，取消注销清空密码后再确认注销", async () => {
     const planSpy = vi.spyOn(api, "getPlan").mockResolvedValue({
       planType: "vip1",
-      expireTime: 1_800_000_000_000,
+      expireTime: "2027-01-15T08:00:00.000Z",
       h5MaxSub: 10,
       apiMaxSub: 5,
       allowSms: true,
@@ -74,9 +79,18 @@ describe("AccountPage", () => {
     await waitFor(() => expect(exportSpy).toHaveBeenCalled());
     await waitFor(() => expect(screen.getByText("个人数据已导出")).toBeTruthy());
 
+    // 打开注销弹窗输入密码后点击取消，再次打开应清空密码
     fireEvent.click(screen.getByRole("button", { name: "注销账号" }));
-    const pwd = await screen.findByPlaceholderText("当前密码");
-    fireEvent.change(pwd, { target: { value: "secret1" } });
+    const pwdInput = (await screen.findByPlaceholderText("当前密码")) as HTMLInputElement;
+    fireEvent.change(pwdInput, { target: { value: "temp-pwd" } });
+    expect(pwdInput.value).toBe("temp-pwd");
+    fireEvent.click(screen.getByRole("button", { name: /取\s*消/ }));
+
+    fireEvent.click(screen.getByRole("button", { name: "注销账号" }));
+    const reopenedPwd = (await screen.findByPlaceholderText("当前密码")) as HTMLInputElement;
+    expect(reopenedPwd.value).toBe("");
+
+    fireEvent.change(reopenedPwd, { target: { value: "secret1" } });
     fireEvent.click(screen.getByRole("button", { name: "确认注销" }));
     await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith("secret1"));
   });

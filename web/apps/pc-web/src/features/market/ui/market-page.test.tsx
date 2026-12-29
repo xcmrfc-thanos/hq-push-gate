@@ -6,13 +6,14 @@ import { App as AntdApp } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockQuotes, mockRealtimeState } = vi.hoisted(() => ({
+const { mockQuotes, mockRealtimeState, searchQuotesMock } = vi.hoisted(() => ({
   mockQuotes: {} as Record<string, QuotePush | undefined>,
   mockRealtimeState: { connection: "open", lastRttMs: 42 },
+  searchQuotesMock: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/shared/api", () => ({
-  api: { searchQuotes: vi.fn().mockResolvedValue([]) },
+  api: { searchQuotes: searchQuotesMock },
   realtime: {
     store: (selector: (state: { connection: string; lastRttMs: number | null }) => unknown) =>
       selector(mockRealtimeState),
@@ -43,12 +44,13 @@ function resetWatchlist(symbols: string[]) {
   });
 }
 
-describe("MarketPage 自选分组与 WS 徽章", () => {
+describe("MarketPage 自选分组、防抖搜索与 WS 徽章", () => {
   beforeEach(() => {
     localStorage.clear();
     for (const key of Object.keys(mockQuotes)) delete mockQuotes[key];
     mockRealtimeState.connection = "open";
     mockRealtimeState.lastRttMs = 42;
+    searchQuotesMock.mockResolvedValue([]);
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -123,7 +125,9 @@ describe("MarketPage 自选分组与 WS 徽章", () => {
     renderPage();
 
     const checkboxes = screen.getAllByRole("checkbox");
-    fireEvent.click(checkboxes[1]!);
+    const firstRowCheckbox = checkboxes[1];
+    expect(firstRowCheckbox).toBeDefined();
+    if (firstRowCheckbox) fireEvent.click(firstRowCheckbox);
     const batchButton = await screen.findByRole("button", { name: /批量移除（1）/ });
     fireEvent.click(batchButton);
 
@@ -150,5 +154,20 @@ describe("MarketPage 自选分组与 WS 徽章", () => {
         .filter((text) => text === "600000" || text === "600001");
       expect(codes).toEqual(["600001", "600000"]);
     });
+  });
+
+  it("搜索输入防抖后调用 searchQuotes 并支持使用规范化标的键加自选", async () => {
+    searchQuotesMock.mockResolvedValue([{ symbol: "600519", name: "贵州茅台", market: "A_SHARE" }]);
+    resetWatchlist([]);
+    renderPage();
+
+    const input = screen.getByLabelText("搜索标的");
+    fireEvent.change(input, { target: { value: "600519" } });
+    expect(searchQuotesMock).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(searchQuotesMock).toHaveBeenCalledWith("600519", "A_SHARE", expect.any(Object)));
+    expect(await screen.findByText("贵州茅台")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "加自选" }));
+    expect(watchlistStore.getState().groups[0]?.symbols).toContain("A_SHARE:600519");
   });
 });

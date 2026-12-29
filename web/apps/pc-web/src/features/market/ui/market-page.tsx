@@ -1,14 +1,13 @@
 import { fmtVol, MARKET_LABELS, MARKETS, type Market, type QuotePush, splitSymbol } from "@hq/shared";
-import { DEFAULT_WATCHLIST_GROUP_ID, errorMessage, useWatchlistStore } from "@hq/web-core";
+import { DEFAULT_WATCHLIST_GROUP_ID, PctText, useDebounce, useWatchlistStore } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, Button, Card, Empty, Input, List, Select, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Button, Card, Empty, Input, Select, Space, Table, Tabs, Tag, Typography } from "antd";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, useQuoteSubscription, useQuotes } from "@/shared/api";
-import { PctText } from "@/shared/ui/pct-text";
 import { MARKET_SORT_OPTIONS, type MarketSortKey, quoteAmount, sortMarketRows } from "../lib/market-sort";
-import { searchItemKey } from "../lib/watchlist";
 import { PriceCell } from "./price-cell";
+import { SymbolSearchPanel } from "./symbol-search-panel";
 import { MarketWsBadge } from "./ws-latency-badge";
 
 interface Row {
@@ -18,7 +17,7 @@ interface Row {
   quote: QuotePush | undefined;
 }
 
-/** 实时行情：统一 watchlistStore 分组自选 + 实时订阅（实时层负责 REST 快照兜底 + 重连恢复，docs/04 §7-3）。 */
+/** 实时行情页：统一自选分组与实时订阅，由实时层负责快照兜底与断线重连恢复。 */
 export function MarketPage() {
   const nav = useNavigate();
   const [market, setMarket] = useState<Market>("A_SHARE");
@@ -26,7 +25,7 @@ export function MarketPage() {
   const [sortKey, setSortKey] = useState<MarketSortKey>("default");
   const [newGroupName, setNewGroupName] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
-  const q = keyword.trim();
+  const debouncedQuery = useDebounce(keyword.trim(), 250);
 
   const groups = useWatchlistStore((s) => s.groups);
   const activeGroupId = useWatchlistStore((s) => s.activeGroupId);
@@ -47,9 +46,9 @@ export function MarketPage() {
   }, [symbols]);
 
   const search = useQuery({
-    queryKey: ["quote", "search", market, q],
-    queryFn: () => api.searchQuotes(q, market),
-    enabled: q.length > 0,
+    queryKey: ["quote", "search", market, debouncedQuery],
+    queryFn: ({ signal }) => api.searchQuotes(debouncedQuery, market, { signal }),
+    enabled: debouncedQuery.length > 0,
     staleTime: 10_000,
   });
 
@@ -65,7 +64,8 @@ export function MarketPage() {
   );
   const sortedRows = useMemo(() => sortMarketRows(rows, sortKey), [rows, sortKey]);
   const currentSymbols = useMemo(() => new Set(symbols), [symbols]);
-  const results = search.data ?? [];
+
+  const openChart = (key: string) => nav(`/chart?symbol=${encodeURIComponent(key)}`);
 
   const onAddWatch = (key: string) => {
     if (!key || !activeGroup) return;
@@ -126,63 +126,18 @@ export function MarketPage() {
           style={{ maxWidth: 360 }}
         />
 
-        {q.length > 0 && (
-          <Card size="small" title={`搜索结果（${results.length}）`}>
-            {search.isError ? (
-              <Alert
-                type="warning"
-                showIcon
-                title={`搜索失败：${errorMessage(search.error)}`}
-                action={
-                  <Button size="small" onClick={() => void search.refetch()}>
-                    重试
-                  </Button>
-                }
-              />
-            ) : search.isPending ? (
-              <Typography.Text type="secondary">搜索中…</Typography.Text>
-            ) : results.length === 0 ? (
-              <Typography.Text type="secondary">未找到匹配标的</Typography.Text>
-            ) : (
-              <List
-                size="small"
-                dataSource={results}
-                renderItem={(item) => {
-                  const key = searchItemKey(item, market);
-                  const parsed = splitSymbol(key);
-                  const itemMarket = parsed.market as Market;
-                  const itemCode = parsed.symbol || item.code || item.symbol;
-                  const added = !!key && currentSymbols.has(key);
-                  return (
-                    <List.Item
-                      actions={[
-                        <Button key="add" size="small" disabled={!key || added} onClick={() => onAddWatch(key)}>
-                          {added ? "已自选" : "加自选"}
-                        </Button>,
-                        <Button
-                          key="chart"
-                          size="small"
-                          type="link"
-                          disabled={!key}
-                          onClick={() => nav(`/chart?symbol=${key}`)}
-                        >
-                          查看行情
-                        </Button>,
-                      ]}
-                    >
-                      <Space size={8} wrap>
-                        <Typography.Text strong>{itemCode || "—"}</Typography.Text>
-                        {item.name && <Typography.Text>{item.name}</Typography.Text>}
-                        <Tag style={{ marginInlineEnd: 0 }}>
-                          {MARKET_LABELS[itemMarket] ?? (parsed.market || market)}
-                        </Tag>
-                      </Space>
-                    </List.Item>
-                  );
-                }}
-              />
-            )}
-          </Card>
+        {debouncedQuery.length > 0 && (
+          <SymbolSearchPanel
+            market={market}
+            results={search.data ?? []}
+            isPending={search.isPending}
+            isError={search.isError}
+            error={search.error}
+            currentSymbols={currentSymbols}
+            onRetry={() => void search.refetch()}
+            onAddWatch={onAddWatch}
+            onOpenChart={openChart}
+          />
         )}
 
         <Tabs
@@ -259,7 +214,7 @@ export function MarketPage() {
               title: "代码",
               dataIndex: "code",
               render: (code: string, r) => (
-                <Button type="link" style={{ paddingInline: 0 }} onClick={() => nav(`/chart?symbol=${r.key}`)}>
+                <Button type="link" style={{ paddingInline: 0 }} onClick={() => openChart(r.key)}>
                   {code}
                 </Button>
               ),

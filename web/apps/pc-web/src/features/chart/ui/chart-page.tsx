@@ -1,22 +1,10 @@
+import type { KlinePush } from "@hq/api-client";
 import { type AlertRule, DEMO_SYMBOLS, joinSymbol, MARKET_COLORS, splitSymbol } from "@hq/shared";
 import { errorMessage, klineQuery, queryKeys, rulesQuery, useInvalidatingMutation } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
-import {
-  Alert,
-  Button,
-  Card,
-  Checkbox,
-  InputNumber,
-  Segmented,
-  Select,
-  Space,
-  Spin,
-  Tag,
-  Typography,
-  theme,
-} from "antd";
+import { Alert, Button, Card, Checkbox, Segmented, Select, Space, Spin, Tag, Typography, theme } from "antd";
 import { type Chart, dispose, init, type KLineData } from "klinecharts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useThemeMode } from "@/features/preferences";
 import { api, useQuote, useQuoteSubscription } from "@/shared/api";
@@ -35,7 +23,6 @@ import {
 } from "../lib/indicators";
 import { CHART_PERIODS, type ChartPeriodKey, getChartPeriod } from "../lib/periods";
 import {
-  ALERT_DIRECTION_OPTIONS,
   type AlertDirection,
   buildPriceAlertRule,
   extractPriceAlertLines,
@@ -43,40 +30,28 @@ import {
   PRICE_ALERT_OVERLAY_GROUP,
   type PriceAlertLine,
 } from "../lib/price-lines";
+import { useKlineStream } from "../model/use-kline-stream";
+import { QuickAlertBar } from "./quick-alert-bar";
 
 const SYMBOL_OPTIONS = DEMO_SYMBOLS.map((s) => ({ value: joinSymbol("A_SHARE", s), label: s }));
+/** 拖拽判定位移阈值（像素）：超过该位移视为拖动平移图表，不触发点击取价。 */
+const DRAG_THRESHOLD_PX = 5;
 
 function alertColor(direction: PriceAlertLine["direction"]): string {
-  switch (direction) {
-    case "above":
-    case "range_high":
-      return MARKET_COLORS.up;
-    case "below":
-    case "range_low":
-      return MARKET_COLORS.down;
-  }
+  return direction === "above" || direction === "range_high" ? MARKET_COLORS.up : MARKET_COLORS.down;
 }
 
 function alertTagColor(direction: PriceAlertLine["direction"]): string {
-  switch (direction) {
-    case "above":
-    case "range_high":
-      return "red";
-    case "below":
-    case "range_low":
-      return "green";
-  }
+  return direction === "above" || direction === "range_high" ? "red" : "green";
 }
 
-/** 点击图表取价：按当前 y 像素反算价格（分位精度随价位自适应）。 */
 function roundClickedPrice(value: number): number {
   return Number(value.toFixed(value >= 1 ? 2 : 6));
 }
 
 /**
- * K线页：历史首屏走 /quote/kline（按所选周期取历史），实时增量由 WS 行情在客户端按周期聚合。
- * 标的以 URL ?symbol= 为唯一来源（从行情/选股页跳转、刷新、分享链接一致）。
- * klinecharts v10 需 setPeriod + setSymbol + setDataLoader 齐备才会 getBars。
+ * K 线页：历史首屏走 REST `/quote/kline`，实时增量由 WS tick 聚合与 `onKline` 闭合帧双重校准。
+ * 标的以 URL `?symbol=` 为唯一来源；拖拽平移不误触点图取价。
  */
 export function ChartPage() {
   const [params, setParams] = useSearchParams();
@@ -104,7 +79,6 @@ export function ChartPage() {
   const activePriceLines = useMemo(() => extractPriceAlertLines(rules.data, market, code), [rules.data, market, code]);
   const createRule = useInvalidatingMutation((rule: AlertRule) => api.createRule(rule), [queryKeys.rules()]);
 
-  // 图表实例：挂载一次；数据源读当前周期聚合器，subscribeBar 回调供实时增量推送
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -131,7 +105,6 @@ export function ChartPage() {
     chart?.setStyles(chartStyles(mode === "dark", token.colorPrimary));
   }, [chart, mode, token.colorPrimary]);
 
-  // 主图均线开关：按勾选的 MA 周期重建主图 MA 指标（全部关闭时仅移除）。
   useEffect(() => {
     if (!chart) return;
     chart.removeIndicator({ name: "MA", paneId: "candle_pane" });
@@ -139,14 +112,12 @@ export function ChartPage() {
     if (indicator) chart.createIndicator(indicator, false);
   }, [chart, maPeriods]);
 
-  // 副图指标切换：成交量 / MACD / RSI 单选，移除旧副图后新建独立副图。
   useEffect(() => {
     if (!chart) return;
     for (const option of SUB_INDICATORS) chart.removeIndicator({ name: option.value });
     chart.createIndicator(buildSubIndicator(subIndicator), false);
   }, [chart, subIndicator]);
 
-  // 活跃价格类预警 → 主图水平参考线（按 groupId 精确重建，标注阈值与方向）。
   useEffect(() => {
     if (!chart) return;
     chart.removeOverlay({ groupId: PRICE_ALERT_OVERLAY_GROUP });
@@ -157,36 +128,39 @@ export function ChartPage() {
         points: [{ value: line.price }],
         extendData: line.label,
         lock: true,
-        styles: {
-          line: {
-            color: alertColor(line.direction),
-            style: "dashed",
-            size: 1,
-            dashedValue: [6, 4],
-          },
-        },
+        styles: { line: { color: alertColor(line.direction), style: "dashed", size: 1, dashedValue: [6, 4] } },
       });
     }
   }, [chart, activePriceLines]);
 
-  // 点图快捷设预警：点击 K 线容器按 y 像素反算价格，回填快捷预警价格线输入框。
+  // 点击取价：记录按下坐标，位移超过阈值判定为拖拽/平移，忽略随后的 click。
   useEffect(() => {
     const el = containerRef.current;
     if (!chart || !el) return;
+    let downPos: { x: number; y: number } | null = null;
+    const onPointerDown = (event: PointerEvent | globalThis.MouseEvent) => {
+      downPos = { x: event.clientX, y: event.clientY };
+    };
     const onClick = (event: globalThis.MouseEvent) => {
+      const start = downPos;
+      downPos = null;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > DRAG_THRESHOLD_PX) return;
       const rect = el.getBoundingClientRect();
       const point = chart.convertFromPixel([{ x: event.clientX - rect.left, y: event.clientY - rect.top }]);
       const picked = Array.isArray(point) ? point[0] : point;
       const value = Number(picked?.value);
-      if (Number.isFinite(value) && value > 0) {
-        setDraftPrice(roundClickedPrice(value));
-      }
+      if (Number.isFinite(value) && value > 0) setDraftPrice(roundClickedPrice(value));
     };
+    el.addEventListener("pointerdown", onPointerDown);
+    el.addEventListener("mousedown", onPointerDown);
     el.addEventListener("click", onClick);
-    return () => el.removeEventListener("click", onClick);
+    return () => {
+      el.removeEventListener("pointerdown", onPointerDown);
+      el.removeEventListener("mousedown", onPointerDown);
+      el.removeEventListener("click", onClick);
+    };
   }, [chart]);
 
-  // 周期切换：同步图表周期并清空旧周期聚合数据，等待新周期历史到达
   useEffect(() => {
     if (!chart) return;
     chart.setPeriod(period.klinePeriod);
@@ -194,31 +168,38 @@ export function ChartPage() {
     chart.resetData();
   }, [chart, period, aggregator]);
 
-  // 历史：按标的 + 周期缓存的查询（切换标的/周期不会被旧请求的晚到响应覆盖）
   const history = useQuery(klineQuery(api, market, code, period.minutes));
 
-  // 切换标的：清空聚合器（含累计量基准）并立即重置图表，避免新标的 tick 画到旧序列上
   useEffect(() => {
     aggregator.reset();
     chart?.setSymbol({ ticker: symbolKey });
   }, [chart, aggregator, symbolKey]);
 
-  // 历史到达：播种并让图表重新 getBars
   useEffect(() => {
     if (!chart || !history.data) return;
     aggregator.seed(history.data.map(klineBarToData));
     chart.resetData();
   }, [chart, aggregator, history.data]);
 
-  // 实时：仅订阅当前标的的行情（细粒度，其它标的 tick 不触发本组件渲染）
   const subscription = useMemo(() => [symbolKey], [symbolKey]);
   useQuoteSubscription(subscription);
   const quote = useQuote(symbolKey);
+
   useEffect(() => {
     if (!quote) return;
     const bar = aggregator.apply(quote);
     if (bar) barCallback.current?.(bar);
   }, [aggregator, quote]);
+
+  const handleClosedKline = useCallback(
+    (kline: KlinePush) => {
+      const { bar, isLatest } = aggregator.applyKline(kline);
+      if (isLatest) barCallback.current?.(bar);
+      else chart?.resetData();
+    },
+    [aggregator, chart],
+  );
+  useKlineStream(symbolKey, periodKey, period.minutes, handleClosedKline);
 
   const waiting = history.isPending || (history.data?.length === 0 && !quote);
   const lastHistoryClose = history.data?.length ? history.data[history.data.length - 1]?.c : undefined;
@@ -320,43 +301,16 @@ export function ChartPage() {
         <div ref={containerRef} title="点击图表可取价格线" style={{ height: 480, cursor: "crosshair" }} />
       </Spin>
 
-      <Space wrap size={[8, 8]} align="center" style={{ marginTop: 12 }}>
-        <Typography.Text type="secondary">快捷预警</Typography.Text>
-        <Segmented
-          aria-label="预警方向"
-          value={alertDirection}
-          onChange={(v) => setAlertDirection(v as AlertDirection)}
-          options={ALERT_DIRECTION_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-        />
-        <Button
-          loading={createRule.isPending}
-          disabled={!Number.isFinite(Number(currentPrice)) || Number(currentPrice) <= 0}
-          onClick={() => submitRule(currentPrice)}
-        >
-          按当前价建预警
-        </Button>
-        <InputNumber
-          aria-label="价格线价格"
-          placeholder="点击图表或输入价格"
-          value={draftPrice ?? undefined}
-          onChange={(v) => setDraftPrice(typeof v === "number" ? v : null)}
-          style={{ width: 150 }}
-        />
-        <Button
-          loading={createRule.isPending}
-          disabled={!Number.isFinite(Number(draftPrice)) || Number(draftPrice) <= 0}
-          onClick={() => submitRule(draftPrice)}
-        >
-          按价格线建预警
-        </Button>
-        <Button
-          size="small"
-          disabled={!Number.isFinite(Number(currentPrice)) || Number(currentPrice) <= 0}
-          onClick={() => setDraftPrice(roundClickedPrice(Number(currentPrice)))}
-        >
-          取当前价
-        </Button>
-      </Space>
+      <QuickAlertBar
+        direction={alertDirection}
+        onDirectionChange={setAlertDirection}
+        currentPrice={currentPrice}
+        draftPrice={draftPrice}
+        onDraftPriceChange={setDraftPrice}
+        submitting={createRule.isPending}
+        onSubmitPrice={submitRule}
+        onPickCurrentPrice={() => setDraftPrice(roundClickedPrice(Number(currentPrice)))}
+      />
     </Card>
   );
 }

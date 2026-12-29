@@ -1,70 +1,7 @@
 import { ApiError } from "@hq/api-client";
-import {
-  type CreateRadarInput,
-  HOOK_TEMPLATE_SAMPLE,
-  renderHookTemplatePreview,
-  type ScreenFilters,
-  type StrategyRadar,
-  type WebhookEndpointInput,
-  type WebhookEndpointType,
-  type WebhookEndpointView,
-} from "@hq/shared";
+import type { CreateRadarInput, ScreenFilters, StrategyRadar, WebhookEndpoint, WebhookEndpointInput } from "@hq/shared";
 
-export interface ImBindingFormValues {
-  feishu?: string;
-  dingtalk?: string;
-  channelDefault?: string;
-}
-
-export interface WebhookBindingPayload {
-  feishu?: string;
-  dingtalk?: string;
-  channelDefault?: string;
-}
-
-const MASK_MARKER = "***";
-
-/** 服务端回显的脱敏掩码串（URL query 值或 `|secret` 段含 `***`），不得原样回传后端。 */
-export function isMaskedWebhookValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.includes(MASK_MARKER);
-}
-
-/**
- * 判断单个绑定字段是否构成“实际改动”：掩码回显（含 `***`）与原始值相同均不算改动。
- * 显式清空（原值非空、当前为空串）与原值不同，算改动。
- */
-export function isWebhookBindingFieldDirty(
-  field: keyof ImBindingFormValues,
-  value: string | null | undefined,
-  originalValues?: ImBindingFormValues,
-): boolean {
-  const current = value ?? "";
-  if (isMaskedWebhookValue(current)) return false;
-  if (originalValues) return current !== (originalValues[field] ?? "");
-  return true;
-}
-
-/**
- * 仅提交用户显式改动过、且非服务端掩码回显的绑定字段：
- * - 未修改/掩码回显字段为 undefined（JSON 序列化时省略，不覆盖后端）；
- * - 改动后为空（含 Select 清空）传空串 ""，表示显式清空绑定。
- */
-export function buildWebhookBindingPayload(
-  values: ImBindingFormValues,
-  dirtyFields: ReadonlySet<string>,
-  originalValues?: ImBindingFormValues,
-): WebhookBindingPayload {
-  const pick = (field: keyof ImBindingFormValues): string | undefined => {
-    if (!dirtyFields.has(field)) return undefined;
-    if (!isWebhookBindingFieldDirty(field, values[field], originalValues)) return undefined;
-    return values[field] ?? "";
-  };
-  return {
-    feishu: pick("feishu"),
-    dingtalk: pick("dingtalk"),
-    channelDefault: pick("channelDefault"),
-  };
-}
+export { buildHookTemplatePreview, HOOK_TEMPLATE_VARS_HELP, type HookTemplatePreviewModel } from "./template-preview";
 
 /** 校验开发者 Webhook 回调地址：非空必须以 https:// 开头；webhook 模式下必填。 */
 export function validateHttpsHookUrl(value: string | undefined, pushMode?: string): string | null {
@@ -76,23 +13,12 @@ export function validateHttpsHookUrl(value: string | undefined, pushMode?: strin
   return null;
 }
 
-/** 开放平台凭据未开通判定：仅 40401 视为未开通，其余（5xx/网络/鉴权）必须展示真实错误重试态。 */
+/** 开放平台凭据未开通判定：仅 40401 视为未开通，其余（5xx/网络/鉴权）展示错误重试态。 */
 export function isDeveloperConfigNotActivated(error: unknown): boolean {
   return error instanceof ApiError && error.code === 40401;
 }
 
-/** 默认告警通道选项：仅套餐 allowSms===true 时补充短信选项。 */
-export function buildChannelDefaultOptions(allowSms?: boolean): Array<{ value: string; label: string }> {
-  const options = [
-    { value: "feishu", label: "飞书机器人" },
-    { value: "dd", label: "钉钉机器人" },
-    { value: "email", label: "邮件" },
-  ];
-  if (allowSms === true) options.push({ value: "sms", label: "短信" });
-  return options;
-}
-
-/** 规范编辑端点提交体：勾选清除密钥时透传 clearSecret:true，未填写新密钥则不传空 secret。 */
+/** 规范编辑端点提交体：勾选清除密钥时透传清除标记，未填写新密钥则省略空串。 */
 export function buildEndpointUpdatePayload(input: WebhookEndpointInput): WebhookEndpointInput {
   const secret = input.secret?.trim() ? input.secret : undefined;
   if (input.clearSecret === true) {
@@ -102,10 +28,7 @@ export function buildEndpointUpdatePayload(input: WebhookEndpointInput): Webhook
   return { ...rest, secret };
 }
 
-/** 静默时段默认时区（与冻结契约一致）。 */
 export const QUIET_HOURS_DEFAULT_TZ = "Asia/Shanghai";
-
-/** 静默时段默认开始/结束时间（跨午夜示例）。 */
 export const QUIET_HOURS_DEFAULT_START = "22:00";
 export const QUIET_HOURS_DEFAULT_END = "08:00";
 
@@ -134,7 +57,7 @@ export interface QuietHoursConfig {
   tz: string;
 }
 
-/** 解析冻结契约 quiet_hours_json：固定 {"start","end","tz"}，null/空串=关闭，畸形 JSON 保守视为关闭。 */
+/** 解析静默时段 JSON：固定 {"start","end","tz"}，null/空串/非法 JSON 保守视为关闭。 */
 export function parseQuietHoursJson(raw?: string | null): QuietHoursConfig {
   const defaults: QuietHoursConfig = {
     enabled: false,
@@ -159,7 +82,7 @@ export function parseQuietHoursJson(raw?: string | null): QuietHoursConfig {
   return { enabled: true, start, end, tz };
 }
 
-/** 校验 HH:mm 时钟格式（与后端 WebhookEndpointService 校验一致，支持跨午夜）。 */
+/** 校验 HH:mm 时钟格式（支持跨午夜，如 22:00 至 08:00）。 */
 export function validateQuietHoursClock(value?: string | null): string | null {
   const text = (value ?? "").trim();
   if (!text) return "请输入时间（HH:mm）";
@@ -167,7 +90,14 @@ export function validateQuietHoursClock(value?: string | null): string | null {
   return null;
 }
 
-/** 表单静默时段字段 → 冻结契约 quiet_hours_json；关闭/未启用返回 null。 */
+export interface QuietHoursFormValues {
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
+  quietHoursTz?: string;
+}
+
+/** 表单静默时段字段 → quietHoursJson；关闭时返回 null。 */
 export function buildQuietHoursJson(values: QuietHoursFormValues): string | null {
   if (values.quietHoursEnabled !== true) return null;
   const start = (values.quietHoursStart ?? "").trim();
@@ -180,23 +110,16 @@ export function buildQuietHoursJson(values: QuietHoursFormValues): string | null
   return JSON.stringify({ start, end, tz });
 }
 
-/** 合法聚合窗口秒数归一：非法/负值归 0（即时），上限 3600 与后端校验保持一致。 */
+/** 合法聚合窗口秒数归一：非法/负值归 0（即时），上限 3600。 */
 export function normalizeBatchWindowSec(value?: number | null): number {
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return 0;
   return Math.min(3600, Math.floor(value));
 }
 
-export interface QuietHoursFormValues {
-  quietHoursEnabled?: boolean;
-  quietHoursStart?: string;
-  quietHoursEnd?: string;
-  quietHoursTz?: string;
-}
-
 export interface EndpointFormValues extends WebhookEndpointInput, QuietHoursFormValues {}
 
-/** 编辑端点 → 表单初始值（回填静默时段 JSON 与聚合窗口）。 */
-export function buildEndpointFormValues(ep: WebhookEndpointView): EndpointFormValues {
+/** 编辑端点 → 表单初始值（回填静默时段与聚合窗口）。 */
+export function buildEndpointFormValues(ep: WebhookEndpoint): EndpointFormValues {
   const quiet = parseQuietHoursJson(ep.quietHoursJson);
   return {
     name: ep.name,
@@ -215,7 +138,7 @@ export function buildEndpointFormValues(ep: WebhookEndpointView): EndpointFormVa
   };
 }
 
-/** 表单值 → 端点创建/更新输入（包含 quietHoursJson / batchWindowSec 冻结字段）。 */
+/** 表单值 → 端点创建/更新输入。 */
 export function buildEndpointInputFromForm(values: EndpointFormValues): WebhookEndpointInput {
   const { quietHoursEnabled, quietHoursStart, quietHoursEnd, quietHoursTz, batchWindowSec, enabled, ...rest } = values;
   return {
@@ -235,9 +158,9 @@ export interface EndpointHealthSummary {
   lastErrorAt?: string | null;
 }
 
-/** 端点健康度视图模型：healthy 绿 / degraded 红，附带连续失败次数。 */
+/** 端点健康度视图模型：健康绿色、降级红色，附带连续失败次数。 */
 export function summarizeEndpointHealth(
-  ep: Pick<WebhookEndpointView, "healthStatus" | "consecutiveFailures" | "lastErrorAt">,
+  ep: Pick<WebhookEndpoint, "healthStatus" | "consecutiveFailures" | "lastErrorAt">,
 ): EndpointHealthSummary {
   const degraded = ep.healthStatus === "degraded";
   const failures =
@@ -254,100 +177,7 @@ export function summarizeEndpointHealth(
   };
 }
 
-export interface HookTemplatePreviewModel {
-  kind: "json" | "feishu-card" | "markdown";
-  title: string;
-  content: string;
-  rendered: string;
-  jsonValid: boolean;
-  isDefault: boolean;
-  sample: Record<string, unknown>;
-}
-
-function defaultTemplateForType(endpointType: WebhookEndpointType): string {
-  switch (endpointType) {
-    case "feishu":
-      return "【{{name}}（{{symbol}}）】现价 {{price}}，涨幅 {{pct}}%（{{hit_reason}}）";
-    case "dd":
-      return "### {{name}}（{{symbol}}）\n- 现价：{{price}}\n- 涨幅：{{pct}}%\n- 原因：{{hit_reason}}";
-    case "wecom":
-      return "**{{name}}（{{symbol}}）** 现价 **{{price}}**，涨幅 **{{pct}}%**（{{hit_reason}}）";
-    default:
-      return JSON.stringify(HOOK_TEMPLATE_SAMPLE, null, 2);
-  }
-}
-
-/**
- * 端点模板实时预览（纯内存，使用内置模拟行情）：
- * - webhook：渲染最终 JSON（合法 JSON 自动美化，非法 JSON 仍展示原文并标记)；
- * - feishu：组装飞书交互卡片 JSON；
- * - dd / wecom：展示钉钉 / 企微 Markdown 渲染结果。
- */
-export function buildHookTemplatePreview(
-  endpointType: WebhookEndpointType,
-  templateBody?: string | null,
-): HookTemplatePreviewModel {
-  const sample: Record<string, unknown> = { ...HOOK_TEMPLATE_SAMPLE };
-  const rawTemplate = (templateBody ?? "").trim();
-  const isDefault = rawTemplate.length === 0;
-  const template = isDefault ? defaultTemplateForType(endpointType) : rawTemplate;
-  const rendered = renderHookTemplatePreview(template, sample);
-
-  if (endpointType === "webhook") {
-    let content = rendered;
-    let jsonValid = false;
-    try {
-      const parsed: unknown = JSON.parse(rendered);
-      content = JSON.stringify(parsed, null, 2);
-      jsonValid = true;
-    } catch {
-      content = rendered;
-      jsonValid = false;
-    }
-    return {
-      kind: "json",
-      title: isDefault ? "最终 Webhook JSON（默认模板）" : "最终 Webhook JSON",
-      content,
-      rendered,
-      jsonValid,
-      isDefault,
-      sample,
-    };
-  }
-
-  if (endpointType === "feishu") {
-    const card = {
-      msg_type: "interactive",
-      card: {
-        header: {
-          title: { tag: "plain_text", content: `${String(sample.name)}（${String(sample.symbol)}）` },
-        },
-        elements: [{ tag: "markdown", content: rendered }],
-      },
-    };
-    return {
-      kind: "feishu-card",
-      title: isDefault ? "飞书卡片预览（默认模板）" : "飞书卡片预览",
-      content: JSON.stringify(card, null, 2),
-      rendered,
-      jsonValid: true,
-      isDefault,
-      sample,
-    };
-  }
-
-  return {
-    kind: "markdown",
-    title: `${endpointType === "dd" ? "钉钉" : "企业微信"} Markdown 预览${isDefault ? "（默认模板）" : ""}`,
-    content: rendered,
-    rendered,
-    jsonValid: false,
-    isDefault,
-    sample,
-  };
-}
-
-/** 解析雷达绑定的多端点 ID 列表（JSON 数组字符串）。 */
+/** 解析策略雷达绑定的多端点 ID 数组 JSON。 */
 export function parseEndpointIdsJson(endpointIdsJson?: string | null): string[] {
   if (!endpointIdsJson) return [];
   try {
@@ -359,15 +189,16 @@ export function parseEndpointIdsJson(endpointIdsJson?: string | null): string[] 
   }
 }
 
-export interface RadarLogSymbol {
+/** 雷达触发日志命中标的规范结构（与后端 RadarDispatcher 写入契约一致）。 */
+export interface RadarSymbolItem {
   symbol: string;
   name?: string;
   pct?: number;
   last?: number;
 }
 
-/** 解析 RadarTriggerLog.symbolsJson 为可展示的命中标的列表，兼容字符串数组/对象数组/脏数据。 */
-export function parseRadarSymbols(symbolsJson?: string | null): RadarLogSymbol[] {
+/** 严格解析 RadarTriggerLog.symbolsJson 为 RadarSymbolItem[]，忽略非对象或缺少 symbol 的异常项。 */
+export function parseRadarSymbols(symbolsJson?: string | null): RadarSymbolItem[] {
   if (!symbolsJson) return [];
   let raw: unknown;
   try {
@@ -376,22 +207,16 @@ export function parseRadarSymbols(symbolsJson?: string | null): RadarLogSymbol[]
     return [];
   }
   if (!Array.isArray(raw)) return [];
-  const out: RadarLogSymbol[] = [];
+  const out: RadarSymbolItem[] = [];
   for (const item of raw) {
-    if (typeof item === "string") {
-      const symbol = item.trim();
-      if (symbol) out.push({ symbol });
-      continue;
-    }
-    if (typeof item !== "object" || item === null) continue;
+    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
-    const symbol = typeof o.symbol === "string" ? o.symbol : typeof o.code === "string" ? o.code : "";
-    if (!symbol.trim()) continue;
+    if (typeof o.symbol !== "string" || !o.symbol.trim()) continue;
     out.push({
-      symbol: symbol.trim(),
-      ...(typeof o.name === "string" && o.name ? { name: o.name } : {}),
-      ...(typeof o.pct === "number" ? { pct: o.pct } : {}),
-      ...(typeof o.last === "number" ? { last: o.last } : {}),
+      symbol: o.symbol.trim(),
+      ...(typeof o.name === "string" && o.name.trim() ? { name: o.name.trim() } : {}),
+      ...(typeof o.pct === "number" && Number.isFinite(o.pct) ? { pct: o.pct } : {}),
+      ...(typeof o.last === "number" && Number.isFinite(o.last) ? { last: o.last } : {}),
     });
   }
   return out;
@@ -407,7 +232,7 @@ export interface RadarEditFormValues {
   cooldownSec?: number;
 }
 
-/** 雷达编辑表单 + 既有雷达 → PUT /api/v1/radars/{id} 入参（保留未在表单编辑的条件/过滤/排序）。 */
+/** 雷达编辑表单 + 既有雷达 → 更新请求体（保留原有条件、过滤器与排序）。 */
 export function buildRadarUpdateInput(radar: StrategyRadar, values: RadarEditFormValues): CreateRadarInput {
   let condition: Record<string, unknown> = {};
   try {

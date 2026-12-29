@@ -11,8 +11,8 @@ import {
 import { Button, Card, InputNumber, Popconfirm, Radio, Select, Space, Switch, Typography } from "antd";
 import { coerceEnumSelection, floatFieldBounds, toEnumSelectValue } from "../lib/condition-fields";
 
-/** 条件编排器（B29）：受限积木画布——块类型/字段/边界全部由 /ai/meta 白名单驱动，
- * 编译产物 = schema v2 条件 JSON（查询直查 + 订阅映射共用）。深度/单组上限取 meta.groups。 */
+/** 条件编排器：受限积木画布，块类型/字段/边界由 /ai/meta 白名单驱动，
+ * 编译产物同时供直查选股与实时规则订阅复用。深度与单组上限取自 meta.groups。 */
 
 function defaultLeaf(meta: AIMeta): CondNode {
   return { type: meta.query_types[0]?.type };

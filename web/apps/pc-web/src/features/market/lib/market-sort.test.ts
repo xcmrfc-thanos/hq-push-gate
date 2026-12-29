@@ -18,9 +18,9 @@ describe("market 行情前端排序", () => {
     { key: "A_SHARE:600003", quote: undefined },
   ];
 
-  it("quoteAmount 优先用显式 amount，缺失时用 last * vol 估算", () => {
+  it("quoteAmount 按 last * vol 计算估算成交额，缺值或非有限数返回 undefined", () => {
     expect(quoteAmount(quote("A_SHARE:600000", 10, 1, 200))).toBe(2000);
-    expect(quoteAmount({ ...quote("A_SHARE:600000", 10, 1, 200), amount: 8888 } as QuotePush)).toBe(8888);
+    expect(quoteAmount(quote("A_SHARE:600000", Number.NaN, 1, 200))).toBeUndefined();
     expect(quoteAmount(undefined)).toBeUndefined();
   });
 
@@ -61,7 +61,7 @@ describe("market 行情前端排序", () => {
 
   it("相同指标保持稳定顺序，NaN 视为缺值排末尾", () => {
     const stable = [
-      { key: "A", quote: quote("A", 10, NaN, 100) },
+      { key: "A", quote: quote("A", 10, Number.NaN, 100) },
       { key: "B", quote: quote("B", 10, 2, 100) },
       { key: "C", quote: quote("C", 10, 2, 100) },
     ];

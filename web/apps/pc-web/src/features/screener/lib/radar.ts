@@ -1,4 +1,4 @@
-import { marketLabel, type WebhookEndpointView } from "@hq/shared";
+import { marketLabel, type WebhookEndpoint } from "@hq/shared";
 
 /** 策略雷达交易时段提示：按当前选中市场动态展示，避免把 A 股时段硬编码到其它市场。 */
 export function tradingHoursHint(market: string): string {
@@ -7,6 +7,6 @@ export function tradingHoursHint(market: string): string {
 }
 
 /** 过滤已禁用的自定义 Hook 端点（选中禁用端点会导致后端 400）。 */
-export function filterEnabledEndpoints(endpoints: readonly WebhookEndpointView[] | undefined): WebhookEndpointView[] {
+export function filterEnabledEndpoints(endpoints: readonly WebhookEndpoint[] | undefined): WebhookEndpoint[] {
   return (endpoints ?? []).filter((ep) => ep.enabled !== false);
 }
