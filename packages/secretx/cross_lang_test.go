@@ -33,7 +33,7 @@ func TestCrossLangDecryptJavaUnpaddedVector(t *testing.T) {
 	}
 	r := crossLangRing(t)
 
-	// Go 解密 Java 无填充密文向量（契约 K1）。
+	// Go 解密 Java 无填充密文向量。
 	got, err := r.Decrypt(crossLangJavaVector)
 	if err != nil {
 		t.Fatalf("Go decrypt Java unpadded vector failed: %v", err)

@@ -1,11 +1,16 @@
 package kafkax
 
 import (
+	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
 	"github.com/hqpush/gate/packages/contract"
+	"github.com/hqpush/gate/packages/obs"
 )
 
 func TestNewSlotReaderAppliesStartOffset(t *testing.T) {
@@ -40,5 +45,79 @@ func TestNewSlotReaderNegativeOffsets(t *testing.T) {
 			t.Fatalf("offset = %d, want %d", got, offset)
 		}
 		_ = r.Close()
+	}
+}
+
+func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var fetchCalls atomic.Int32
+	var handled []string
+	var seenTraces []string
+
+	fetch := func(ctx context.Context) (kafka.Message, error) {
+		n := fetchCalls.Add(1)
+		switch n {
+		case 1, 2:
+			return kafka.Message{}, errors.New("broker unavailable")
+		case 3:
+			return kafka.Message{
+				Topic:   contract.TopicTickRaw,
+				Value:   []byte("m1"),
+				Headers: []kafka.Header{{Key: obs.TraceHeader, Value: []byte("tr-1")}},
+			}, nil
+		case 4:
+			return kafka.Message{
+				Topic: contract.TopicTickRaw,
+				Value: []byte("m2"),
+			}, nil
+		default:
+			cancel()
+			return kafka.Message{}, ctx.Err()
+		}
+	}
+
+	runConsumerLoop(ctx, fetch, nil, time.Millisecond, 4*time.Millisecond, func(msgCtx context.Context, m kafka.Message) error {
+		handled = append(handled, string(m.Value))
+		seenTraces = append(seenTraces, obs.TraceFromCtx(msgCtx))
+		if string(m.Value) == "m1" {
+			return errors.New("transient handler error")
+		}
+		return nil
+	})
+
+	if len(handled) != 2 || handled[0] != "m1" || handled[1] != "m2" {
+		t.Fatalf("handled=%v, want [m1 m2]", handled)
+	}
+	if seenTraces[0] != "tr-1" || seenTraces[1] != "" {
+		t.Fatalf("seenTraces=%v, want [tr-1 \"\"]", seenTraces)
+	}
+}
+
+func TestRunConsumerStopsOnCanceledContext(t *testing.T) {
+	r := NewReader(ReaderConfig{
+		Brokers: []string{"127.0.0.1:1"},
+		Group:   "test-group",
+		Topic:   contract.TopicTickRaw,
+	})
+	defer func() { _ = r.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunConsumer(ctx, r, nil, func(context.Context, kafka.Message) error {
+			t.Error("handler must not be invoked on canceled context")
+			return nil
+		})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunConsumer did not stop on canceled context")
 	}
 }

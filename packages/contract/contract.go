@@ -1,6 +1,8 @@
 // Package contract 定义冻结契约常量：Topic 名称、分区数、ID 语义与槽位规则。
-// 冻结来源：docs/07-设计基线与验收口径.md、docs/04-数据模型与接口契约.md。
+// 冻结来源：docs/architecture/07-设计基线与验收口径.md、docs/architecture/04-数据模型与接口契约.md。
 package contract
+
+import "strconv"
 
 // Kafka Topic（冻结项）
 const (
@@ -22,7 +24,7 @@ const (
 // ZeroUUID UUID 列的零值哨兵（无关联规则/系统级记录使用，避免 NULL 与空字符串歧义）。
 const ZeroUUID = "00000000-0000-0000-0000-000000000000"
 
-// Redis Key（契约见 docs/04 §5）
+// Redis Key 前缀（契约见 docs/architecture/04-数据模型与接口契约.md）。
 const (
 	RedisSnapPrefix   = "snap:"          // snap:{market}:{symbol}
 	RedisConnPrefix   = "conn:"          // conn:{userId} -> gatewayId
@@ -38,35 +40,13 @@ const (
 // SymbolKey 返回 "market:symbol" 标准键（订阅集合与路由索引用）。
 func SymbolKey(market, symbol string) string { return market + ":" + symbol }
 
-// EventID：一次规则命中的全局事件，唯一键 r{rule_id}-v{rule_version}-w{trigger_window}。
+// EventID 生成一次规则命中的全局事件唯一键 r{rule_id}-v{rule_version}-w{trigger_window}。
 // ruleID 为 UUIDv7 标准带横线字符串（ADR-044）。
 func EventID(ruleID string, ruleVersion, triggerWindow int64) string {
-	return "r" + ruleID + "-v" + itoa(ruleVersion) + "-w" + itoa(triggerWindow)
+	return "r" + ruleID + "-v" + strconv.FormatInt(ruleVersion, 10) + "-w" + strconv.FormatInt(triggerWindow, 10)
 }
 
-// DeliveryID：一次事件面向一个用户的投递，唯一键 event_id + ":u" + user_id。
+// DeliveryID 生成一次事件面向单个用户的投递唯一键 event_id + ":u" + user_id。
 func DeliveryID(eventID, userID string) string {
 	return eventID + ":u" + userID
-}
-
-func itoa(v int64) string {
-	if v == 0 {
-		return "0"
-	}
-	neg := v < 0
-	if neg {
-		v = -v
-	}
-	var buf [20]byte
-	i := len(buf)
-	for v > 0 {
-		i--
-		buf[i] = byte('0' + v%10)
-		v /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

@@ -33,6 +33,15 @@ func TestContextWithTraceparentFallback(t *testing.T) {
 	if got := obs.TraceFromCtx(ContextWithTrace(ctx, m)); got != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("traceparent fallback: got %q", got)
 	}
+	w3c := kafka.Message{Headers: []kafka.Header{{Key: "traceparent",
+		Value: []byte("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")}}}
+	gotCtx := ContextWithTrace(ctx, w3c)
+	if got := obs.TraceFromCtx(gotCtx); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("w3c traceparent trace_id: got %q", got)
+	}
+	if got := obs.TraceIDFromContext(gotCtx); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("otel span trace id from traceparent: got %q", got)
+	}
 	if got := obs.TraceFromCtx(ContextWithTrace(ctx, kafka.Message{})); got != "" {
 		t.Fatalf("empty headers: got %q", got)
 	}

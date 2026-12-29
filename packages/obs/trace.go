@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// trace_id 贯穿（docs/08 §7.1.3 U1：trace_id 贯穿 HTTP/Kafka/WS）。
+// trace_id 贯穿（见 docs/ops/observability/observability.md）：trace_id 贯穿 HTTP/Kafka/WS。
 // 传播方式：HTTP 用 X-Trace-Id 头并兼容 W3C traceparent（ADR-045）；Kafka 用 x-trace-id/traceparent 消息头。
 
 type traceKey struct{}
@@ -109,11 +109,7 @@ func WriteHTTPTraceHeaders(h http.Header, traceID string) {
 // 写入 context 与响应头（X-Trace-Id + W3C traceparent）。
 func TraceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers := make(map[string][]string, len(r.Header))
-		for k, v := range r.Header {
-			headers[k] = v
-		}
-		ctx, _, span := StartHTTPRequest(r.Context(), headers, r.Method, r.URL.Path)
+		ctx, _, span := StartHTTPRequest(r.Context(), r.Header, r.Method, r.URL.Path)
 		defer span.End()
 		WriteHTTPTraceHeadersCtx(w.Header(), ctx)
 		next.ServeHTTP(w, r.WithContext(ctx))

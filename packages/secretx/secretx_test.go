@@ -86,24 +86,24 @@ func TestKidBinding(t *testing.T) {
 	}
 }
 
-func TestLoadKeysCompatAndValidation(t *testing.T) {
+func TestLoadKeysValidation(t *testing.T) {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	hx := hex.EncodeToString(raw)
 
-	r, err := LoadKeysWithMap(map[string]string{"HQ_MASTER_KEY": hx})
-	if err != nil || r.Keys[0].Kid != "k1" {
-		t.Fatalf("legacy env: %v %v", r, err)
+	// 严格仅认 HQ_MASTER_KEYS，不再回退单数 HQ_MASTER_KEY。
+	if _, err := LoadKeysWithMap(map[string]string{"HQ_MASTER_KEY": hx}); !errors.Is(err, ErrSecret) {
+		t.Fatalf("singular HQ_MASTER_KEY must be rejected, got err=%v", err)
 	}
 	r2, err := LoadKeysWithMap(map[string]string{"HQ_MASTER_KEYS": "k2=" + hx})
 	if err != nil || r2.Keys[0].Kid != "k2" {
 		t.Fatalf("named env: %v %v", r2, err)
 	}
-	if _, err := LoadKeysWithMap(map[string]string{}); err == nil {
-		t.Fatal("missing env must fail")
+	if _, err := LoadKeysWithMap(map[string]string{}); !errors.Is(err, ErrSecret) {
+		t.Fatalf("missing env must fail with ErrSecret, got %v", err)
 	}
-	if _, err := LoadKeysWithMap(map[string]string{"HQ_MASTER_KEY": "zz"}); err == nil {
-		t.Fatal("non-hex must fail")
+	if _, err := LoadKeysWithMap(map[string]string{"HQ_MASTER_KEYS": "k1=zz"}); !errors.Is(err, ErrSecret) {
+		t.Fatalf("non-hex must fail with ErrSecret, got %v", err)
 	}
 }
 

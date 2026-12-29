@@ -221,3 +221,20 @@ func TestStartLinkedSpanAndKafkaHeaderRoundTrip(t *testing.T) {
 		t.Fatalf("parent span id=%s, want %s", childSpan.Parent.SpanID(), parent.SpanContext().SpanID())
 	}
 }
+
+func TestStartHTTPRequestLowercaseMapHeaders(t *testing.T) {
+	exp := withTestTracer(t)
+	raw := map[string][]string{
+		"x-trace-id":  {"custom-id-1"},
+		"traceparent": {"00-0123456789abcdef0123456789abcdef-fedcba9876543210-01"},
+	}
+	ctx, id, span := StartHTTPRequest(context.Background(), raw, http.MethodPost, "/v1/test")
+	span.End()
+	if id != "custom-id-1" || TraceFromCtx(ctx) != "custom-id-1" {
+		t.Fatalf("trace_id=%q ctx=%q, want custom-id-1", id, TraceFromCtx(ctx))
+	}
+	spans := exp.GetSpans()
+	if len(spans) != 1 || spans[0].Parent.SpanID().String() != "fedcba9876543210" {
+		t.Fatalf("expected parent span from lowercase traceparent, got %+v", spans)
+	}
+}

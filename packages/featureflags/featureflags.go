@@ -1,4 +1,4 @@
-// Package featureflags 提供环境变量驱动的百分比/用户哈希灰度开关（docs/13 §三 配置中心与特性开关）。
+// Package featureflags 提供环境变量驱动的百分比/用户哈希灰度开关（规范见 docs/ops/deploy/feature-flags.md）。
 //
 // 配置约定：
 //   - 环境变量名 = <PREFIX>_<FLAG_NAME 大写，'-'/' .' 转为 '_'>，例如 FF_NOTIFY_IM_DISPATCH；

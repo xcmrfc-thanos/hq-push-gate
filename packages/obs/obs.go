@@ -1,4 +1,5 @@
-// Package obs 提供统一的结构化日志、Prometheus 指标与健康检查（docs/08 §7.1，U0 基线）。
+// Package obs 提供统一的结构化日志、Prometheus 指标、链路追踪与健康检查
+// （规范见 docs/ops/observability/observability.md）。
 package obs
 
 import (
@@ -25,6 +26,7 @@ type Metrics struct {
 	Registry *prometheus.Registry
 }
 
+// NewMetrics 创建服务级 Prometheus 注册表，默认注册 Go 运行时与进程指标采集器。
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))

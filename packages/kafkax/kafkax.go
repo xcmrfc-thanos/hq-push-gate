@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -24,6 +25,7 @@ type Writer struct {
 	log *slog.Logger
 }
 
+// NewWriter 创建生产默认参数的 Kafka Writer（acks=all、Snappy 压缩与槽位感知分区器）。
 func NewWriter(brokers []string, log *slog.Logger) *Writer {
 	return &Writer{
 		w: &kafka.Writer{
@@ -41,7 +43,7 @@ func NewWriter(brokers []string, log *slog.Logger) *Writer {
 }
 
 // PublishProto 以 protobuf 序列化写入，key 决定分区（如 tick 用 market:symbol，ws_push 用 gateway_slot）。
-// context 中携带 trace_id 时自动写入 x-trace-id 消息头（docs/08 §7.1.3）。
+// context 中携带 trace_id 时自动写入 x-trace-id 消息头（见 docs/ops/observability/observability.md）。
 func (k *Writer) PublishProto(ctx context.Context, topic, key string, msg proto.Message) error {
 	val, err := proto.Marshal(msg)
 	if err != nil {
@@ -150,33 +152,66 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 	return out
 }
 
-// ContextWithTrace 从 Kafka 消息头提取 trace_id 存入 context（消费侧入口用）。
-// 兼容大小写不同的 x-trace-id（Go/Java/Flink 生产者）以及 W3C traceparent（ADR-045）。
-func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
-	hdrs := make(map[string]string, len(m.Headers))
-	for _, h := range m.Headers {
-		hdrs[strings.ToLower(h.Key)] = string(h.Value)
-	}
-	// 先按 W3C traceparent 提取 OTel 上下文（用于后续消费 Span 父子关系）
-	ctx = obs.ExtractTraceContext(ctx, hdrs)
-	for _, h := range m.Headers {
-		if strings.EqualFold(h.Key, obs.TraceHeader) && len(h.Value) > 0 {
-			if id := strings.TrimSpace(string(h.Value)); id != "" {
-				return obs.WithTrace(ctx, id)
-			}
+type kafkaHeaderCarrier []kafka.Header
+
+func (c kafkaHeaderCarrier) Get(key string) string {
+	for _, h := range c {
+		if strings.EqualFold(h.Key, key) {
+			return string(h.Value)
 		}
 	}
+	return ""
+}
+
+func (c kafkaHeaderCarrier) Set(_, _ string) {}
+
+func (c kafkaHeaderCarrier) Keys() []string {
+	out := make([]string, len(c))
+	for i, h := range c {
+		out[i] = h.Key
+	}
+	return out
+}
+
+// ContextWithTrace 从 Kafka 消息头提取 trace_id 与 W3C 上下文存入 context（消费侧入口用）。
+// 单次遍历消息头并零 map 分配提取：兼容大小写不同的 x-trace-id（Go/Java/Flink）及 W3C traceparent（ADR-045）。
+func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
+	if len(m.Headers) == 0 {
+		return ctx
+	}
+	var xTraceID, tp string
+	hasOTel := false
 	for _, h := range m.Headers {
-		if strings.EqualFold(h.Key, "traceparent") && len(h.Value) > 0 {
-			parts := strings.Split(strings.TrimSpace(string(h.Value)), "-")
-			if len(parts) == 4 && len(parts[1]) == 32 {
-				return obs.WithTrace(ctx, strings.ToLower(parts[1]))
+		if len(h.Value) == 0 {
+			continue
+		}
+		switch {
+		case xTraceID == "" && strings.EqualFold(h.Key, obs.TraceHeader):
+			xTraceID = strings.TrimSpace(string(h.Value))
+		case strings.EqualFold(h.Key, obs.TraceparentHeader):
+			hasOTel = true
+			if tp == "" {
+				tp = strings.TrimSpace(string(h.Value))
 			}
+		case strings.EqualFold(h.Key, "tracestate") || strings.EqualFold(h.Key, "baggage"):
+			hasOTel = true
+		}
+	}
+	if hasOTel {
+		ctx = otel.GetTextMapPropagator().Extract(ctx, kafkaHeaderCarrier(m.Headers))
+	}
+	if xTraceID != "" {
+		return obs.WithTrace(ctx, xTraceID)
+	}
+	if tp != "" {
+		if id := obs.TraceIDFromTraceparent(tp); id != "" {
+			return obs.WithTrace(ctx, id)
 		}
 	}
 	return ctx
 }
 
+// Close 关闭底层 Kafka Writer 并释放连接。
 func (k *Writer) Close() error { return k.w.Close() }
 
 // deadLetterHeaders 构造死信消息头：保留原始头并追加来源、原因与截止时间。
@@ -201,20 +236,74 @@ func (k *Writer) DeadLetterWithErr(ctx context.Context, srcTopic string, key, pa
 	return err
 }
 
-// DeadLetter 将失败消息转投死信 Topic，附加来源与错误头，保证可观测、可重放、可审计。
-// 兼容旧调用方；需要感知 DLQ 投递失败时应改用 DeadLetterWithErr。
-func (k *Writer) DeadLetter(ctx context.Context, sourceTopic string, orig kafka.Message, reason error) {
-	reasonStr := "unknown"
-	if reason != nil {
-		reasonStr = reason.Error()
+const (
+	consumerBackoffInitial = 200 * time.Millisecond
+	consumerBackoffMax     = 5 * time.Second
+)
+
+// RunConsumer 运行带指数退避（200ms 起翻倍，封顶 5s）的 Kafka 消费循环：
+// 收到消息后提取链路追踪上下文再交由 handler 处理，offset 提交策略由 handler 自行控制；
+// 当 ctx 取消时优雅退出。
+func RunConsumer(ctx context.Context, reader *kafka.Reader, log *slog.Logger, handler func(context.Context, kafka.Message) error) {
+	if reader == nil || handler == nil {
+		return
 	}
-	hdrs := deadLetterHeaders(sourceTopic, reasonStr, orig.Headers, time.Now())
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err := k.PublishRaw(ctx, contract.TopicDeadLetter, string(orig.Key), orig.Value, hdrs...); err != nil {
-		if k.log != nil {
-			k.log.Error("publish dead letter failed", "source", sourceTopic, "err", err)
+	runConsumerLoop(ctx, reader.FetchMessage, log, consumerBackoffInitial, consumerBackoffMax, handler)
+}
+
+func runConsumerLoop(
+	ctx context.Context,
+	fetch func(context.Context) (kafka.Message, error),
+	log *slog.Logger,
+	initBackoff, maxBackoff time.Duration,
+	handler func(context.Context, kafka.Message) error,
+) {
+	backoff := initBackoff
+	for {
+		m, err := fetch(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if log != nil {
+				log.Error("kafka fetch failed", "err", err, "backoff", backoff)
+			}
+			if !sleepWithContext(ctx, backoff) {
+				return
+			}
+			if backoff < maxBackoff {
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
+			}
+			continue
 		}
+		backoff = initBackoff
+		msgCtx := ContextWithTrace(ctx, m)
+		if err := handler(msgCtx, m); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if log != nil {
+				obs.LoggerWithTrace(msgCtx, log).Error("kafka handle message failed",
+					"topic", m.Topic, "partition", m.Partition, "offset", m.Offset, "err", err)
+			}
+		}
+	}
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 

@@ -1,10 +1,11 @@
-// OpenTelemetry 追踪接入（docs/13 §三 链路追踪）：HTTP 入口 Span、Kafka 生产/消费上下文传播、
+// OpenTelemetry 追踪接入（规范见 docs/ops/observability/observability.md）：HTTP 入口 Span、Kafka 生产/消费上下文传播、
 // 异步/批处理 Span Links 与 OTLP 导出初始化（Collector/Tempo 已由 deploy 提供）。
 package obs
 
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -120,6 +121,7 @@ func SpanIDFromContext(ctx context.Context) string {
 // MapCarrier 通用字符串 map 传播载体（大小写不敏感读取，适配 Kafka headers / 自定义 carrier）。
 type MapCarrier map[string]string
 
+// Get 按大小写不敏感方式读取指定键的值，不存在返回空串。
 func (c MapCarrier) Get(key string) string {
 	if v, ok := c[key]; ok {
 		return v
@@ -132,8 +134,10 @@ func (c MapCarrier) Get(key string) string {
 	return ""
 }
 
+// Set 以小写键名写入传播字段。
 func (c MapCarrier) Set(key, value string) { c[strings.ToLower(key)] = value }
 
+// Keys 返回当前载体中的所有键名列表。
 func (c MapCarrier) Keys() []string {
 	out := make([]string, 0, len(c))
 	for k := range c {
@@ -175,19 +179,39 @@ func remoteSpanContextFromTraceID(traceID string) (trace.SpanContext, bool) {
 	}), true
 }
 
-// StartHTTPRequest 为入站 *http.Request 建立追踪上下文（TraceMiddleware / Gin 中间件共用）。
-func StartHTTPRequest(rctx context.Context, headerTL map[string][]string, method, path string) (context.Context, string, trace.Span) {
-	carrier := propagation.MapCarrier{}
-	for k, vals := range headerTL {
-		if len(vals) > 0 {
-			carrier[strings.ToLower(k)] = vals[0]
+// headerMapCarrier 零拷贝包装 http.Header / map[string][]string，实现 OTel TextMapCarrier。
+type headerMapCarrier map[string][]string
+
+func (c headerMapCarrier) Get(key string) string {
+	if vals := c[key]; len(vals) > 0 {
+		return vals[0]
+	}
+	if vals := http.Header(c).Values(key); len(vals) > 0 {
+		return vals[0]
+	}
+	for k, vals := range c {
+		if len(vals) > 0 && strings.EqualFold(k, key) {
+			return vals[0]
 		}
 	}
-	ctx := otel.GetTextMapPropagator().Extract(rctx, carrier)
-	id := ""
-	if v := carrier["x-trace-id"]; v != "" {
-		id = strings.TrimSpace(v)
+	return ""
+}
+
+func (c headerMapCarrier) Set(key, value string) { http.Header(c).Set(key, value) }
+
+func (c headerMapCarrier) Keys() []string {
+	out := make([]string, 0, len(c))
+	for k := range c {
+		out = append(out, k)
 	}
+	return out
+}
+
+// StartHTTPRequest 为入站 *http.Request 建立追踪上下文（TraceMiddleware / Gin 中间件共用）。
+func StartHTTPRequest(rctx context.Context, headerTL map[string][]string, method, path string) (context.Context, string, trace.Span) {
+	carrier := headerMapCarrier(headerTL)
+	ctx := otel.GetTextMapPropagator().Extract(rctx, carrier)
+	id := strings.TrimSpace(carrier.Get(TraceHeader))
 	if id == "" {
 		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
 			id = sc.TraceID().String()
@@ -229,15 +253,11 @@ func WriteHTTPTraceHeadersCtx(h interface{ Set(string, string) }, ctx context.Co
 // TraceGinMiddleware Gin 版入站追踪中间件（读取 X-Trace-Id/traceparent，开启 Server Span，响应回写头）。
 func TraceGinMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		headers := make(map[string][]string, len(c.Request.Header))
-		for k, v := range c.Request.Header {
-			headers[k] = v
-		}
 		spanPath := c.FullPath()
 		if spanPath == "" {
 			spanPath = c.Request.URL.Path
 		}
-		ctx, _, span := StartHTTPRequest(c.Request.Context(), headers, c.Request.Method, spanPath)
+		ctx, _, span := StartHTTPRequest(c.Request.Context(), c.Request.Header, c.Request.Method, spanPath)
 		defer span.End()
 		WriteHTTPTraceHeadersCtx(c.Writer.Header(), ctx)
 		c.Request = c.Request.WithContext(ctx)

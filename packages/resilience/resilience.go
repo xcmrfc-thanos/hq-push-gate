@@ -1,7 +1,7 @@
 // Package resilience 提供服务级轻量韧性原语：超时包装（Call）与熔断器（Breaker），
 // 并暴露 Prometheus 指标（调用结果、拒绝数、状态与耗时）。
 //
-// 熔断口径（docs/13 §三 限流/熔断/降级）：
+// 熔断口径（见 docs/architecture/02-总体架构设计.md）：
 //   - Closed：正常放行，连续失败达到阈值后转 Open；
 //   - Open：冷却期内直接拒绝（ErrOpen），冷却期满转 HalfOpen；
 //   - HalfOpen：允许有限探测请求，成功即闭合，失败立即重新 Open。
@@ -29,12 +29,17 @@ var (
 // State 熔断器状态。
 type State int
 
+// 熔断器状态常量。
 const (
+	// StateClosed 闭合态，正常放行请求。
 	StateClosed State = iota
+	// StateHalfOpen 半开态，放行有限探测请求以验证依赖恢复。
 	StateHalfOpen
+	// StateOpen 熔断打开态，冷却期内快速拒绝请求。
 	StateOpen
 )
 
+// String 返回熔断器状态的可读名称（closed / half_open / open）。
 func (s State) String() string {
 	switch s {
 	case StateOpen:
@@ -79,7 +84,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		calls: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "hq_resilience_calls_total",
-			Help: "熔断器处理调用结果数（ok/error/timeout/rejected）",
+			Help: "熔断器处理调用结果数（ok/error/timeout/canceled/rejected）",
 		}, []string{"breaker", "outcome"}),
 		state: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "hq_resilience_state",
@@ -166,6 +171,7 @@ type Breaker struct {
 	failures       int
 	openedAt       time.Time
 	halfOpenFlight int
+	halfOpenGen    uint64
 }
 
 // NewBreaker 创建熔断器。name 用于日志/指标标签；m 可为 nil。
@@ -216,8 +222,13 @@ func (b *Breaker) Failures() int {
 // 返回 ErrOpen 表示被熔断快速拒绝；返回 ErrTimeout 表示超时失败。
 func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error {
 	start := b.now()
+	var (
+		enteredState State
+		probeGen     uint64
+	)
 	b.mu.Lock()
 	b.advanceLocked()
+	enteredState = b.state
 	switch b.state {
 	case StateOpen:
 		b.mu.Unlock()
@@ -230,6 +241,7 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 			return ErrOpen
 		}
 		b.halfOpenFlight++
+		probeGen = b.halfOpenGen
 	}
 	b.mu.Unlock()
 
@@ -246,26 +258,37 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 	}()
 	elapsed := b.now().Sub(start)
 
-	// 调用方主动取消不视为依赖故障：释放探测名额、保持当前状态。
+	// 调用方主动取消不视为依赖故障：仅归还同代半开探测名额、保持当前状态。
 	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		b.mu.Lock()
-		if b.state == StateHalfOpen && b.halfOpenFlight > 0 {
+		if enteredState == StateHalfOpen && b.state == StateHalfOpen && b.halfOpenGen == probeGen && b.halfOpenFlight > 0 {
 			b.halfOpenFlight--
 		}
 		b.mu.Unlock()
-		b.metrics.record(b.name, "error", elapsed)
+		outcome := "canceled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			outcome = "timeout"
+		}
+		b.metrics.record(b.name, outcome, elapsed)
 		return err
 	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err == nil {
-		b.failures = 0
-		if b.state == StateHalfOpen {
-			b.state = StateClosed
-			b.halfOpenFlight = 0
+		switch enteredState {
+		case StateHalfOpen:
+			if b.state == StateHalfOpen && b.halfOpenGen == probeGen {
+				b.failures = 0
+				b.state = StateClosed
+				b.halfOpenFlight = 0
+				b.metrics.setState(b.name, b.state)
+			}
+		case StateClosed:
+			if b.state == StateClosed {
+				b.failures = 0
+			}
 		}
-		b.metrics.setState(b.name, b.state)
 		b.metrics.record(b.name, "ok", elapsed)
 		return nil
 	}
@@ -274,27 +297,32 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 	if errors.Is(err, ErrTimeout) {
 		outcome = "timeout"
 	}
-	switch b.state {
+	switch enteredState {
 	case StateHalfOpen:
-		if b.halfOpenFlight > 0 {
-			b.halfOpenFlight--
-		}
-		b.tripLocked()
-	case StateClosed:
-		b.failures++
-		if b.failures >= b.cfg.MaxFailures {
+		if b.state == StateHalfOpen && b.halfOpenGen == probeGen {
+			if b.halfOpenFlight > 0 {
+				b.halfOpenFlight--
+			}
 			b.tripLocked()
+		}
+	case StateClosed:
+		if b.state == StateClosed {
+			b.failures++
+			if b.failures >= b.cfg.MaxFailures {
+				b.tripLocked()
+			}
 		}
 	}
 	b.metrics.record(b.name, outcome, elapsed)
 	return err
 }
 
-// advanceLocked 处理 Open 冷却到期后的半开迁移。
+// advanceLocked 处理 Open 冷却到期后的半开迁移，并递增半开代次防止旧探测污染新周期。
 func (b *Breaker) advanceLocked() {
 	if b.state == StateOpen && b.now().Sub(b.openedAt) >= b.cfg.OpenTimeout {
 		b.state = StateHalfOpen
 		b.halfOpenFlight = 0
+		b.halfOpenGen++
 		b.metrics.setState(b.name, b.state)
 	}
 }

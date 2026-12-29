@@ -1,8 +1,8 @@
-// Package secretx 渠道凭据加密（docs/11 §7.2）：AES-256-GCM，密文格式 v1:<kid>:<base64url(nonce||ct||tag)>。
+// Package secretx 提供渠道凭据加密与 SSRF 防护（规范见 docs/architecture/11-接口与安全规范.md）：
+// AES-256-GCM 密文格式为 v1:<kid>:<base64url(nonce||ct||tag)>。
 //
-// 主密钥只从环境变量读取（与 ai-query/app/infrastructure/secrets.py 同格式同口径）：
-//   - HQ_MASTER_KEYS="k1=<hex64>[,k0=<hex64>...]"：首个为当前加密密钥，其余仅用于解密（轮换并存）
-//   - 兼容 HQ_MASTER_KEY=<hex64>，等价 k1=<hex64>
+// 主密钥仅从环境变量 HQ_MASTER_KEYS 读取（与 ai-query/app/infrastructure/secrets.py 同格式同口径）：
+//   - HQ_MASTER_KEYS="k1=<hex64>[,k0=<hex64>...]"：首个为当前加密密钥，其余仅用于解密（轮换并存）。
 //
 // AAD 绑定 kid，防止密文在不同密钥间混淆移植。源码/测试零凭据字面量。
 package secretx
@@ -54,24 +54,18 @@ func (r *KeyRing) Lookup(kid string) ([]byte, bool) {
 	return nil, false
 }
 
-// LoadKeys 从进程环境解析主密钥环。
+// LoadKeys 从进程环境变量 HQ_MASTER_KEYS 解析主密钥环。
 func LoadKeys() (*KeyRing, error) {
 	return LoadKeysWithMap(map[string]string{
 		"HQ_MASTER_KEYS": os.Getenv("HQ_MASTER_KEYS"),
-		"HQ_MASTER_KEY":  os.Getenv("HQ_MASTER_KEY"),
 	})
 }
 
-// LoadKeysWithMap 同 LoadKeys，键值由调用方提供（测试注入 / 封装环境源）。
+// LoadKeysWithMap 同 LoadKeys，键值由调用方提供（测试注入 / 封装环境源）；严格要求 HQ_MASTER_KEYS。
 func LoadKeysWithMap(env map[string]string) (*KeyRing, error) {
 	raw := strings.TrimSpace(env["HQ_MASTER_KEYS"])
 	if raw == "" {
-		if legacy := strings.TrimSpace(env["HQ_MASTER_KEY"]); legacy != "" {
-			raw = "k1=" + legacy
-		}
-	}
-	if raw == "" {
-		return nil, fmt.Errorf("%w: HQ_MASTER_KEYS/HQ_MASTER_KEY not configured", ErrSecret)
+		return nil, fmt.Errorf("%w: HQ_MASTER_KEYS not configured", ErrSecret)
 	}
 	ring := &KeyRing{}
 	for _, part := range strings.Split(raw, ",") {
@@ -119,7 +113,7 @@ func (r *KeyRing) Encrypt(plaintext string) (string, error) {
 }
 
 // Decrypt 按 kid 选钥解密；篡改/错钥/未知 kid 一律 ErrSecret。
-// 兼容带/不带 `=` 填充的 Base64URL（Go/Python/Java 统一互通，契约 K1）。
+// 兼容带/不带 `=` 填充的 Base64URL（Go/Python/Java 统一互通）。
 func (r *KeyRing) Decrypt(token string) (string, error) {
 	parts := strings.SplitN(token, ":", 3)
 	if len(parts) != 3 || parts[0] != Prefix {
@@ -145,7 +139,7 @@ func (r *KeyRing) Decrypt(token string) (string, error) {
 	return string(pt), nil
 }
 
-// MaskSecret 日志/列表脱敏：abc***last4（docs/11 §7.2）。
+// MaskSecret 日志/列表脱敏：abc***last4（规范见 docs/architecture/11-接口与安全规范.md）。
 func MaskSecret(s string) string {
 	if len(s) <= 8 {
 		return "***"

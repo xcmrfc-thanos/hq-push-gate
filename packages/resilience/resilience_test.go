@@ -167,7 +167,9 @@ func TestBreakerPanicCountsFailureWhenClosed(t *testing.T) {
 }
 
 func TestBreakerParentCancelDoesNotTrip(t *testing.T) {
-	b := NewBreaker("cancel", Config{MaxFailures: 1, Timeout: time.Second}, nil)
+	reg := prometheus.NewRegistry()
+	m := NewMetrics(reg)
+	b := NewBreaker("cancel", Config{MaxFailures: 1, Timeout: time.Second}, m)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	err := b.Do(ctx, func(ctx context.Context) error { return ctx.Err() })
@@ -176,6 +178,121 @@ func TestBreakerParentCancelDoesNotTrip(t *testing.T) {
 	}
 	if b.State() != StateClosed || b.Failures() != 0 {
 		t.Fatalf("parent cancel must not trip breaker: state=%s failures=%d", b.State(), b.Failures())
+	}
+	metrics := collect(t, reg)
+	if got := metrics["hq_resilience_calls_total{breaker=\"cancel\",outcome=\"canceled\"}"]; got != 1 {
+		t.Fatalf("canceled metric = %v, want 1", got)
+	}
+	if got := metrics["hq_resilience_calls_total{breaker=\"cancel\",outcome=\"error\"}"]; got != 0 {
+		t.Fatalf("error metric = %v, want 0", got)
+	}
+}
+
+func TestBreakerHalfOpenStaleProbeDoesNotMutateNewCycle(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		staleMode string
+	}{
+		{"stale_success", "ok"},
+		{"stale_error", "err"},
+		{"stale_cancel", "cancel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var clockMu sync.Mutex
+			now := time.Unix(4000, 0)
+			clock := func() time.Time {
+				clockMu.Lock()
+				defer clockMu.Unlock()
+				return now
+			}
+			advance := func(d time.Duration) {
+				clockMu.Lock()
+				now = now.Add(d)
+				clockMu.Unlock()
+			}
+
+			b := newBreakerWithClock("gen", Config{
+				MaxFailures: 1,
+				OpenTimeout: time.Second,
+				HalfOpenMax: 2,
+				Timeout:     0,
+			}, nil, clock)
+
+			// 1. 触发熔断 -> Open，冷却后进入 HalfOpen gen=1。
+			_ = b.Do(context.Background(), func(context.Context) error { return errors.New("down") })
+			advance(time.Second)
+
+			// 2. 启动 gen=1 的慢探测 probe1（挂起等待释放）。
+			p1Entered := make(chan struct{})
+			p1Release := make(chan struct{})
+			p1Done := make(chan error, 1)
+			p1Ctx, p1Cancel := context.WithCancel(context.Background())
+			defer p1Cancel()
+			go func() {
+				p1Done <- b.Do(p1Ctx, func(ctx context.Context) error {
+					close(p1Entered)
+					<-p1Release
+					switch tc.staleMode {
+					case "ok":
+						return nil
+					case "cancel":
+						return ctx.Err()
+					default:
+						return errors.New("stale failure")
+					}
+				})
+			}()
+			<-p1Entered
+
+			// 3. gen=1 的第二个探测 probe2 失败 -> 重新 Open，冷却后进入 HalfOpen gen=2。
+			_ = b.Do(context.Background(), func(context.Context) error { return errors.New("still down") })
+			if b.State() != StateOpen {
+				t.Fatalf("state=%s, want open", b.State())
+			}
+			advance(time.Second)
+			if b.State() != StateHalfOpen {
+				t.Fatalf("state=%s, want half_open (gen=2)", b.State())
+			}
+
+			// 4. 在 gen=2 中放行一个在途探测 probe3（占用 gen=2 的 1 个名额）。
+			p3Entered := make(chan struct{})
+			p3Release := make(chan struct{})
+			p3Done := make(chan error, 1)
+			go func() {
+				p3Done <- b.Do(context.Background(), func(context.Context) error {
+					close(p3Entered)
+					<-p3Release
+					return nil
+				})
+			}()
+			<-p3Entered
+
+			// 5. 释放 gen=1 的旧探测 probe1：无论成功、失败或取消，都不得篡改 gen=2 状态或探测计数。
+			if tc.staleMode == "cancel" {
+				p1Cancel()
+			}
+			close(p1Release)
+			<-p1Done
+
+			if b.State() != StateHalfOpen {
+				t.Fatalf("%s: stale probe mutated gen=2 state to %s, want half_open", tc.name, b.State())
+			}
+			b.mu.Lock()
+			flight := b.halfOpenFlight
+			b.mu.Unlock()
+			if flight != 1 {
+				t.Fatalf("%s: stale probe corrupted gen=2 halfOpenFlight=%d, want 1", tc.name, flight)
+			}
+
+			// 6. 放行 gen=2 的 probe3 成功 -> 正常闭合。
+			close(p3Release)
+			if err := <-p3Done; err != nil {
+				t.Fatalf("gen=2 probe err=%v", err)
+			}
+			if b.State() != StateClosed {
+				t.Fatalf("state=%s, want closed after gen=2 probe succeeded", b.State())
+			}
+		})
 	}
 }
 

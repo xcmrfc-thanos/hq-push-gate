@@ -1,9 +1,9 @@
-// Package wsproto 定义客户端 WebSocket JSON 协议（docs/04 §7，冻结契约）。
+// Package wsproto 定义客户端 WebSocket JSON 协议（冻结契约见 docs/architecture/04-数据模型与接口契约.md）。
 package wsproto
 
 import "encoding/json"
 
-// 消息类型
+// 消息类型常量。
 const (
 	TypeSub   = "sub"
 	TypeUnsub = "unsub"
@@ -14,25 +14,25 @@ const (
 	TypeAlert = "alert"
 	TypeAck   = "ack"
 	TypeSys   = "sys"
-	TypeError = "error" // 非法帧/越权订阅错误帧（docs/11 §2.3）
+	TypeError = "error" // 非法帧/越权订阅错误帧（docs/architecture/11-接口与安全规范.md）
 )
 
-// 客户端消息
+// ClientMsg 客户端上行消息帧。
 type ClientMsg struct {
 	Type    string   `json:"type"`
 	Symbols []string `json:"symbols,omitempty"` // "A_SHARE:600000" 格式
 	Channel []string `json:"channels,omitempty"`
-	// Ack
+	// Ack 确认的投递 ID。
 	DeliveryID string `json:"deliveryId,omitempty"`
 }
 
-// 服务端消息统一信封
+// ServerMsg 服务端下行消息统一信封。
 type ServerMsg struct {
 	Type string          `json:"type"`
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
-// QuotePush 行情推送条目（docs/04 §7：{symbol,last,pct,vol,ts}）
+// QuotePush 行情推送条目（{symbol,last,pct,vol,ts}）。
 type QuotePush struct {
 	Symbol string  `json:"symbol"` // "A_SHARE:600000"
 	Last   float64 `json:"last"`
@@ -41,7 +41,7 @@ type QuotePush struct {
 	TS     int64   `json:"ts"` // 毫秒时间戳
 }
 
-// AlertPush 告警推送条目（docs/04 §7：{deliveryId,eventId,ruleId,symbol,title,detail,ts}）
+// AlertPush 告警推送条目（{deliveryId,eventId,ruleId,symbol,title,detail,ts}）。
 type AlertPush struct {
 	DeliveryID string `json:"deliveryId"`
 	EventID    string `json:"eventId"`
@@ -52,7 +52,7 @@ type AlertPush struct {
 	TS         int64  `json:"ts"`
 }
 
-// KlinePush 周期 K 线闭合推送（docs/04 §7 kline 帧；B21 kline@1m，字段对齐 proto Kline）。
+// KlinePush 周期 K 线闭合推送（字段对齐 proto Kline）。
 type KlinePush struct {
 	Symbol  string  `json:"symbol"`   // "A_SHARE:600000"
 	Period  int32   `json:"period"`   // 分钟：1/5/15/30/60/1440（亚分钟留待契约扩展）
@@ -65,12 +65,12 @@ type KlinePush struct {
 	Amount  float64 `json:"amount"`
 }
 
-// SysData 系统通知（如缩容 drain 引导重连）
+// SysData 系统通知（如缩容 drain 引导重连）。
 type SysData struct {
 	Code string `json:"code"`
 }
 
-// ErrorData 错误提示帧（docs/11 §2.3：{type:"error", data:{code,msg}}）
+// ErrorData 错误提示帧（{type:"error", data:{code,msg}}，见 docs/architecture/11-接口与安全规范.md）。
 type ErrorData struct {
 	Code int    `json:"code"`
 	Msg  string `json:"msg"`

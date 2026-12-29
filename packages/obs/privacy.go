@@ -1,4 +1,4 @@
-// 隐私脱敏工具（docs/13 §四 合规与隐私）：日志/回调中的邮箱与手机号掩码。
+// 隐私脱敏工具（规范见 docs/ops/security/compliance-privacy.md）：日志/回调中的邮箱与手机号掩码。
 package obs
 
 import "strings"
