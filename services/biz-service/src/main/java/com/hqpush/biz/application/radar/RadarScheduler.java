@@ -14,9 +14,9 @@ import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -69,31 +69,51 @@ public class RadarScheduler {
             log.debug("listDueActive radars skipped: {}", e.getMessage());
             return;
         }
-        List<CompletableFuture<Void>> tasks = new ArrayList<>();
+        List<Future<?>> tasks = new ArrayList<>();
         for (StrategyRadar r : active) {
             if (r.isTradingHoursOnly() && !MarketCalendar.isTradingHours(r.getMarket())) {
                 continue;
             }
-            tasks.add(CompletableFuture.runAsync(() -> {
+            tasks.add(radarPool.submit(() -> {
                 try {
                     executionService.evaluate(r, false);
                 } catch (Exception e) {
                     log.warn("evaluate radar {} failed: {}", r.getId(), e.getMessage());
                 }
-            }, radarPool));
+            }));
         }
         if (tasks.isEmpty()) {
             return;
         }
-        try {
-            CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])).get(45, TimeUnit.SECONDS);
-        } catch (TimeoutException te) {
-            for (CompletableFuture<Void> task : tasks) {
-                task.cancel(true);
+        long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        int cancelled = 0;
+        for (Future<?> task : tasks) {
+            long remainingNs = deadlineNs - System.nanoTime();
+            if (remainingNs <= 0L) {
+                if (task.cancel(true)) {
+                    cancelled++;
+                }
+                continue;
             }
-            log.warn("radar poll batch wait timed out, cancelled {} pending futures", tasks.size());
-        } catch (Exception e) {
-            log.warn("radar poll batch wait ended: {}", e.getMessage());
+            try {
+                task.get(remainingNs, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException te) {
+                if (task.cancel(true)) {
+                    cancelled++;
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                for (Future<?> pending : tasks) {
+                    pending.cancel(true);
+                }
+                log.warn("radar poll batch wait interrupted, cancelled pending futures");
+                return;
+            } catch (Exception e) {
+                log.warn("radar poll task ended with error: {}", e.getMessage());
+            }
+        }
+        if (cancelled > 0) {
+            log.warn("radar poll batch wait timed out, interrupted {} pending futures", cancelled);
         }
     }
 

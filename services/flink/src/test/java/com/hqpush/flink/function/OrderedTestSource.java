@@ -40,14 +40,20 @@ final class OrderedTestSource<T> implements Source<T, OrderedTestSource.SingleSp
     static <T> OrderedTestSource<T> of(
             List<T> items, CompletableFuture<Void> signalDone,
             CompletableFuture<Void> waitFor, long delayMs) {
+        return holdUntil(items, signalDone, waitFor, delayMs, null);
+    }
+
+    static <T> OrderedTestSource<T> holdUntil(
+            List<T> items, CompletableFuture<Void> signalDone,
+            CompletableFuture<Void> waitFor, long delayMs, CompletableFuture<Void> holdOpen) {
         String id = "src-" + SEQ.incrementAndGet();
-        SPECS.put(id, new Spec<>(items, signalDone, waitFor, delayMs));
+        SPECS.put(id, new Spec<>(items, signalDone, waitFor, delayMs, holdOpen));
         return new OrderedTestSource<>(id);
     }
 
     private record Spec<T>(
             List<T> items, CompletableFuture<Void> signalDone,
-            CompletableFuture<Void> waitFor, long delayMs) {}
+            CompletableFuture<Void> waitFor, long delayMs, CompletableFuture<Void> holdOpen) {}
 
     static final class SingleSplit implements SourceSplit {
         @Override public String splitId() { return "0"; }
@@ -150,6 +156,9 @@ final class OrderedTestSource<T> implements Source<T, OrderedTestSource.SingleSp
                     spec.signalDone.complete(null);
                 }
             }
+            if (spec.holdOpen != null && !spec.holdOpen.isDone()) {
+                return InputStatus.NOTHING_AVAILABLE;
+            }
             return InputStatus.END_OF_INPUT;
         }
 
@@ -158,8 +167,13 @@ final class OrderedTestSource<T> implements Source<T, OrderedTestSource.SingleSp
             if (!hasSplit && !noMoreSplits) {
                 return splitFuture;
             }
-            return (spec.waitFor != null && !spec.waitFor.isDone())
-                    ? spec.waitFor : CompletableFuture.completedFuture(null);
+            if (spec.waitFor != null && !spec.waitFor.isDone()) {
+                return spec.waitFor;
+            }
+            if (index >= spec.items.size() && spec.holdOpen != null && !spec.holdOpen.isDone()) {
+                return spec.holdOpen;
+            }
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override public void addSplits(List<SingleSplit> splits) {

@@ -169,4 +169,44 @@ class RuleMatchLifecycleMetricsTest {
                 null, h.collector);
         assertEquals(1, h.collected.size(), "美股开盘时段应触发 session=open 规则");
     }
+
+    @Test
+    void spikeSlidingWindowIsPojoBoundedAndCleanedOnDeleteAndExpire() throws Exception {
+        assertTrue(org.apache.flink.api.common.typeinfo.TypeInformation.of(SpikeSlidingWindow.class)
+                        instanceof org.apache.flink.api.java.typeutils.PojoTypeInfo,
+                "SpikeSlidingWindow 必须走 Flink PojoSerializer 零 Kryo 回退");
+
+        SpikeSlidingWindow win = new SpikeSlidingWindow();
+        for (int i = 0; i < SpikeSlidingWindow.MAX_SAMPLES + 128; i++) {
+            win.add(BASE_TS + i * 10L, 10.0 + (i % 5) * 0.01);
+        }
+        assertEquals(SpikeSlidingWindow.MAX_SAMPLES, win.size(), "滑动窗口必须严格受 MAX_SAMPLES 内存上限约束");
+        // 乱序插队仍保持时间升序且不越界
+        win.add(BASE_TS + (SpikeSlidingWindow.MAX_SAMPLES + 100) * 10L + 5L, 9.5);
+        assertEquals(SpikeSlidingWindow.MAX_SAMPLES, win.size());
+        assertEquals(9.5, win.selectBaseline("up", 10.0), 1e-6);
+
+        FlinkRuleTestHarness.DirectHarness h = new FlinkRuleTestHarness.DirectHarness();
+        h.initAndOpen(false);
+        KeyedCoProcessFunction<String, Tick, RuleMsg, AlertEvent>.Context ctx = h.context("A_SHARE:600519");
+        long expireAt = BASE_TS + 20_000L;
+        h.fn.processElement2(rule("r-sp-del", 1, "UPSERT", RuleType.PCT_CHANGE,
+                "{\"threshold\":5,\"direction\":\"up\",\"window_sec\":30}", 0), ctx, h.collector);
+        h.fn.processElement2(rule("r-sp-exp", 1, "UPSERT", RuleType.PCT_CHANGE,
+                "{\"threshold\":5,\"direction\":\"up\",\"window_sec\":30,\"expire_at\":" + expireAt + "}", 0),
+                ctx, h.collector);
+        h.fn.processElement1(tick(BASE_TS, 10.0, 10.0), null, h.collector);
+
+        FlinkRuleTestHarness.InMemoryMapState spikeState = h.keyedStates.get("spikeWindow");
+        assertNotNull(spikeState);
+        assertTrue(spikeState.contains("r-sp-del"));
+        assertTrue(spikeState.contains("r-sp-exp"));
+
+        h.fn.processElement2(rule("r-sp-del", 2, "DELETE", RuleType.PCT_CHANGE,
+                "{\"threshold\":5,\"direction\":\"up\",\"window_sec\":30}", 0), ctx, h.collector);
+        assertFalse(spikeState.contains("r-sp-del"), "DELETE 必须清理对应 SPIKE 滑动窗口状态");
+
+        h.fn.onTimer(expireAt, null, h.collector);
+        assertFalse(spikeState.contains("r-sp-exp"), "onTimer 过期清理必须释放对应 SPIKE 滑动窗口状态");
+    }
 }

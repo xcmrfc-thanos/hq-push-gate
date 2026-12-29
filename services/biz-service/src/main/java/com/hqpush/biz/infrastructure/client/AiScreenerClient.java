@@ -1,26 +1,35 @@
 package com.hqpush.biz.infrastructure.client;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * ai-query 选股服务客户端（POST {@code /api/v1/ai/screen}），出站透传标准 W3C {@code traceparent}。
+ * ai-query 选股服务客户端（POST {@code /api/v1/ai/screen}），基于 JDK 21 原生 {@code HttpClient}
+ * 并出站透传标准 W3C {@code traceparent}。
  */
 @Component
 public class AiScreenerClient {
 
+    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(10);
+
     private final RestClient client;
 
+    @Autowired
     public AiScreenerClient(@Value("${hq.ai.url:http://127.0.0.1:23041}") String aiUrl) {
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(3_000);
-        rf.setReadTimeout(10_000);
+        this(aiUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+    }
+
+    AiScreenerClient(String aiUrl, Duration connectTimeout, Duration readTimeout) {
+        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
         this.client = RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(aiUrl)

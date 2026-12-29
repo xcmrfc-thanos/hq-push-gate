@@ -2,12 +2,14 @@ package com.hqpush.biz.infrastructure.client;
 
 import com.hqpush.biz.application.exception.DependencyUnavailableException;
 import com.hqpush.biz.infrastructure.security.InternalTokenService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -16,19 +18,27 @@ import java.util.Objects;
 /**
  * notify 内部 API 代理客户端（告警补拉/ACK、雷达 Hook 投递、端点连通性测试与用户数据合规导出/清理）。
  *
- * <p>出站统一携带 {@code X-Internal-Token} 与标准 W3C {@code traceparent} 链路头。</p>
+ * <p>基于 JDK 21 原生 {@code HttpClient}（支持 HTTP/2 与中断取消），出站统一携带
+ * {@code X-Internal-Token} 与标准 W3C {@code traceparent} 链路头。</p>
  */
 @Component
 public class AlertProxyService {
 
+    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(3);
+    private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(8);
+
     private final RestClient notify;
 
+    @Autowired
     public AlertProxyService(@Value("${hq.notify.url:http://127.0.0.1:23023}") String notifyUrl,
                              InternalTokenService internalTokens) {
+        this(notifyUrl, internalTokens, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+    }
+
+    AlertProxyService(String notifyUrl, InternalTokenService internalTokens,
+                      Duration connectTimeout, Duration readTimeout) {
         Objects.requireNonNull(internalTokens, "internalTokens");
-        SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
-        rf.setConnectTimeout(3_000);
-        rf.setReadTimeout(8_000);
+        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
         this.notify = RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(notifyUrl)

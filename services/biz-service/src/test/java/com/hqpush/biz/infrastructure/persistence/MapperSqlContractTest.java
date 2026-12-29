@@ -42,6 +42,7 @@ class MapperSqlContractTest {
         assertTrue(WebhookEndpointMapper.COLS.contains("COALESCE(quiet_hours_json::text, '') AS quietHoursJson"));
         String ownedSql = sqlOf(WebhookEndpointMapper.class.getMethod("findOwnedEnabledByIds", String.class, String.class));
         assertTrue(ownedSql.contains("enabled = TRUE"), ownedSql);
+        assertTrue(ownedSql.contains("CAST(#{ids} AS uuid[])"), ownedSql);
         assertFalse(ownedSql.contains("enabled = 1"), ownedSql);
 
         String insertSql = sqlOf(WebhookEndpointMapper.class.getMethod("insert", WebhookEndpoint.class));
@@ -54,6 +55,34 @@ class MapperSqlContractTest {
 
         String delSql = sqlOf(WebhookEndpointMapper.class.getMethod("delete", String.class, String.class));
         assertTrue(delSql.contains("user_id = #{userId}"), delSql);
+    }
+
+    @Test
+    void allMapperSqlsRemainPg18NativeBooleanAndJsonbCompliant() {
+        Class<?>[] mappers = {
+                AlertRuleMapper.class, AuditMapper.class, DeveloperMapper.class,
+                OutboxMapper.class, StrategyRadarMapper.class, SymbolMetaMapper.class,
+                UsageMapper.class, UserMapper.class, UserVipMapper.class, WebhookEndpointMapper.class
+        };
+        java.util.regex.Pattern intBool = java.util.regex.Pattern.compile(
+                "(?i)\\b(enabled|allow_sms|trading_hours_only|delivered|is_st|push_subscribe_changed)\\s*=\\s*[01]\\b");
+        for (Class<?> mapper : mappers) {
+            for (Method m : mapper.getDeclaredMethods()) {
+                if (!hasSqlAnnotation(m)) {
+                    continue;
+                }
+                String sql = sqlOf(m);
+                assertFalse(intBool.matcher(sql).find(),
+                        mapper.getSimpleName() + "." + m.getName() + " must not compare BOOLEAN with 0/1: " + sql);
+            }
+        }
+        assertTrue(AlertRuleMapper.COLS.contains("\"condition\"::text AS condition"));
+        assertTrue(AlertRuleMapper.COLS.contains("endpoint_ids_json::text AS endpointIdsJson"));
+        assertTrue(StrategyRadarMapper.COLS.contains("condition_json::text AS conditionJson"));
+        assertTrue(StrategyRadarMapper.COLS.contains("filters_json::text AS filtersJson"));
+        assertTrue(StrategyRadarMapper.COLS.contains("endpoint_ids_json::text AS endpointIdsJson"));
+        assertTrue(StrategyRadarMapper.COLS.contains("last_hits_json::text AS lastHitsJson"));
+        assertTrue(StrategyRadarMapper.LOG_COLS.contains("symbols_json::text AS symbolsJson"));
     }
 
     @Test
@@ -126,6 +155,13 @@ class MapperSqlContractTest {
             String sql = sqlOf(m);
             assertTrue(sql.contains("user_id = #{userId}") && sql.contains("RETURNING version"), sql);
         }
+    }
+
+    private static boolean hasSqlAnnotation(Method m) {
+        return m.isAnnotationPresent(Select.class)
+                || m.isAnnotationPresent(Insert.class)
+                || m.isAnnotationPresent(Update.class)
+                || m.isAnnotationPresent(Delete.class);
     }
 
     private static String sqlOf(Method m) {

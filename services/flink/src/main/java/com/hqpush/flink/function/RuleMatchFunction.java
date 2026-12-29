@@ -16,6 +16,7 @@ import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.state.StateTtlConfig;
+import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.MetricGroup;
@@ -73,15 +74,13 @@ public class RuleMatchFunction
             withTtl("lastTrigger", Types.LONG, RUNTIME_TTL);
     private static final MapStateDescriptor<String, Boolean> ONCE_FIRED_DESC =
             withTtl("onceFired", Types.BOOLEAN, RUNTIME_TTL);
-    private static final MapStateDescriptor<String, Double> SPIKE_PRICE_DESC =
-            withTtl("spikeRefPrice", Types.DOUBLE, RUNTIME_TTL);
-    private static final MapStateDescriptor<String, Long> SPIKE_TS_DESC =
-            withTtl("spikeRefTs", Types.LONG, RUNTIME_TTL);
+    private static final MapStateDescriptor<String, SpikeSlidingWindow> SPIKE_WINDOW_DESC =
+            withTtl("spikeWindow", TypeInformation.of(SpikeSlidingWindow.class), RUNTIME_TTL);
     private static final ListStateDescriptor<Integer> ACTIVE_COUNT_DESC =
             new ListStateDescriptor<>("ruleActiveCount", Types.INT);
 
     private static <V> MapStateDescriptor<String, V> withTtl(
-            String name, org.apache.flink.api.common.typeinfo.TypeInformation<V> type, StateTtlConfig ttl) {
+            String name, TypeInformation<V> type, StateTtlConfig ttl) {
         MapStateDescriptor<String, V> desc = new MapStateDescriptor<>(name, Types.STRING, type);
         desc.enableTimeToLive(ttl);
         return desc;
@@ -91,8 +90,7 @@ public class RuleMatchFunction
     private transient MapState<String, Long> deletedVer;
     private transient MapState<String, Long> lastTrigger;
     private transient MapState<String, Boolean> onceFired;
-    private transient MapState<String, Double> spikeRefPrice;
-    private transient MapState<String, Long> spikeRefTs;
+    private transient MapState<String, SpikeSlidingWindow> spikeWindows;
     private transient ListState<Integer> activeCountState;
 
     private transient Map<String, Optional<ParsedCondition>> conditionCache;
@@ -128,8 +126,7 @@ public class RuleMatchFunction
         deletedVer = getRuntimeContext().getMapState(DELETED_VER_DESC);
         lastTrigger = getRuntimeContext().getMapState(LAST_TRIGGER_DESC);
         onceFired = getRuntimeContext().getMapState(ONCE_FIRED_DESC);
-        spikeRefPrice = getRuntimeContext().getMapState(SPIKE_PRICE_DESC);
-        spikeRefTs = getRuntimeContext().getMapState(SPIKE_TS_DESC);
+        spikeWindows = getRuntimeContext().getMapState(SPIKE_WINDOW_DESC);
         conditionCache = new HashMap<>();
         eventSeq = new AtomicLong(0L);
         if (activeRuleCount == null) {
@@ -169,12 +166,13 @@ public class RuleMatchFunction
                     continue;
                 }
                 Long last = lastTrigger.get(rule.getRuleId());
-                if (last != null && nowSec - last < rule.getCooldownSec()) {
-                    continue;
-                }
+                boolean inCooldown = last != null && nowSec - last < rule.getCooldownSec();
                 ConditionSpec spec = parsed.spec();
                 if (spec instanceof PctChangeSpec pctSpec && pctSpec.isSpike()) {
-                    handleSpike(rule, pctSpec, lifecycle, onceKey, tick, ts, nowSec, traceId, out);
+                    handleSpike(rule, pctSpec, lifecycle, onceKey, inCooldown, tick, ts, nowSec, traceId, out);
+                    continue;
+                }
+                if (inCooldown) {
                     continue;
                 }
                 if (!spec.matches(snap, rule.getMarket().name(), rule.getSymbol())) {
@@ -195,37 +193,34 @@ public class RuleMatchFunction
 
     private void handleSpike(
             RuleMsg rule, PctChangeSpec pctSpec, LifecyclePolicy lifecycle, String onceKey,
-            Tick tick, long ts, long nowSec, String traceId, Collector<AlertEvent> out) throws Exception {
-        String sk = rule.getRuleId();
-        Double refP = spikeRefPrice.get(sk);
-        Long refT = spikeRefTs.get(sk);
-        if (refP == null || refT == null || refP <= 0) {
-            spikeRefPrice.put(sk, tick.getLastPrice());
-            spikeRefTs.put(sk, ts);
+            boolean inCooldown, Tick tick, long ts, long nowSec, String traceId,
+            Collector<AlertEvent> out) throws Exception {
+        double lastPrice = tick.getLastPrice();
+        if (!Double.isFinite(lastPrice) || lastPrice <= 0.0) {
             return;
         }
+        String sk = rule.getRuleId();
         int windowSec = pctSpec.windowSec();
         long winMs = windowSec * 1000L;
-        if (ts - refT > winMs * 2) {
-            spikeRefPrice.put(sk, tick.getLastPrice());
-            spikeRefTs.put(sk, ts);
-            return;
-        }
-        if (ts - refT < winMs) {
-            return;
-        }
-        if (pctSpec.toSpikeSpec().matches(refP, tick.getLastPrice())) {
+        SpikeSlidingWindow win = spikeWindows.get(sk);
+        if (win == null) { win = new SpikeSlidingWindow(); }
+        long latestTs = win.isEmpty() ? ts : Math.max(ts, win.latestTimestamp());
+        long cutoff = latestTs - winMs;
+        win.evictOlderThan(cutoff);
+        if (ts < cutoff) { return; }
+        double baseline = win.selectBaseline(pctSpec.direction(), lastPrice);
+        if (!inCooldown && Double.isFinite(baseline) && pctSpec.toSpikeSpec().matches(baseline, lastPrice)) {
             lastTrigger.put(rule.getRuleId(), nowSec);
-            if (lifecycle.once()) {
-                onceFired.put(onceKey, Boolean.TRUE);
-            }
+            if (lifecycle.once()) { onceFired.put(onceKey, Boolean.TRUE); }
             recordHit();
             out.collect(AlertEventBuilder.spikeAlert(
-                    rule, pctSpec.direction(), windowSec, refP, tick.getLastPrice(),
+                    rule, pctSpec.direction(), windowSec, baseline, lastPrice,
                     ts, nowSec, eventSeq.incrementAndGet(), traceId));
+            win.resetTo(ts, lastPrice);
+        } else {
+            win.add(ts, lastPrice);
         }
-        spikeRefPrice.put(sk, tick.getLastPrice());
-        spikeRefTs.put(sk, ts);
+        spikeWindows.put(sk, win);
     }
 
     @Override
@@ -317,8 +312,7 @@ public class RuleMatchFunction
 
     private void clearRuleState(String ruleId) throws Exception {
         lastTrigger.remove(ruleId);
-        spikeRefPrice.remove(ruleId);
-        spikeRefTs.remove(ruleId);
+        spikeWindows.remove(ruleId);
         conditionCache.remove(ruleId);
         String prefix = ruleId + ":";
         List<String> stale = new ArrayList<>();
@@ -338,6 +332,10 @@ public class RuleMatchFunction
 
     private void recordExpiredCleanup() {
         if (expiredCleanupTotalCounter != null) { expiredCleanupTotalCounter.inc(); }
+    }
+
+    int activeRuleCount() {
+        return activeRuleCount == null ? 0 : activeRuleCount.get();
     }
 
     private void adjustActiveRuleCount(int delta) {

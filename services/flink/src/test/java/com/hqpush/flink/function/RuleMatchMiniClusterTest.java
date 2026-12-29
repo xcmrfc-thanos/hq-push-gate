@@ -51,8 +51,8 @@ class RuleMatchMiniClusterTest {
     @Test
     void pulseRuleRespectsCooldown() throws Exception {
         String cond = "{\"threshold\":2,\"direction\":\"up\",\"window_sec\":30}";
-        long t1 = BASE_TS + 31_000L;
-        long t2 = t1 + 31_000L;
+        long t1 = BASE_TS + 15_000L;
+        long t2 = t1 + 15_000L;
         List<AlertEvent> out = runMiniCluster(
                 List.of(rule("r-pulse", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 60)),
                 List.of(
@@ -106,7 +106,7 @@ class RuleMatchMiniClusterTest {
                 List.of(rule("r-both-down", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
                 List.of(
                         tick(BASE_TS, 10.0, 10.0),
-                        tick(BASE_TS + 31_000L, 9.7, 10.0)));
+                        tick(BASE_TS + 20_000L, 9.7, 10.0)));
         assertEquals(1, out.size());
         assertTrue(out.get(0).getTitle().contains("快速跳水"));
         assertFalse(out.get(0).getTitle().contains("快速拉升"));
@@ -114,6 +114,30 @@ class RuleMatchMiniClusterTest {
         assertEquals("both", detail.path("direction").asText());
         assertTrue(detail.path("spike").asBoolean());
         assertEquals(30, detail.path("window_sec").asInt());
+    }
+
+    @Test
+    void slidingWindowCatchesCrossBoundarySpikeAndEvictsExpiredSamples() throws Exception {
+        String cond = "{\"threshold\":2,\"direction\":\"up\",\"window_sec\":30}";
+        // t=0s 10.0 -> t=20s 9.8 -> t=35s 10.05（t=0s 已过期驱逐，相对窗内 9.8 涨幅 +2.55% >= 2% 必须命中）
+        List<AlertEvent> boundaryHits = runMiniCluster(
+                List.of(rule("r-slide-boundary", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
+                List.of(
+                        tick(BASE_TS, 10.0, 10.0),
+                        tick(BASE_TS + 20_000L, 9.8, 10.0),
+                        tick(BASE_TS + 35_000L, 10.05, 10.0)));
+        assertEquals(1, boundaryHits.size(), "跨窗边界脉冲不得漏报");
+        JsonNode detail = MAPPER.readTree(boundaryHits.get(0).getDetailJson());
+        assertEquals(9.8, detail.path("ref").asDouble(), 1e-4);
+        assertEquals(10.05, detail.path("last").asDouble(), 1e-4);
+
+        // t=0s 10.0 -> t=31s 10.5（间隔 31s > 30s 窗口，过期样本已驱逐，不得误报）
+        List<AlertEvent> expiredOut = runMiniCluster(
+                List.of(rule("r-slide-expired", 1, "UPSERT", RuleType.PCT_CHANGE, cond, 0)),
+                List.of(
+                        tick(BASE_TS, 10.0, 10.0),
+                        tick(BASE_TS + 31_000L, 10.5, 10.0)));
+        assertTrue(expiredOut.isEmpty(), "超过 window_sec 的旧样本必须被驱逐不得误报");
     }
 
     @Test
