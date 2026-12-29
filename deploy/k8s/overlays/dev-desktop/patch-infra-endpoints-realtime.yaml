@@ -1,0 +1,8 @@
+# dev-desktop 专用：默认启用 Go 轻量实时计算引擎，无需部署 Flink 集群。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: infra-endpoints
+  namespace: ns-realtime
+data:
+  MARKET_WORKER_COMPUTE_MODE: "go"

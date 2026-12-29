@@ -13,6 +13,7 @@ data:
   HQ_GATEWAY_KAFKA_BROKERS: hq-kafka-bootstrap.ns-infra.svc:9092
   MARKET_WORKER_KAFKA_BROKERS: hq-kafka-bootstrap.ns-infra.svc:9092
   MARKET_WORKER_REDIS_ADDR: redis-hq-master.ns-infra.svc:6379
+  MARKET_WORKER_COMPUTE_MODE: "flink"
   RUM_ALLOWED_ORIGINS: "https://hqpush.example.com,https://api.hqpush.example.com"
   RUM_MAX_BODY_BYTES: "32768"
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.ns-infra.svc:4317
@@ -92,6 +93,7 @@ stringData:
   HQ_GATEWAY_INTERNAL_TOKEN: ""    # /internal/bench/* 内部鉴权令牌
   HQ_GATEWAY_INGEST_TOKEN: ""      # /ingest/ticks 接入鉴权令牌
   MARKET_WORKER_CLICKHOUSE_DSN: "" # clickhouse://clickhouse-hq.ns-infra.svc:9000/default?username=hqpush&password=<password>
+  MARKET_WORKER_PG_DSN: ""         # postgres://hqpush:<password>@pg-hq-pooler.ns-infra.svc:5432/hqpush?sslmode=require (MARKET_WORKER_COMPUTE_MODE=go)
 ---
 apiVersion: v1
 kind: Secret

@@ -1,4 +1,6 @@
-# 本地开发环境（PostgreSQL 18 / Redis 8 / Kafka 4.4 / ClickHouse 26.8 单实例 + Flink 2.3 单 JM/TM）。
+# 本地开发环境（PostgreSQL 18 / Redis 8 / Kafka 4.4 / ClickHouse 26.8 单实例 + 可选 Flink 2.3 单 JM/TM）。
+# 默认 MARKET_WORKER_COMPUTE_MODE=go（无需启动 Flink 即可交付完整实时告警与 1m K 线）；
+# 如需切换至 Flink 引擎：执行 `docker compose --profile flink up -d` 并设置 MARKET_WORKER_COMPUTE_MODE=flink。
 # Flink、APISIX、监控栈按需经 --profile 启用。
 #
 # 宿主机端口统一规划（从 23001 起，避开系统常用端口）：
@@ -15,6 +17,8 @@ name: hq-push-gate
 # 宿主机/容器化业务服务通用开发密钥占位（严禁用于生产；覆盖请通过 .env 注入）
 x-hq-dev-env: &hq-dev-env
   HQ_MASTER_KEYS: "${HQ_MASTER_KEYS:-k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}"
+  MARKET_WORKER_COMPUTE_MODE: "${MARKET_WORKER_COMPUTE_MODE:-go}"
+  MARKET_WORKER_PG_DSN: "${MARKET_WORKER_PG_DSN:-postgres://hqpush:hqpush@127.0.0.1:23001/hqpush?sslmode=disable}"
 
 services:
   postgres:
@@ -149,6 +153,7 @@ services:
       timeout: 5s
       retries: 20
 
+  # 可选 Flink 实时计算引擎（仅在 MARKET_WORKER_COMPUTE_MODE=flink 时经 --profile flink 启用）
   flink-jobmanager:
     build:
       context: ..

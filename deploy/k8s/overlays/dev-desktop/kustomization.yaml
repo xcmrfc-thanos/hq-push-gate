@@ -52,6 +52,11 @@ patches:
     target:
       kind: ConfigMap
       name: infra-endpoints
+  - path: patch-infra-endpoints-realtime.yaml
+    target:
+      kind: ConfigMap
+      name: infra-endpoints
+      namespace: ns-realtime
   - path: patch-hq-gateway-sim.yaml
     target:
       kind: Deployment

@@ -187,6 +187,9 @@ spec:
             - name: MARKET_WORKER_CLICKHOUSE_DSN
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: MARKET_WORKER_CLICKHOUSE_DSN }
+            - name: MARKET_WORKER_PG_DSN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: MARKET_WORKER_PG_DSN, optional: true }
             # OTLP 端点由 infra-endpoints 统一注入（prod overlay 可按需覆写或置空关闭）
             - name: OTEL_SERVICE_NAME
               value: "market-worker"
