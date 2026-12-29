@@ -4,12 +4,12 @@
 
 ## 目录与安装顺序
 
-1. `kubectl apply -k deploy/k8s/00-platform/` —— 命名空间、ResourceQuota、LimitRange、NetworkPolicy、PriorityClass（`realtime` 最高）
+1. `kubectl apply -k deploy/k8s/00-platform/` —— 命名空间、ResourceQuota（`ns-push` `20C/36C`、`ns-query` `8C/10C`）、LimitRange、NetworkPolicy（含 `hq-tier: edge` 入口放行）、PriorityClass（`realtime` 最高）
 2. 前置 Operator（外部安装，见下表）
-3. `kubectl apply -k deploy/k8s/40-stateful/`（含 `configMapGenerator`，渲染请使用 `kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful`）—— CloudNativePG PG 18、`RedisReplication` + `RedisSentinel`、Strimzi Kafka、Altinity ClickHouse、FlinkDeployment、PgBouncer、Grafana、`kafka-exporter:v1.12.0`、Alloy、node-exporter、blackbox、`rum-collector`
-4. `kubectl apply -k deploy/k8s/10-config/ && kubectl apply -k deploy/k8s/20-workloads/ && kubectl apply -k deploy/k8s/30-jobs/`（`30-jobs` 同样需 `--load-restrictor=LoadRestrictionsNone`）
+3. `kubectl apply -k deploy/k8s/40-stateful/`（含 `configMapGenerator`，渲染请使用 `kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful`）—— CloudNativePG PG 18（`shared_buffers=2GB` / `max_connections=300`）、`RedisReplication` + `RedisSentinel`（`maxmemory 3gb`）、Strimzi Kafka 4.4.0 KRaft、Altinity ClickHouse 26.8（PVC `500Gi` Retain + 内存上限）、FlinkDeployment（`parallelism: 2` / RocksDB / `runAsUser: 9999`）、PgBouncer（`pg-hq-pooler`，`max_db_connections=100`）、Grafana、`kafka-exporter:v1.12.0`、Alloy（`NODE_NAME` 过滤本节点 Pod）、node-exporter、blackbox、`rum-collector`
+4. `kubectl apply -k deploy/k8s/10-config/ && kubectl apply -k deploy/k8s/20-workloads/ && kubectl apply -k deploy/k8s/30-jobs/`（`30-jobs` 含 `scripts-lib`、`sync-announcements` 与 `compute-daily-scores`，需 `--load-restrictor=LoadRestrictionsNone`；`backup.sh`/`restore.sh` 已内置于 `db-backup` 镜像）
 5. 本地/开发单节点观测后端（可选）：`kubectl apply -k deploy/k8s/40-obs-local/`（仅 `overlays/dev-desktop` 引用；`prod` 对接外部 HA 后端）
-6. 边缘网关：`kubectl apply -k deploy/k8s/50-edge/`（APISIX Ingress Controller Helm values、upstreams、分片 routes、cert-manager 与 status-page）
+6. 边缘网关：`kubectl apply -k deploy/k8s/50-edge/`（APISIX HA `replicaCount: 3`、`ApisixGlobalRule/global-prometheus`、`ApisixPluginConfig` 限流去重、18 条同步路由含 `/api/v1/scores/*` 与 `/api/v1/ai/scores/*`、cert-manager 与 status-page）
 
 ## 前置 Operator
 

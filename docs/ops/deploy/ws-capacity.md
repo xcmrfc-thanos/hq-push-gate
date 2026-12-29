@@ -64,7 +64,7 @@ net.ipv4.tcp_wmem = 4096 65536 16777216
 ### 2.4 容量估算
 
 - 单连接内存 ≈ gorilla 读写缓冲（4KB+4KB）+ Conn 结构 + 通道/索引开销，按 15~25KB/连接估算；20 万连接约 3~5GB 堆内存，Pod requests/limits 需留余量；
-- 单实例 `MAX_CONNS` 与副本数取 `总连接目标 / 副本数`，并保证 HPA maxReplicas × `MAX_CONNS` 覆盖峰值；
+- 单实例 `MAX_CONNS` 与副本数取 `总连接目标 / 副本数`，并保证 HPA maxReplicas × `MAX_CONNS` 覆盖峰值（`ns-push` `ResourceQuota` 当前基线：`requests 20C/20Gi`、`limits 36C/36Gi`）；
 - 压测（`bench`/`scripts/e2e`）需验证 `MAX_CONNS` 拒绝路径返回 503 且被拒绝连接不占用 goroutine 读循环。
 
 ## 3. 验证

@@ -5,13 +5,17 @@
 | 能力 | standalone `deploy/apisix/apisix.yaml` | K8s `deploy/k8s/50-edge/` | 说明 |
 |---|---|---|---|
 | 上游健康检查 | 顶层 `upstreams:` 定义 active HTTP `/healthz` + passive | `apisix-upstreams.yaml` 中每服务 `ApisixUpstream.healthCheck` | 被动健康检查仅将 **5xx**（`500/502/503/504`）判为不健康，**禁止包含 `429`**（避免限流误摘除健康节点） |
-| 插件复用 | 顶层 `plugin_configs:`（`limit-20`/`limit-60`/`limit-120`/`jwt-limit-20`/`jwt-limit-120`/`deny-403`） | `routes/{ai-rum,auth-rest,ws-hooks-web}.yaml` | 统一限流、鉴权与拒绝策略 |
+| 全局指标采集 | 顶层 `global_rules:` 启用 `prometheus` 插件 | `apisix-global-rules.yaml`（`ApisixGlobalRule/global-prometheus`） | 统一采集全量路由指标（`prefer_name: true`） |
+| 插件复用 | 顶层 `plugin_configs:`（`limit-20`/`limit-60`/`limit-120`/`jwt-limit-20`/`jwt-limit-120`/`deny-403`） | `ApisixPluginConfig`（`limit-20`/`limit-120`，`routes/auth-rest.yaml`） | 统一限流、鉴权与拒绝策略，去重重复内联配置 |
+| 高可用与并发 | 单机 Compose（`apache/apisix:3.21.0-debian`） | `apisix-helm-values.yaml`：`replicaCount: 3`、`PDB minAvailable: 2`、`workerConnections: 65536` | 支撑多副本容灾与高并发长连接 |
 | 超时 | `timeout` `connect/send/read`（AI read 90s、WS 3600s） | `ApisixUpstream.timeout` 同口径 | 防止慢上游耗尽网关连接；WS 长连接不沿用短读超时 |
 | 重试 | `biz-service-noretry`（`retries: 0`）与 `biz-service`（`retries: 1`） | 同名独立 Service + `ApisixUpstream` | 匿名认证、`ws-ticket`、`logout`、`open-api`、`ai-query`、`ws`、`notify` 回调均严格 `retries: 0` |
 | 多副本限流 | `limit-count.policy: redis`（`redis_host: redis`） | `redis_host: redis-hq-master.ns-infra.svc` | Redis 共享计数，`allow_degradation: true` 保证短暂故障时降级放行 |
 | 保留边界 | `/api/v1/admin/*` 与 `/internal/*`（除 `/internal/hooks/*`）显式 403 | 同步保留 | 仅暴露规范路径，不包含历史短路径或旧票据路径 |
 
-## 2. 路由矩阵（与 `apisix.yaml` 及 `50-edge/routes/` 严格一致）
+## 2. 路由矩阵（与 `apisix.yaml` 及 `50-edge/routes/` 严格一致，共 18 条同步路由）
+
+> 由 `python3 scripts/security/check-apisix-sync.py` 强制校验（`18 routes, 8 upstreams, 0 passive 429, 0 forbidden paths`）。
 
 | 路径 | 上游 | 鉴权 | 重试 |
 |---|---|---|---|
@@ -20,10 +24,12 @@
 | `POST /api/v1/auth/logout` | `biz-service-noretry` | JWT（`jwt-limit-20`） | 0 |
 | `/api/v1/admin`、`/api/v1/admin/*` | `blackhole` | 公网 403 | — |
 | `/open/v1/*` | `biz-service-noretry` | AK/SK 防重放（120/min/IP） | 0 |
+| `/api/v1/ai/scores/*` | `ai-query` | JWT（120/min/IP） | 0 |
 | `/api/v1/ai/*` | `ai-query` | JWT + 注入可信 `X-User-Id`（30/min/IP） | 0 |
 | `/api/v1/rum` | `rum-collector` | 匿名（120/min/IP） | 1 |
+| `/api/v1/scores/*` | `biz-service` | JWT（`limit-120`） | 1 |
 | `/api/*` | `biz-service` | JWT（`jwt-limit-120`） | 1 |
-| `/ws` | `ws-gateway` | `ws-gateway` 校验（`tk_` 票据优先，兼容 JWT） | 0 |
+| `/ws` | `ws-gateway` | `ws-gateway` 校验（`limit-conn: 100`、`limit-req: 5`；`tk_` 票据优先，兼容 JWT） | 0 |
 | `/internal/hooks/*` | `notify` | 服务商签名校验（60/min/IP） | 0 |
 | `/internal`、`/internal/*` | `blackhole` | 公网 403 | — |
 | `/status`、`/status/*` | `status-page` | 匿名 | 1 |

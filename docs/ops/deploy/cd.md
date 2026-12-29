@@ -30,6 +30,8 @@
 2. Tag 触发时 `verify-release` 强校验：`verify_migrations.py`、`apply.sh`/`backup.sh` 语法、`verify-pins.sh`，以及 Tag 必须等于 `v$(cat VERSION)`。
 3. 集群发布由具备权限的人员按 [release-rollback.md](../runbooks/release-rollback.md) 手动执行：先 `staging` 渲染/apply 并完成冒烟（登录 → AI 选股 → 策略雷达试跑 → Hook Test Ping → WS 订阅），确认后再执行 `prod`。
 4. 生产 `app-secrets` / `reconcile-secrets` 由集群侧 External Secrets 或发布前受控步骤注入；流水线与文档均不保存、不打印 Secret 明文。
+5. `deploy/k8s/30-jobs/` 通过 `configMapGenerator` 注入共享库 `scripts-lib`（`scripts/_lib/*.py`）与日频任务脚本（含 `sync-announcements` 与 `compute-daily-scores`）；`backup.sh`/`restore.sh` 已直接内置于 `db-backup` 镜像。
+6. 在线服务资源基线：`ai-query` 配置 HPA（`2..8` 副本，内存上限 `512Mi`）；`biz-service` 配置 `-XX:MaxRAMPercentage=65.0` 与内存上限 `1536Mi`。
 
 ## 4. Runner 与环境要求
 

@@ -4,6 +4,8 @@
 
 | 文档 | 说明 |
 |---|---|
+| [quickstart-tutorial.md](deploy/quickstart-tutorial.md) | 从零上手实战教程：工具链、`.env`、Lite/Full 启动、迁移、日频 4 维评分流水线、E2E 冒烟与 K8s 演进 |
+| [middleware-guide.md](deploy/middleware-guide.md) | 中间件部署、调优与排障指南（PG/PgBouncer、CK、Redis、Kafka、Flink、APISIX、可观测与 ES/Doris 选型边界） |
 | [cd.md](deploy/cd.md) | GitHub Actions CI/Release 流水线、14 镜像矩阵、不可变标签与发布边界 |
 | [lite.md](deploy/lite.md) | 单机轻量模式部署指南（PG 18 + Redis 8.2 + ClickHouse 26.8） |
 | [migrations.md](deploy/migrations.md) | PostgreSQL 18 / ClickHouse / Doris 绿地基线与版本化迁移校验 |

@@ -44,7 +44,7 @@
 | `notify_send_log` | PostgreSQL `18` | `notify` 定时分批清理（`NOTIFY_SEND_LOG_RETENTION`） | `90 天` |
 | `outbox_event`（`PUBLISHED`） | PostgreSQL `18` | `outbox-publisher` 定时清理（`OUTBOX_PUB_RETENTION`） | `7 天` |
 | `tick_local` | ClickHouse `26.8` | 建表 `TTL + INTERVAL 12 MONTH` | `12 个月` |
-| `alert_event_detail` | Doris | `migrations/doris/V1__alert_event_detail.sql` 按天动态分区（`start=-90`）自动淘汰 | `90 天` |
+| `alert_event_detail` | Doris | `migrations/doris/0001_alert_event_detail.sql` 按天动态分区（`start=-90`）自动淘汰 | `90 天` |
 
 辅助维护 SQL：[docs/ops/sql/alert_record_cleanup.sql](../sql/alert_record_cleanup.sql)、[docs/ops/sql/doris_alert_event_detail_ttl.sql](../sql/doris_alert_event_detail_ttl.sql)。
 

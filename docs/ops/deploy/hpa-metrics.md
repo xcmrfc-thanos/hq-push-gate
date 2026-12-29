@@ -9,7 +9,8 @@
 | `ws-gateway` | ns-push | `Pods` 自定义指标 `ws_gateway_connections`（AverageValue 20000）+ `Resource` CPU 70% | 自定义指标需 prometheus-adapter + Prometheus；CPU 指标需 metrics-server |
 | `hq-gateway` | ns-realtime | `Resource` CPU 70% | metrics-server |
 | `quote-push` | ns-realtime | `Resource` CPU 70% | metrics-server |
-| `biz-service` | ns-query | `Resource` CPU 70% | metrics-server |
+| `biz-service` | ns-query | `Resource` CPU 70%（容器内存上限 `1536Mi`，`-XX:MaxRAMPercentage=65.0`） | metrics-server |
+| `ai-query` | ns-ai | `Resource` CPU 70%（`minReplicas: 2` / `maxReplicas: 8`，内存上限 `512Mi`） | metrics-server |
 
 ## 2. 指标名映射（关键）
 

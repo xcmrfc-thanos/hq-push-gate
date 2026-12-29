@@ -7,7 +7,7 @@
 | 组件 | Compose（`--profile obs`） | K8s 位置 | 说明 |
 |---|---|---|---|
 | Loki | `23037 -> 3100` | `40-obs-local/observability-loki.yaml`（仅 `dev-desktop`） | 单节点文件存储，保留期默认 **14 天（336h）**；生产对接外部 HA Loki |
-| Alloy | `23038 -> 12345`（UI） | `40-stateful/observability-alloy.yaml`（DaemonSet） | 采集容器/Pod stdout+stderr，推送 Loki |
+| Alloy | `23038 -> 12345`（UI） | `40-stateful/observability-alloy.yaml`（DaemonSet） | 按 `NODE_NAME`（`spec.nodeName`）仅采集本节点 Pod stdout+stderr，经 `infra-endpoints.LOKI_PUSH_URL` 推送 Loki |
 | Grafana 数据源 | `23008 -> 3000` | `40-stateful/observability-grafana.yaml` | 自动加载 `Loki` 数据源（uid `hq-loki`） |
 
 配置文件：`deploy/observability/loki/loki.yml`、`deploy/observability/alloy/config.alloy`、`deploy/observability/alloy/config-k8s.alloy`、`deploy/observability/grafana/provisioning/datasources/loki.yml`。

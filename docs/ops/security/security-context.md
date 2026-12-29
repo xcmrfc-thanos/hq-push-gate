@@ -27,8 +27,8 @@ securityContext:
 |---|---|---|---|
 | `hq-gateway` / `quote-push` | `ns-realtime` | `10001` | `/tmp` emptyDir |
 | `ws-gateway` / `notify` | `ns-push` | `10001` | `/tmp` emptyDir |
-| `biz-service` | `ns-query` | `10001` | `/tmp` emptyDir |
-| `ai-query` | `ns-ai` | `10001`（`PYTHONDONTWRITEBYTECODE=1`） | `/tmp` emptyDir |
+| `biz-service` | `ns-query` | `10001`（`-XX:MaxRAMPercentage=65.0`，上限 `1536Mi`） | `/tmp` emptyDir |
+| `ai-query` | `ns-ai` | `10001`（`PYTHONDONTWRITEBYTECODE=1`，HPA `2..8`，上限 `512Mi`） | `/tmp` emptyDir |
 | `ingest-worker` / `outbox-publisher` | `ns-offline` | `10001` | `/tmp` emptyDir |
 | `web` | `ns-web` | `10001` | `/data`、`/config`、`/tmp` emptyDir |
 
@@ -37,7 +37,8 @@ securityContext:
 ## 2. 一致标签与成本标签
 
 - **基础标签**：`app`、`app.kubernetes.io/name`、`app.kubernetes.io/component`、`app.kubernetes.io/part-of: hq-push-gate`、`app.kubernetes.io/managed-by: kustomize`、`team: platform`。
-- **命名空间标签**（`deploy/k8s/00-platform/ns-quota.yaml`）：`team: platform`、`hq-tier: app|infra`。
+- **命名空间标签**（`deploy/k8s/00-platform/ns-quota.yaml`）：`team: platform`、`hq-tier: app|infra|edge`（`NetworkPolicy` 基于 `hq-tier: edge` 放行网关至 `ns-infra` Redis/RUM 与 `ns-query` `biz-service`）。
+- **配额基线**：`ns-push`（`requests 20C/20Gi`、`limits 36C/36Gi`）、`ns-query`（`requests 8C/8Gi`、`limits 10C/10Gi`）、`ns-ai` 支持 `ai-query` HPA `2..8` 副本。
 - **环境成本标签**（`deploy/k8s/overlays/{dev-desktop,staging,prod}/kustomization.yaml`）：`includeSelectors: false` + `includeTemplates: true` 注入 `environment: dev|staging|prod`、`hq-env`、`team: platform`。
 
 ## 3. 资源边界与静态门禁

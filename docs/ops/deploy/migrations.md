@@ -6,7 +6,7 @@
 
 | 问题 | 处理 |
 |---|---|
-| 按文件名字典序执行（`V10__` 排在 `V1__` 前） | `list_sql_files` 提取 `V{n}` 数值并 zero-pad 后排序（V1 < V2 < V10），重复版本号/非法命名直接失败 |
+| 按文件名字典序执行或八进制解析误判（`0008`/`0009`） | 严格采用 4 位零填充命名 `0001_<slug>.sql`（如 `0001_init.sql`、`0001_alert_event_detail.sql`），`apply.sh` 强制使用 `$((10#$num))` 十进制解析并要求从 `0001` 连续递增，重复版本号/非法命名直接失败 |
 | 无锁 | PostgreSQL 每个迁移事务内 `pg_advisory_xact_lock(724501001)` + 事务内重查 `schema_migrations`，多执行器并发只会应用一次（`--no-transaction` 用会话级 `pg_advisory_lock`）；ClickHouse 用 `--status/--verify` 预检 + 单执行器（K8s Job），DDL 要求自身幂等 |
 | 无事务 | PG 默认 `psql --single-transaction`：迁移 SQL 与 `schema_migrations` 登记同事务，任一失败一起回滚；`--no-transaction` 仅用于 `CONCURRENTLY` 等（失败可能部分生效，必须人工核对） |
 | checksum/记录不一致 | 执行前预检：已应用迁移文件被修改（checksum mismatch）或 DB 有记录但仓库缺文件（drift）在 apply 前 fail-fast；旧记录 checksum 为空时自动回填；`--verify` 独立校验 |
@@ -25,7 +25,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --dry-run
 PGPASSWORD=... scripts/migrate/apply.sh --target pg
 CH_URL=http://127.0.0.1:23004 scripts/migrate/apply.sh --target ck
 
-# 基线登记（旧库已有表结构，仅登记 V1..VN 不执行）
+# 基线登记（旧库已有表结构，仅登记 0001..N 不执行）
 PGPASSWORD=... scripts/migrate/apply.sh --base 11
 
 # 不可进事务的在线 DDL（如 CREATE INDEX CONCURRENTLY）
@@ -67,10 +67,10 @@ PostgreSQL 常见锁风险与约定：
 | （暂无） | — | — | — | — |
 
 ## 5. 验证与自检记录（本地 Docker PG 18 实测）
-- 数值顺序：新增 V4/V5/V10 临时迁移，`--dry-run` 输出 V4→V5→V10（V1/V2 已应用）；
-- 失败回滚：含语法错误的 V3 迁移执行返回非 0，探测表未创建、`schema_migrations` 无 V3 记录；
-- checksum 篡改：修改已应用 V1 后 `--status`/apply 均报 `CHECKSUM MISMATCH` 并返回 1，apply 不继续执行后续迁移；
-- drift：插入仓库不存在的 `V99__ghost.sql` 记录后 `--verify` 报 `DRIFT` 返回 1；
+- 数值顺序：严格校验 `0001_<slug>.sql` 命名与连续递增，强制十进制 `10#` 解析避免 `0008`/`0009` 八进制报错；
+- 失败回滚：含语法错误的 `0003_bad.sql` 迁移执行返回非 0，探测表未创建、`schema_migrations` 无该版本记录；
+- checksum 篡改：修改已应用 `0001_init.sql` 后 `--status`/apply 均报 `CHECKSUM MISMATCH` 并返回 1，apply 不继续执行后续迁移；
+- drift：插入仓库不存在的 `0099_ghost.sql` 记录后 `--verify` 报 `DRIFT` 返回 1；
 - 并发安全：事务内 advisory lock + 事务内重查；`--no-transaction` 会话级锁已用临时迁移验证可登记；
 - ClickHouse 流程沿用原有 HTTP 单语句执行 + checksum 校验（未在本地起 CK 容器冒烟，需在预发验证）。
 

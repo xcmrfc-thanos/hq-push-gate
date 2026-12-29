@@ -28,7 +28,7 @@
 | `edge-and-availability.yml` | `hq-availability`、`hq-edge-sli`、`hq-probes`、`hq-rum` | `ServiceDown`、`Api5xxErrorRateHigh/Critical`、`ApiLatencyP99High/Critical`、`ProbeFailing/Critical`、`ProbeLatencyHigh`、`ProbeTLSExpiringSoon`、RUM 错误率与 JS 报错 |
 | `pipeline-and-alerts.yml` | `hq-alert-reliability`、`hq-pipeline`、`hq-resilience`、`hq-backpressure` | `DeadLetterGrowing`、`NotifyRetryBacklog`、`AlertOfflineBacklog`、`NotifyEndpointDegraded`、`OutboxPublishFailing`、`OutboxDeadEvents`、`IngestWriteErrors`、`WsStaleMessagesSurge`、`WsAckForwardFailing`、`QuotePushStalled`、`WsConnectionsRejectedSurge`、`CircuitBreakerOpen/HalfOpenStuck`、`ResilienceTimeoutsHigh`、`QuotePushQueueBacklog`、`TickE2ELatencyHigh`、`WsSlowConsumerDropSpike`、LLM 上游请求/延迟告警（`LlmUpstreamLatencyP95High` 等） |
 | `platform-and-capacity.yml` | `hq-infra-capacity`、`hq-certificates`、`hq-backup`、`hq-cost-budget` | `NodeDiskSpaceLow/Critical`、`NodeInodeUsageHigh`、`PvcUsageHigh`、`ObservabilityComponentDown`、`CertificateExpiringSoon/Critical`、`CertificateNotReady`、`CertManagerAbsent`、`BackupJobFailed`、`BackupCronJobStale/Suspended`、`CnpgBackupFailed/Missing`、`HqNamespaceQuotaHigh` |
-| `streaming-infra.yml` | `hq-flink`、`hq-kafka` | `FlinkCheckpointFailing`、`FlinkJobRestarting`、`FlinkBackpressureHigh`、`FlinkBusyHigh`、`FlinkJobDown`、`KafkaExporterDown`、`KafkaConsumerLagHigh/Critical/Growing`、`KafkaUnderReplicatedPartitions`、`KafkaOfflinePartitions` |
+| `streaming-infra.yml` | `hq-flink`、`hq-kafka` | `FlinkCheckpointFailing`、`FlinkJobRestarting`、`FlinkBackpressureHigh`、`FlinkBusyHigh`、`FlinkJobDown`、`KafkaExporterDown`、`KafkaConsumerLagHigh/Critical/Growing`、`KafkaUnderReplicatedPartitions`、`KafkaOfflinePartitions`（`kafka_topic_partition_leader == -1`） |
 
 运行时版本基线：Flink `2.3.1`（Prometheus reporter `:9250/metrics`）、`danielqsj/kafka-exporter:v1.12.0`（`:9308/metrics`）。
 
@@ -53,8 +53,8 @@
   - HTTP 中间件与 Kafka 生产/消费自动提取与注入 W3C `traceparent`，支持 `obs.StartLinkedSpan` 异步批处理关联。
 - **Java 服务（`biz-service` / `flink`）**：
   - HTTP 入口与 Flink Kafka source/sink 透传 W3C `traceparent` 并写入 MDC `trace_id`。
-- **Python `ai-query`（OTLP/HTTP 导出器）**：
-  - `services/ai-query/app/infrastructure/otlp_exporter.py` 提供轻量零重依赖 OTLP/HTTP Span 导出器，读取 `OTEL_EXPORTER_OTLP_ENDPOINT`、`OTEL_SERVICE_NAME`、`OTEL_EXPORTER_OTLP_TIMEOUT`（默认 `2.0s`）。未设置端点时静默跳过导出，不影响服务启动。
+- **Python `ai-query`（OTLP/HTTP JSON 导出器）**：
+  - `services/ai-query/app/infrastructure/otlp_exporter.py` 提供轻量零重依赖 OTLP/HTTP Span 导出器，在 K8s 中通过 `10-config/infra.yaml` 统一注入 `OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.ns-infra.svc:4318` 与 `OTEL_EXPORTER_OTLP_PROTOCOL: http/json`（Go 与 `biz-service` 使用 `:4317` `grpc`），读取 `OTEL_SERVICE_NAME`、`OTEL_EXPORTER_OTLP_TIMEOUT`（默认 `2.0s`）。未设置端点时静默跳过导出，不影响服务启动。
   - LLM 客户端调用自动透传 `traceparent` 至上游模型服务。
 
 ## 5. Grafana 管理员口令（禁止硬编码）

@@ -6,7 +6,7 @@
 
 | 组件 | 完整分布式版（`deploy/docker-compose.yml`） | 单机轻量版（`deploy/docker-compose.lite.yml`） |
 |---|---|---|
-| PostgreSQL `18` | ✅ | ✅（内存限额 `192MB`） |
+| PostgreSQL `18` | ✅ | ✅（内存限额 `192MB`，`max_connections=60`、`shared_buffers=64MB`、`work_mem=2MB`） |
 | Redis `8.2` | ✅ | ✅（内存限额 `64MB`，`maxmemory 48mb`） |
 | ClickHouse `26.8` | ✅ | ✅（内存限额 `512MB` + `deploy/clickhouse/lite-config.xml` 低内存配置） |
 | Kafka `4.4.0` + Flink `2.3.1` | ✅（~3GB+ 内存） | ❌ 关闭（策略雷达直接扫描 CK + PG） |
@@ -24,7 +24,8 @@
 # 1. 启动三件套基础设施（PG 18 + Redis 8.2 + ClickHouse 26.8；端口仅绑定 127.0.0.1）
 make up-lite
 
-# 2. 应用数据库基线与校验（migrations/postgres/V1__init.sql + migrations/clickhouse/V1__init.sql）
+# 2. 应用数据库基线与校验（migrations/postgres/0001_init.sql + migrations/clickhouse/0001_init.sql）
+python3 scripts/migrate/verify_migrations.py
 PGPASSWORD=hqpush CH_PASSWORD=hqpush bash scripts/migrate/apply.sh --target all
 
 # 3. 离线快照/元数据：回填全市场股票元数据到 PostgreSQL symbol_meta
@@ -44,11 +45,17 @@ HQ_CLICKHOUSE_URL=http://127.0.0.1:23004 HQ_CLICKHOUSE_PASSWORD=hqpush \
 
 # 7. 启动前端工作台（PC: 23031 / H5: 23032）
 make web-dev-pc
+
+# 8. 可选：同步公告与计算 4 维客观评分，并运行 Lite 端到端冒烟
+HQ_PG_HOST=127.0.0.1 HQ_PG_PORT=23001 HQ_PG_PASSWORD=hqpush python3 scripts/daily/sync_announcements.py --days 7
+HQ_PG_HOST=127.0.0.1 HQ_PG_PORT=23001 HQ_PG_PASSWORD=hqpush HQ_CLICKHOUSE_URL=http://127.0.0.1:23004 HQ_CLICKHOUSE_PASSWORD=hqpush \
+  python3 scripts/daily/compute_daily_scores.py --batch-size 250
+python3 scripts/ops/smoke_e2e.py --mode lite
 ```
 
 ## 3. 收盘定时任务建议（Crontab）
 
-在云主机上配置两条交易日盘后 Cron 即可保持选股宽表每日自动更新（K8s 中对应 `deploy/k8s/30-jobs/sync-symbol-meta.yaml` 与 `deploy/k8s/30-jobs/compute-daily-indicators.yaml`）：
+在云主机上配置交易日盘后 Cron 即可保持选股宽表与 4 维评分每日自动更新（K8s 中对应 `deploy/k8s/30-jobs/` 的 `sync-symbol-meta`、`compute-daily-indicators`、`sync-announcements` 与 `compute-daily-scores`）：
 
 ```cron
 # 交易日 15:10 同步全市场基本面 + 资金流 + 概念题材到 PostgreSQL 18
@@ -56,6 +63,12 @@ make web-dev-pc
 
 # 交易日 15:25 计算日频技术指标宽表写入 ClickHouse stock_daily_indicator
 25 15 * * 1-5 cd /opt/hq-push-gate && HQ_CLICKHOUSE_PASSWORD=... python3 scripts/daily/compute_daily_indicators.py --days 2 >> /var/log/hq-indicators.log 2>&1
+
+# 交易日 17:45 同步公开公告元数据写入 PostgreSQL symbol_event_daily
+45 17 * * 1-5 cd /opt/hq-push-gate && HQ_PG_PASSWORD=... python3 scripts/daily/sync_announcements.py --days 7 >> /var/log/hq-announcements.log 2>&1
+
+# 交易日 18:00 计算 4 维客观评分写入 CK stock_daily_score 与 PG symbol_score_latest
+0 18 * * 1-5 cd /opt/hq-push-gate && HQ_PG_PASSWORD=... HQ_CLICKHOUSE_PASSWORD=... python3 scripts/daily/compute_daily_scores.py --batch-size 250 >> /var/log/hq-scores.log 2>&1
 ```
 
 ## 4. 升级至完整分布式版

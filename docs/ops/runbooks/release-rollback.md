@@ -9,7 +9,7 @@
 
 ## 2. 数据库迁移顺序（先扩后缩）
 
-1. 所有 PostgreSQL（`migrations/postgres/V*.sql`）与 ClickHouse（`migrations/clickhouse/V*.sql`）迁移必须在应用上线前执行，禁止修改已应用迁移文件（`apply.sh` 强制校验 SHA-256）。
+1. 所有 PostgreSQL（`migrations/postgres/[0-9][0-9][0-9][0-9]_*.sql`，当前基线 `0001_init.sql`）与 ClickHouse（`migrations/clickhouse/0001_init.sql`）迁移必须在应用上线前执行，禁止修改已应用迁移文件（`apply.sh` 强制校验 SHA-256 与十进制连续版本号）。
 2. 执行前先备份：`PGPASSWORD=... bash scripts/backup/backup.sh`。
 3. 预检状态与完整性：`PGPASSWORD=... bash scripts/migrate/apply.sh --target all --status`（或 `--dry-run`）。
 4. 执行迁移：`PGPASSWORD=... bash scripts/migrate/apply.sh --target all`（按版本号数值升序幂等应用并登记 checksum）。

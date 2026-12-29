@@ -40,7 +40,7 @@ terraform apply tfplan
 
 | Terraform 输出 | 用途 / 对应 K8s 资源 |
 |---|---|
-| `rds_endpoint` / `rds_address` / `rds_port` / `rds_db_name` | 替代 `deploy/k8s/10-config/infra.yaml` 中的 `pg-hq-rw.ns-infra.svc`（或保留 CNPG 自建集群） |
+| `rds_endpoint` / `rds_address` / `rds_port` / `rds_db_name` | 替代 `deploy/k8s/40-stateful/pgbouncer.yaml` 后端或 `30-jobs` 迁移/备份直连的 `pg-hq-rw.ns-infra.svc`（在线服务在 `10-config/infra.yaml` 统一经 `pg-hq-pooler.ns-infra.svc` 接入） |
 | `rds_master_user_secret_arn` | AWS Secrets Manager 托管口令（`manage_master_user_password = true`），经外部同步注入 `backup-secrets` / `migrate-secrets` / `app-secrets` |
 | `pg_backup_bucket_name` | CloudNativePG `barmanObjectStore.destinationPath`（`s3://hq-pg-backup/cnpg`） |
 | `db_backup_bucket_name` | `backup-logical` CronJob 的 `S3_BUCKET`（默认 `hq-db-backup`） |

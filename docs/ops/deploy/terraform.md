@@ -52,17 +52,16 @@
 3. S3 桶 `hq-flink-ckpt` / `hq-flink-ha` 存在且凭据可读写；对象存储（AWS S3 默认 endpoint，自建 S3 需额外配置 endpoint/path-style）；
 4. 验证：提交/更新 FlinkDeployment 后 `kubectl -n ns-realtime get flinkdeployments` 状态 RUNNING，JobManager 日志出现 checkpoint completed，S3 出现 `checkpoints/`、`savepoints/`、`ha/` 对象；主备 JM 切换（删 JM pod）后作业从 HA 恢复。
 
-## 4. PgBouncer 连接池（可选，CNPG Pooler）
+## 4. PgBouncer 连接池（CNPG Pooler，已启用）
 
-- 清单：`deploy/k8s/40-stateful/pgbouncer.yaml`（`Pooler/pg-hq-pooler`，2 实例，`type: rw`，`poolMode: transaction`，
-  `default_pool_size: 50`、`max_db_connections: 200`、`max_client_conn: 1000`）。
-- 默认**未接入** `40-stateful/kustomization.yaml`（当前 40-stateful kustomization 由 obs/integrator 维护 `observability*`/kafka-exporter/otel-tempo 条目；为避免合并冲突，集成时由 integrator 添加 `- pgbouncer.yaml`）。加入前需确认集群已装 CNPG Operator（含 Pooler CRD）。
-- 连接预算：notify 20 + outbox-publisher 10 + ai-query 5 + biz-service Hikari 10 ≈ 45 直连；PgBouncer 池 `default_pool_size=50`×2 实例，PG `max_connections=300`（已在 operators-cr.yaml 设置），保留余量给迁移/备份/运维连接。
-- 使用方式：预发验证后把 `10-config/infra.yaml` 中 `pg-hq-rw.ns-infra.svc:5432` 改为 `pg-hq-pooler.ns-infra.svc:5432`（`HQ_PG_HOST`/`NOTIFY_PG_DSN`/`OUTBOX_PUB_PG_DSN`）。
+- 清单：`deploy/k8s/40-stateful/pgbouncer.yaml`（`Pooler/pg-hq-pooler`，`2` 实例，`type: rw`，`poolMode: transaction`，`default_pool_size: 50`、`reserve_pool_size: 10`、`max_db_connections: 100`、`max_client_conn: 1000`）。
+- 已纳入 `deploy/k8s/40-stateful/kustomization.yaml`；部署前需确认集群已安装 CNPG Operator（含 Pooler CRD，如 `cnpg-1.26.0`）。
+- 连接预算：notify 20 + outbox-publisher 10 + ai-query 5 + biz-service Hikari 10 ≈ 45；PgBouncer 单实例 `max_db_connections=100`，PG `max_connections=300`（已在 `40-stateful/operators-cr.yaml` 设置），保留余量给迁移/备份/运维连接。
+- 路由分工：`deploy/k8s/10-config/infra.yaml` 中在线服务（`HQ_PG_HOST`、`NOTIFY_PG_DSN`、`OUTBOX_PUB_PG_DSN`）已统一指向 **`pg-hq-pooler.ns-infra.svc:5432`**；迁移（`30-jobs/migrate-job.yaml`）与备份（`30-jobs/backup.yaml`）保持直连 **`pg-hq-rw.ns-infra.svc:5432`**。
 - 注意：
   - `transaction` pooling 不支持会话级状态（session `SET`、`LISTEN/NOTIFY`、会话级 advisory lock 等）；代码中如依赖需改 `poolMode: session` 或保留直连 `pg-hq-rw`；
-  - 迁移 `apply.sh` 默认使用 `pg_advisory_xact_lock`（事务级，兼容 transaction pooling），但发版 Job 仍建议直连 `pg-hq-rw`（`migrate-job.yaml` 未改）；
-  - 已有 `10-config` 中 `NOTIFY_PG_DSN` 等含 `sslmode=require`，改连接池后需确认 PgBouncer TLS/内网明文配置与客户端 sslmode 匹配（CNPG Pooler 默认集群内明文，需设置 `sslmode=disable` 或开启 TLS）。
+  - 迁移 `apply.sh` 默认使用 `pg_advisory_xact_lock`（事务级，兼容 transaction pooling），但发版 Job 仍保持直连 `pg-hq-rw`；
+  - 已有 `10-config` 中 `NOTIFY_PG_DSN` 等含 `sslmode=require`，需确认 PgBouncer TLS/内网明文配置与客户端 `sslmode` 匹配（CNPG Pooler 默认集群内明文，需按环境设置 `sslmode=disable` 或开启 TLS）。
 
 ## 5. 剩余外部依赖（仅集群/云可验证）
 - Terraform 实际 `init/validate/plan/apply` 与云资源创建；
