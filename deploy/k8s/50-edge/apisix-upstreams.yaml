@@ -1,4 +1,4 @@
-# APISIX 上游加固（docs/13 一「API 网关」/ docs/ops/apisix-gateway.md）：
+# APISIX 上游加固（docs/ops/security/apisix-gateway.md）：
 # 主动/被动健康检查（/healthz）、connect/send/read 超时、有限重试。
 # ApisixUpstream 按「服务所在 namespace + Service 名」关联到 ApisixRoute backends。
 # 与 deploy/apisix/apisix.yaml（standalone）保持同口径：
@@ -140,7 +140,7 @@ spec:
     type: roundrobin
   timeout:
     connect: 3s
-    # 长连接：须大于 ws-gateway WS_GATEWAY_PING_INTERVAL(30s) 且 >= READ_TIMEOUT(90s)（docs/ops/ws-gateway-capacity.md）
+    # 长连接：须大于 ws-gateway WS_GATEWAY_PING_INTERVAL(30s) 且 >= READ_TIMEOUT(90s)（docs/ops/deploy/ws-capacity.md）
     send: 3600s
     read: 3600s
   retries: 0

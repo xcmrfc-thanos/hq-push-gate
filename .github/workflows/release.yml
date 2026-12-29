@@ -1,4 +1,4 @@
-# 不可变版本发布流水线（deploy/k8s/RUNBOOK-发布与回滚.md）：
+# 不可变版本发布流水线（docs/ops/runbooks/release-rollback.md）：
 # - 推送 v* Tag（如 git tag -a v1.0.0 -m "..." && git push origin v1.0.0）自动触发；
 # - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本与基础镜像 digest 校验通过；
 # - 构建并推送 11 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；

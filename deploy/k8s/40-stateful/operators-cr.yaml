@@ -1,7 +1,7 @@
 # 有状态组件 CR（前置 Operator 见 README；全部落在 ns-infra，Flink 作业在 ns-realtime）
 # 2026-09-10 修订：Kafka 4.1+ 仅支持 KRaft（ZooKeeper 模式已移除）→ KafkaNodePool combined 池；
-# Topic 名对齐冻结契约（下划线，docs/04 §2 与 deploy/kafka-init.sh 一致，补齐 7 个全量）；
-# ClickHouse 补 2 shard × 2 replica layout；Flink 作业按 docs/02 §8 归位 ns-realtime。
+# Topic 名对齐冻结契约（下划线，docs/architecture/03-data-and-contracts.md 与 deploy/kafka-init.sh 一致，补齐 7 个全量）；
+# ClickHouse 补 2 shard × 2 replica layout；Flink 作业按 docs/architecture/02-system-architecture.md 归位 ns-realtime。
 ---
 # Kafka 节点池：KRaft combined（controller+broker 同节点，3 副本即仲裁多数）
 apiVersion: kafka.strimzi.io/v1beta2
@@ -25,7 +25,7 @@ spec:
         class: standard
         deleteClaim: false
 ---
-# Kafka：Strimzi KRaft，RF=3 / min.insync.replicas=2（docs/06 §3.2）
+# Kafka：Strimzi KRaft，RF=3 / min.insync.replicas=2（docs/architecture/06-slo-and-baseline.md）
 apiVersion: kafka.strimzi.io/v1beta2
 kind: Kafka
 metadata:
@@ -205,9 +205,9 @@ spec:
     initdb:
       database: hqpush
       owner: hqpush
-  # 备份与 PITR（docs/13 P0-5）：barmanObjectStore 持续归档 WAL + 每日基线备份；
+  # 备份与 PITR（docs/ops/runbooks/backup-restore.md）：barmanObjectStore 持续归档 WAL + 每日基线备份；
   # 桶/桶策略/IAM 由 deploy/terraform/modules/s3 创建，Secret 由部署流水线注入（禁止入库）。
-  # ScheduledBackup CR 见 30-jobs/backup.yaml；恢复演练见 docs/ops/backup-restore.md。
+  # ScheduledBackup CR 见 30-jobs/backup.yaml；恢复演练见 docs/ops/runbooks/backup-restore.md。
   backup:
     retentionPolicy: "14d"
     barmanObjectStore:

@@ -1,8 +1,8 @@
-# 备份与 PITR（docs/13 P0-5 / docs/ops/backup-restore.md）
+# 备份与 PITR（docs/ops/runbooks/backup-restore.md）
 # 1) CloudNativePG ScheduledBackup：每日全量基线 + 持续 WAL 归档（PITR，RPO 分钟级）；
 #    目的地与凭据来自 40-stateful/operators-cr.yaml 的 pg-hq Cluster backup.barmanObjectStore。
 # 2) CronJob backup-logical：pg_dump 逻辑全量 -> 对象存储（S3 上传 + 保留策略 + 失败告警钩子）。
-# 3) ClickHouse 备份需访问 CK 数据目录 shadow/ 或配置原生 BACKUP Disk，见 docs/ops/backup-restore.md；
+# 3) ClickHouse 备份需访问 CK 数据目录 shadow/ 或配置原生 BACKUP Disk，见 docs/ops/runbooks/backup-restore.md；
 #    本 CronJob 默认 SKIP_CK=1，由集群侧 clickhouse-backup/对象存储方案独立执行。
 ---
 apiVersion: postgresql.cnpg.io/v1

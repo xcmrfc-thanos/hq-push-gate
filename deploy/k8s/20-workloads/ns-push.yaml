@@ -1,5 +1,5 @@
 # ns-push：WS 推送与通知。ws-gateway 缩容流程：SIGTERM 应用内 drain（DrainGrace 10s）
-# + preStop 兜底，terminationGracePeriodSeconds 60s（docs/06 §3.3）
+# + preStop 兜底，terminationGracePeriodSeconds 60s（docs/architecture/06-slo-and-baseline.md）
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -77,9 +77,9 @@ spec:
             - name: HQ_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_INTERNAL_TOKEN }
-            # 连接上限/keepalive/优雅排空（runtime docs/ops/ws-gateway-capacity.md；
+            # 连接上限/keepalive/优雅排空（runtime docs/ops/deploy/ws-capacity.md；
             # 50000 连接×15~25KB≈0.75~1.25GiB，适配 2Gi limit；HPA 阈值 20000 < MAX_CONNS；
-            # terminationGracePeriodSeconds 60s >= DRAIN_GRACE+5s；nofile/sysctl 见 docs/ops/apisix-gateway.md §7）
+            # terminationGracePeriodSeconds 60s >= DRAIN_GRACE+5s；nofile/sysctl 见 docs/ops/security/apisix-gateway.md §7）
             - name: WS_GATEWAY_MAX_CONNS
               value: "50000"
             - name: WS_GATEWAY_PING_INTERVAL
@@ -138,7 +138,7 @@ spec:
   maxReplicas: 16
   metrics:
     # 按连接数扩容（需 prometheus-adapter 将 ws_connections 映射为 pods 自定义指标 ws_gateway_connections；
-    # 配置与安装见 deploy/k8s/00-platform/prometheus-adapter-values.yaml 与 docs/ops/hpa-metrics.md）
+    # 配置与安装见 deploy/k8s/00-platform/prometheus-adapter-values.yaml 与 docs/ops/deploy/hpa-metrics.md）
     - type: Pods
       pods:
         metric:

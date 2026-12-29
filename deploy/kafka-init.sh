@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Kafka Topic 初始化（容器内执行；分区数为冻结契约，docs/04 §2）
+# Kafka Topic 初始化（容器内执行；分区数为冻结契约，docs/architecture/03-data-and-contracts.md）
 set -euo pipefail
 
 BOOTSTRAP="${BOOTSTRAP:-localhost:9092}"

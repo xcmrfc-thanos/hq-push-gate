@@ -1,4 +1,4 @@
-# ns-realtime：行情接入与聚合（Guaranteed QoS，最高优先级，docs/06 §3.3）
+# ns-realtime：行情接入与聚合（Guaranteed QoS，最高优先级，docs/architecture/06-slo-and-baseline.md）
 ---
 apiVersion: apps/v1
 kind: Deployment

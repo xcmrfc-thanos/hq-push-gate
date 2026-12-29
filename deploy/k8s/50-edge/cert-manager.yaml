@@ -1,4 +1,4 @@
-# TLS 自动签发与续期（docs/13 P0-9）：cert-manager ClusterIssuer + Certificate + ApisixTls。
+# TLS 自动签发与续期（docs/ops/security/cert-tls.md）：cert-manager ClusterIssuer + Certificate + ApisixTls。
 #
 # 前置：集群已安装 cert-manager（含 CRD）与 APISIX Ingress Controller；公网域名（占位
 # hqpush.example.com / api.hqpush.example.com / status.hqpush.example.com / ws.hqpush.example.com）由 Terraform

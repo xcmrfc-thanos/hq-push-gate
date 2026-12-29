@@ -1,4 +1,4 @@
-# 独立状态页/维护页（docs/13 P0-9 / docs/ops/status-page.md）
+# 独立状态页/维护页（docs/ops/observability/status-page.md）
 # 静态页面由 deploy/status-page/Dockerfile 构建（Caddy 托管），经 APISIX /status 与 /status/*
 # 匿名路由暴露；维护开关 ConfigMap maintenance-mode 挂载为 /srv/flags。
 ---

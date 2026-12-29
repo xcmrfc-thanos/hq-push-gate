@@ -97,7 +97,7 @@ test:
 ## 本地提交前最低门槛：契约 lint + 格式 + go.mod 整洁 + 迁移/版本校验 + Go vet/test
 check: proto-lint fmt-check tidy-check release-check vet test
 
-## 数据库版本化迁移与发版元校验（docs/12 §1.1 #17 / ADR-043）
+## 数据库版本化迁移与发版元校验（docs/ops/deploy/migrations.md / ADR-043）
 migrate-pg:
 	bash scripts/migrate/apply.sh --target pg
 migrate-ck:
@@ -133,7 +133,7 @@ down:
 ps:
 	docker compose -f deploy/docker-compose.yml ps
 
-## 4C8G 单机轻量模式（仅 PG 18 + Redis 8 + CK，见 deploy/LITE-单机轻量部署指南.md）
+## 4C8G 单机轻量模式（仅 PG 18 + Redis 8 + CK，见 docs/ops/deploy/lite.md）
 up-lite:
 	docker compose -f deploy/docker-compose.lite.yml up -d
 down-lite:
@@ -174,7 +174,7 @@ k8s-check:
 chaos-validate:
 	kubectl kustomize deploy/k8s/chaos >/dev/null
 
-## 压测脚本入口（docs/ops/load-test.md）
+## 压测脚本入口（docs/ops/runbooks/load-test.md）
 load-tick-source:
 	bash scripts/load/run-tick-source.sh
 load-ws-bench:

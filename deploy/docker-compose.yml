@@ -62,7 +62,7 @@ services:
       # 广播 localhost:23003：本地开发宿主机进程（Go 服务/Flink/biz）直连，
       # 宿主机回连 LAN IP 会被防火墙拦（实测 i/o timeout，2026-09-07 联调修复）；
       # 容器内客户端（kafka-init）用 BOOTSTRAP=kafka:9092 直连，topics 建好后无需再跑。
-      # 迁移 K8s 时按集群 DNS 重配（docs/09 §3.1）。
+      # 迁移 K8s 时按集群 DNS 重配（docs/ops/deploy/middleware-guide.md）。
       KAFKA_LISTENERS: PLAINTEXT://:9092,INTERNAL://:29092,CONTROLLER://:9093
       # PLAINTEXT 面向宿主机进程（localhost:23003）；INTERNAL 面向 compose 内客户端（kafka:29092）
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:23003,INTERNAL://kafka:29092
@@ -252,7 +252,7 @@ services:
     profiles: ["status"]
     ports: ["127.0.0.1:23040:8080"]
 
-  # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
+  # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/observability/probes.md）
   blackbox-exporter:
     image: prom/blackbox-exporter:v0.30.0
     profiles: ["obs"]

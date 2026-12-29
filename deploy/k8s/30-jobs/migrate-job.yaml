@@ -1,11 +1,11 @@
-# 数据库 Schema 迁移 Job（docs/13 二「Schema 迁移」/ docs/ops/migrations.md）
+# 数据库 Schema 迁移 Job（docs/ops/deploy/migrations.md）
 # 由发布流水线在应用新版本前执行：
 #   kubectl -n ns-infra delete job migrate-pg --ignore-not-found
 #   kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml
 #   kubectl -n ns-infra wait --for=condition=complete job/migrate-pg --timeout=10m
 # 镜像 ghcr.io/hqpush/db-migrate:1.0.0 由 scripts/migrate/Dockerfile 构建（含 migrations/）。
 # 迁移脚本行为：数值版本排序、每迁移单事务 + pg_advisory_xact_lock、校验和/漂移预检、
-# 失败回滚且不登记 schema_migrations；详见 scripts/migrate/apply.sh 与 docs/ops/migrations.md。
+# 失败回滚且不登记 schema_migrations；详见 scripts/migrate/apply.sh 与 docs/ops/deploy/migrations.md。
 ---
 apiVersion: batch/v1
 kind: Job

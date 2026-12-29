@@ -1,4 +1,4 @@
-# APISIX data plane 配置（standalone 模式，无 etcd；docs/07 §2 冻结：APISIX 终止公网 TLS、
+# APISIX data plane 配置（standalone 模式，无 etcd；docs/architecture/05-security-and-api.md 冻结：APISIX 终止公网 TLS、
 # 负责路由、边缘限流和基础 JWT 校验。生产集群模式换 control plane + etcd，路由语义不变。）
 deployment:
   role: data_plane

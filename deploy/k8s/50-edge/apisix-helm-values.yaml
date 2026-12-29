@@ -1,4 +1,4 @@
-# APISIX Helm values（对齐 docs/07 §2；完整 values 参见 apisix charts）
+# APISIX Helm values（对齐 docs/ops/security/apisix-gateway.md；完整 values 参见 apisix charts）
 replicaCount: 3
 resources:
   requests:

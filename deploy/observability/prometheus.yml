@@ -42,7 +42,7 @@ scrape_configs:
   - job_name: cert-manager
     static_configs: [{ targets: ["host.docker.internal:9402"] }]
   # 外部拨测：file_sd 每项携带 module/probe/region 标签，经 relabel 转发给 blackbox-exporter。
-  # 多地域目标渲染见 observability/blackbox/targets.prod.yml.example 与 docs/ops/probes.md。
+  # 多地域目标渲染见 observability/blackbox/targets.prod.yml.example 与 docs/ops/observability/probes.md。
   - job_name: blackbox-http
     metrics_path: /probe
     file_sd_configs:

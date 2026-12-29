@@ -1,4 +1,4 @@
-# 平台基座：命名空间 / ResourceQuota / PriorityClass（docs/06 §3.1，realtime 最高优先级）
+# 平台基座：命名空间 / ResourceQuota / PriorityClass（docs/architecture/06-slo-and-baseline.md，realtime 最高优先级）
 ---
 apiVersion: v1
 kind: Namespace

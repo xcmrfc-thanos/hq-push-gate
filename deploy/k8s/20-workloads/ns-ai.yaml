@@ -1,4 +1,4 @@
-# ns-ai：NL2Condition 自然语言筛选（docs/06 §3.1 ns-ai 资源池）
+# ns-ai：NL2Condition 自然语言筛选（docs/architecture/06-slo-and-baseline.md ns-ai 资源池）
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -56,7 +56,7 @@ spec:
               value: "1"
             # 可信代理：base 默认仅回环（与 runtime 默认一致）；staging/prod overlay 通过
             # patch-ai-trusted-proxies.yaml 注入实际 APISIX/集群 Pod CIDR（禁止 0.0.0.0/0，
-            # 否则直连客户端可伪造 XFF/X-User-Id 并使按用户 LLM 配额失效，见 docs/ops/apisix-gateway.md §7）
+            # 否则直连客户端可伪造 XFF/X-User-Id 并使按用户 LLM 配额失效，见 docs/ops/security/apisix-gateway.md §7）
             - name: HQ_TRUSTED_PROXIES
               value: "127.0.0.1,::1"
             # OTLP 端点与协议（默认 http://otel-collector.ns-infra.svc:4318 + http/json）由 infra-endpoints 统一注入，

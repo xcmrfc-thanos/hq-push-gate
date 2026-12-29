@@ -52,7 +52,7 @@
       "fieldConfig": { "defaults": {}, "overrides": [] }
     },
     {
-      "id": 5, "type": "table", "title": "投递可靠性口径（docs/07 §6 验收线，人工核对）",
+      "id": 5, "type": "table", "title": "投递可靠性口径（docs/architecture/06-slo-and-baseline.md 验收线，人工核对）",
       "gridPos": { "h": 6, "w": 24, "x": 0, "y": 18 },
       "datasource": { "type": "datasource", "uid": "grafana" },
       "targets": [
