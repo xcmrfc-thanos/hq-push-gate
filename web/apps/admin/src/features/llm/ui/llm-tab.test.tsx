@@ -82,4 +82,30 @@ describe("Admin LlmTab", () => {
       }),
     );
   });
+
+  it("shows error Alert with retry button when catalog query fails", async () => {
+    let fail = true;
+    callMock.mockImplementation(async () => {
+      if (fail) throw new Error("HTTP 500 boom");
+      return {
+        providers: [
+          {
+            id: "prov-recovered",
+            name: "deepseek",
+            base_url: "https://api.deepseek.com/v1",
+            api_key: "sk-***",
+            extra: null,
+            enabled: true,
+          },
+        ],
+        models: [],
+      };
+    });
+
+    renderAdmin(<LlmTab />);
+    expect(await screen.findByText("LLM 渠道目录加载失败")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+    expect(await screen.findByText("prov-recovered")).toBeTruthy();
+  });
 });

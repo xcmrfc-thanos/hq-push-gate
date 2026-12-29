@@ -1,6 +1,7 @@
 import { Button, Card, Form, Input, InputNumber, Select, Typography } from "antd";
 import { useNotify } from "@/shared/ui/notify";
-import { useGrantPlan } from "../api/commerce";
+import { QueryErrorAlert } from "@/shared/ui/query-error-alert";
+import { type GrantPlanReq, useGrantPlan } from "../api/commerce";
 
 interface GrantForm {
   userId: string;
@@ -13,20 +14,42 @@ export function CommerceTab() {
   const grant = useGrantPlan();
   const [form] = Form.useForm<GrantForm>();
 
-  const submit = (v: GrantForm) =>
-    grant.mutate(
-      { userId: v.userId.trim(), planType: v.planType, expireTime: v.expireTime ?? undefined },
-      {
-        onSuccess: () => {
-          notify.success("套餐已发放并写入审计日志");
-          form.resetFields();
-        },
-        onError: notify.error,
+  const submit = (v: GrantForm) => {
+    const payload: GrantPlanReq = {
+      userId: v.userId.trim(),
+      planType: v.planType,
+      expireTime: v.expireTime ?? undefined,
+    };
+    grant.mutate(payload, {
+      onSuccess: () => {
+        notify.success("套餐已发放并写入审计日志");
+        form.resetFields();
       },
-    );
+      onError: notify.error,
+    });
+  };
+
+  const retryGrant = () => {
+    if (!grant.variables) return;
+    grant.mutate(grant.variables, {
+      onSuccess: () => {
+        notify.success("套餐已发放并写入审计日志");
+        form.resetFields();
+      },
+      onError: notify.error,
+    });
+  };
 
   return (
     <Card title="套餐发放（审计留痕）">
+      {grant.isError && (
+        <QueryErrorAlert
+          title="套餐发放失败"
+          error={grant.error}
+          retrying={grant.isPending}
+          onRetry={grant.variables ? retryGrant : undefined}
+        />
+      )}
       <Form<GrantForm> form={form} layout="inline" onFinish={submit} initialValues={{ planType: "vip1" }}>
         <Form.Item name="userId" rules={[{ required: true, message: "请输入用户 ID" }]}>
           <Input placeholder="用户 UUID" />

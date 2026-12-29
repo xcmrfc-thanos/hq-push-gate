@@ -1,4 +1,4 @@
-import type { AIMeta, AIQueryResp } from "@hq/shared";
+import { type AIMeta, type AIQueryResp, SCORE_DISCLAIMER } from "@hq/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +81,7 @@ const mocks = vi.hoisted(() => ({
   aiChat: vi.fn(),
   aiScreen: vi.fn(),
   aiPreviewFrequency: vi.fn(),
+  aiGetSymbolScore: vi.fn(),
   createRadar: vi.fn(async (input: unknown) => input),
   createRule: vi.fn(async (input: unknown) => input),
 }));
@@ -95,6 +96,7 @@ vi.mock("@/shared/api", () => ({
     aiChat: (...args: unknown[]) => mocks.aiChat(...args),
     aiScreen: (...args: unknown[]) => mocks.aiScreen(...args),
     aiPreviewFrequency: (...args: unknown[]) => mocks.aiPreviewFrequency(...args),
+    aiGetSymbolScore: (...args: unknown[]) => mocks.aiGetSymbolScore(...args),
     createRadar: (input: unknown) => mocks.createRadar(input),
     createRule: (input: unknown) => mocks.createRule(input),
   },
@@ -255,5 +257,61 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
         filters: { exclude_st: true, boards: ["MAIN"] },
       }),
     );
+  });
+
+  it("结果卡片展示 4 维度客观评分徽章、免责声明并支持按需展开因子明细", async () => {
+    mocks.aiMeta.mockResolvedValue(META);
+    mocks.aiChat.mockResolvedValue({
+      ...DAILY_RESP,
+      symbols: [
+        {
+          ...DAILY_RESP.symbols[0],
+          symbol: "600000",
+          last: 10.2,
+          pct: 1.5,
+          volume: 100000,
+          score_total: 78.5,
+          score_fundamental: 80,
+          score_capital: 72,
+          score_news: 66,
+          score_behavior: 96,
+        },
+      ],
+    });
+    mocks.aiGetSymbolScore.mockResolvedValue({
+      market: "A_SHARE",
+      symbol: "600000",
+      trade_date: "2026-12-28",
+      total_score: 78.5,
+      fundamental_score: 80,
+      capital_score: 72,
+      news_score: 66,
+      behavior_score: 96,
+      factors: {
+        fundamental: { roe: 12.1 },
+        behavior: { nature: "neutral_style_profile", volatility: 19.2 },
+      },
+      disclaimer: SCORE_DISCLAIMER,
+    });
+
+    const { container } = renderScreener();
+    await screen.findByText("积木条件（可选微调）");
+    const input = container.querySelector('input[placeholder^="AI 选股"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "均线多头" } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 选股" }));
+
+    expect(await screen.findByTestId("score-badges")).toBeTruthy();
+    expect(screen.getByText("综合 78.5")).toBeTruthy();
+    expect(screen.getByText("基 80")).toBeTruthy();
+    expect(screen.getByText("资 72")).toBeTruthy();
+    expect(screen.getByText("消 66")).toBeTruthy();
+    expect(screen.getByText("股 96")).toBeTruthy();
+    expect(screen.getByTestId("screener-score-disclaimer").textContent).toBe(SCORE_DISCLAIMER);
+
+    fireEvent.click(screen.getByRole("button", { name: "因子明细" }));
+    expect(await screen.findByTestId("score-factor-breakdown")).toBeTruthy();
+    expect(mocks.aiGetSymbolScore).toHaveBeenCalledWith("A_SHARE", "600000", 30, { signal: expect.any(AbortSignal) });
+    expect(screen.getByText(/历史股性（中性波动\/活跃度画像）/)).toBeTruthy();
+    expect(screen.getByText(/ROE: 12.10/)).toBeTruthy();
   });
 });

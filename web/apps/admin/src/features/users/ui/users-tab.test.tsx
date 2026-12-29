@@ -71,4 +71,32 @@ describe("Admin UsersTab", () => {
       }),
     );
   });
+
+  it("shows error Alert with retry button when users query fails", async () => {
+    let fail = true;
+    callMock.mockImplementation(async () => {
+      if (fail) throw new Error("HTTP 500 internal error");
+      return {
+        items: [
+          {
+            id: "33333333-3333-3333-3333-333333333333",
+            username: "carol",
+            email: "c***@example.com",
+            phone: "",
+            status: 1,
+            createdAt: 1_790_000_000_000,
+          },
+        ],
+        total: 1,
+        limit: 20,
+        offset: 0,
+      };
+    });
+
+    renderAdmin(<UsersTab />);
+    expect(await screen.findByText("用户列表加载失败")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+    expect(await screen.findByText("carol")).toBeTruthy();
+  });
 });

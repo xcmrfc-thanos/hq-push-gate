@@ -1,5 +1,6 @@
 import { Card, Space, Table, Tag, Typography } from "antd";
 import { useFewshotStats } from "@/features/fewshot";
+import { QueryErrorAlert } from "@/shared/ui/query-error-alert";
 import { ackRate, type DeliveryRuleStat, useDeliveryStats } from "../api/quality";
 
 export function QualityTab() {
@@ -10,6 +11,14 @@ export function QualityTab() {
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
       <Card title="投递 / 确认统计（按规则聚合）">
+        {stats.isError && (
+          <QueryErrorAlert
+            title="投递统计加载失败"
+            error={stats.error}
+            retrying={stats.isFetching}
+            onRetry={() => void stats.refetch()}
+          />
+        )}
         <Table<DeliveryRuleStat>
           rowKey={(r) => `${r.rule_id}:${r.market}:${r.symbol}`}
           size="small"
@@ -40,6 +49,14 @@ export function QualityTab() {
         </Typography.Text>
       </Card>
       <Card title="AI 示例语料统计（状态:来源 = 条数）">
+        {fewshot.isError && (
+          <QueryErrorAlert
+            title="示例语料统计加载失败"
+            error={fewshot.error}
+            retrying={fewshot.isFetching}
+            onRetry={() => void fewshot.refetch()}
+          />
+        )}
         <Space wrap>
           {Object.keys(fewCounts).length === 0 ? (
             <Typography.Text type="secondary">暂无数据</Typography.Text>

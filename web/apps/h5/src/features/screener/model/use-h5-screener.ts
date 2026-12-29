@@ -3,9 +3,11 @@ import {
   type AIQueryResp,
   type CondNode,
   type CreateRadarInput,
+  compactPrevSummary,
   conditionToRuleInput,
   describeCondition,
   describeScreenFilters,
+  FALLBACK_SORTS,
   type GroupKey,
   hasDailyIndicator,
   isUnknownCondition,
@@ -18,19 +20,9 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "@/shared/api";
 import { toast } from "@/shared/ui/toast";
-import { compactPrevSummary } from "../lib/chat-summary";
 import { compileDrafts, type LeafDraft } from "../lib/compile";
 
 export const RESULT_LIMIT = 20;
-
-const FALLBACK_SORTS = [
-  { value: "pct_desc", label: "涨幅↓" },
-  { value: "pct_asc", label: "跌幅↓" },
-  { value: "amount_desc", label: "成交额↓" },
-  { value: "volume_desc", label: "成交量↓" },
-  { value: "last_desc", label: "股价↓" },
-  { value: "last_asc", label: "股价↑" },
-];
 
 const DEFAULT_BOARDS = [
   { value: "MAIN", label: "主板" },

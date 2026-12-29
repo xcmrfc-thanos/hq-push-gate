@@ -1,6 +1,7 @@
 import { Button, Card, Input, Select, Space, Table, Tag } from "antd";
 import { useState } from "react";
 import { useNotify } from "@/shared/ui/notify";
+import { QueryErrorAlert } from "@/shared/ui/query-error-alert";
 import {
   type FewshotSample,
   type FewshotStatus,
@@ -37,6 +38,22 @@ export function FewshotTab() {
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
+      {stats.isError && (
+        <QueryErrorAlert
+          title="示例语料统计加载失败"
+          error={stats.error}
+          retrying={stats.isFetching}
+          onRetry={() => void stats.refetch()}
+        />
+      )}
+      {samples.isError && (
+        <QueryErrorAlert
+          title="示例语料列表加载失败"
+          error={samples.error}
+          retrying={samples.isFetching}
+          onRetry={() => void samples.refetch()}
+        />
+      )}
       <Space wrap>
         {Object.entries(stats.data ?? {}).map(([k, v]) => (
           <Tag key={k}>

@@ -1,4 +1,4 @@
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAdmin } from "@/shared/lib/test-utils";
 import { QualityTab } from "./quality-tab";
@@ -40,5 +40,29 @@ describe("Admin QualityTab", () => {
     expect(screen.getByText("ACTIVE:manual = 12")).toBeTruthy();
     expect(document.body.textContent).not.toContain("B27");
     expect(document.body.textContent).not.toContain("B28");
+  });
+
+  it("shows error Alert with retry button when delivery or fewshot stats fail", async () => {
+    let fail = true;
+    callMock.mockImplementation(async (_upstream: string, path: string) => {
+      if (fail) throw new Error("HTTP 403 bad token");
+      if (path === "/internal/v1/stats/delivery") {
+        return {
+          rules: [
+            { rule_id: "rule-retry-1", market: "A_SHARE", symbol: "600000", pending: 0, sent: 2, acked: 2, expired: 0 },
+          ],
+        };
+      }
+      if (path === "/internal/v1/fewshot/stats") return { counts: { "ACTIVE:manual": 5 } };
+      return null;
+    });
+
+    renderAdmin(<QualityTab />);
+    expect(await screen.findByText("投递统计加载失败")).toBeTruthy();
+    expect(await screen.findByText("示例语料统计加载失败")).toBeTruthy();
+    fail = false;
+    const retryButtons = screen.getAllByRole("button", { name: /重\s*试/ });
+    fireEvent.click(retryButtons[0] as HTMLButtonElement);
+    await waitFor(() => expect(screen.getByText("rule-retry-1")).toBeTruthy());
   });
 });

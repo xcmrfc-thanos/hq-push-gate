@@ -5,6 +5,7 @@ import { Button, ErrorBlock, Selector } from "antd-mobile";
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, useQuoteSubscription, useQuotes } from "@/shared/api";
+import { SymbolScoreCard } from "@/shared/ui/score-summary";
 
 const PERIODS = [
   { label: "1分", value: 1 },
@@ -118,6 +119,8 @@ export function KlinePage() {
           </div>
         )}
       </div>
+
+      <SymbolScoreCard market={market} symbol={symbol} />
     </div>
   );
 }

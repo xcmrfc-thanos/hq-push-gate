@@ -1,6 +1,8 @@
-import { type AIQueryResp, describeCondition, fmtPrice, fmtVol } from "@hq/shared";
+import { type AIQueryResp, describeCondition, fmtPrice, fmtVol, SCORE_DISCLAIMER } from "@hq/shared";
 import { PctText } from "@hq/web-core";
 import { Button, Card, List, NoticeBar, Tag } from "antd-mobile";
+import { useState } from "react";
+import { hasAnyScore, ScoreBadges, ScreenerScoreDetail } from "@/shared/ui/score-summary";
 import { describeResultBadges } from "../lib/result-badges";
 
 interface ScreenerResultsProps {
@@ -19,6 +21,18 @@ export function ScreenerResults({
   onSubscribe,
   onOpenSaveRadar,
 }: ScreenerResultsProps) {
+  const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
+  const market = result.market ?? "A_SHARE";
+  const anyRowHasScore = result.symbols.some((r) =>
+    hasAnyScore({
+      total: r.score_total,
+      fundamental: r.score_fundamental,
+      capital: r.score_capital,
+      news: r.score_news,
+      behavior: r.score_behavior,
+    }),
+  );
+
   return (
     <>
       {result.summary && (
@@ -82,6 +96,15 @@ export function ScreenerResults({
       <List>
         {result.symbols.map((r) => {
           const badges = describeResultBadges(r);
+          const scores = {
+            total: r.score_total,
+            fundamental: r.score_fundamental,
+            capital: r.score_capital,
+            news: r.score_news,
+            behavior: r.score_behavior,
+          };
+          const rowHasScore = hasAnyScore(scores);
+          const isExpanded = expandedSymbol === r.symbol;
           return (
             <List.Item
               key={r.symbol}
@@ -110,6 +133,29 @@ export function ScreenerResults({
                     {fmtVol(r.volume)}
                     {r.hit_reason ? `｜${r.hit_reason}` : ""}
                   </div>
+                  {rowHasScore && (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        flexWrap: "wrap",
+                        marginTop: 4,
+                      }}
+                    >
+                      <ScoreBadges scores={scores} />
+                      <button
+                        type="button"
+                        className="link-button"
+                        style={{ fontSize: 11, padding: 0 }}
+                        onClick={() => setExpandedSymbol(isExpanded ? null : r.symbol)}
+                      >
+                        {isExpanded ? "收起明细" : "因子明细"}
+                      </button>
+                    </div>
+                  )}
+                  {rowHasScore && isExpanded && <ScreenerScoreDetail market={market} symbol={r.symbol} />}
                   {badges.length > 0 && (
                     <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
                       {badges.map((b) => (
@@ -128,6 +174,11 @@ export function ScreenerResults({
           );
         })}
       </List>
+      {anyRowHasScore && (
+        <div data-testid="screener-score-disclaimer" style={{ fontSize: 11, color: "#94a3b8", marginTop: 6 }}>
+          {SCORE_DISCLAIMER}
+        </div>
+      )}
       {result.symbols.length === 0 && <div className="empty-hint">没有匹配的标的</div>}
     </>
   );

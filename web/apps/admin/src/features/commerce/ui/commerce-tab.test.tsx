@@ -30,4 +30,22 @@ describe("Admin CommerceTab", () => {
       }),
     );
   });
+
+  it("shows error Alert with retry button when grant mutation fails", async () => {
+    let fail = true;
+    callMock.mockImplementation(async () => {
+      if (fail) throw new Error("HTTP 500 grant failed");
+      return { ok: true };
+    });
+
+    renderAdmin(<CommerceTab />);
+    fireEvent.change(screen.getByPlaceholderText("用户 UUID"), { target: { value: "user-retry-1" } });
+    fireEvent.click(screen.getByRole("button", { name: /发\s*放/ }));
+
+    expect(await screen.findByText("套餐发放失败")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
+    await waitFor(() => expect(callMock).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText("套餐发放失败")).toBeNull());
+  });
 });

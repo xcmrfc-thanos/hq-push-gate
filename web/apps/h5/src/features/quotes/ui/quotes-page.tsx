@@ -11,9 +11,9 @@ import {
 import { DEFAULT_WATCHLIST_GROUP_ID, errorMessage, PctText, useDebounce, watchlistStore } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Input, List, PullToRefresh } from "antd-mobile";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, realtime, useQuoteSubscription, useQuotes } from "@/shared/api";
+import { api, realtime, useQuote, useQuoteSubscription } from "@/shared/api";
 import { toast } from "@/shared/ui/toast";
 
 const DEMO_KEYS = DEMO_SYMBOLS.map((s) => joinSymbol("A_SHARE", s));
@@ -37,6 +37,33 @@ function rttColor(connection: string, rttMs: number | null): string {
   return "#a8071a";
 }
 
+interface QuoteRowProps {
+  symbolKey: string;
+  onOpen: (symbolKey: string) => void;
+}
+
+const QuoteRow = memo(function QuoteRow({ symbolKey, onOpen }: QuoteRowProps) {
+  const quote = useQuote(symbolKey);
+  const { market, symbol } = splitSymbol(symbolKey);
+  return (
+    <List.Item
+      clickable
+      arrowIcon
+      extra={<PctText value={quote?.pct} />}
+      description={quote ? `成交量 ${fmtVol(quote.vol)} · ${new Date(quote.ts).toLocaleTimeString()}` : "等待推送…"}
+      onClick={() => onOpen(symbolKey)}
+    >
+      {symbol}
+      {market && market !== "A_SHARE" && (
+        <span style={{ marginLeft: 6, fontSize: 11, color: "#8c8c8c" }}>{marketLabel(market)}</span>
+      )}
+      <span className="num" style={{ marginLeft: 12, fontWeight: 600 }}>
+        {quote ? fmtPrice(quote.last) : "—"}
+      </span>
+    </List.Item>
+  );
+});
+
 /** 行情：顶部搜索加自选 + WS RTT 延迟标签；WS 推送为主，下拉刷新走 REST 快照校准。 */
 export function QuotesPage() {
   const nav = useNavigate();
@@ -58,17 +85,20 @@ export function QuotesPage() {
   }, [watched]);
   const watchedSet = useMemo(() => new Set(watched), [watched]);
   useQuoteSubscription(keys);
-  const quotes = useQuotes(keys);
   const connection = realtime.store((s) => s.connection);
   const rttMs = realtime.store((s) => s.lastRttMs);
 
   const search = useQuery({
     queryKey: ["quote", "search", q],
-    queryFn: () => api.searchQuotes(q),
+    queryFn: ({ signal }) => api.searchQuotes(q, undefined, { signal }),
     enabled: q.length > 0,
     staleTime: 10_000,
   });
   const results = q.length > 0 ? (search.data ?? []) : [];
+  const openKline = useCallback(
+    (symbolKey: string) => nav(`/quotes/kline?symbol=${encodeURIComponent(symbolKey)}`),
+    [nav],
+  );
 
   const onAdd = (item: QuoteSearchItem, key: string) => {
     if (!key) return;
@@ -164,28 +194,9 @@ export function QuotesPage() {
 
       <PullToRefresh onRefresh={() => realtime.refreshSnapshots(keys)}>
         <List header="实时行情 · 下拉刷新">
-          {keys.map((key, i) => {
-            const q = quotes[i];
-            const { market, symbol } = splitSymbol(key);
-            return (
-              <List.Item
-                key={key}
-                clickable
-                arrowIcon
-                extra={<PctText value={q?.pct} />}
-                description={q ? `成交量 ${fmtVol(q.vol)} · ${new Date(q.ts).toLocaleTimeString()}` : "等待推送…"}
-                onClick={() => nav(`/quotes/kline?symbol=${encodeURIComponent(key)}`)}
-              >
-                {symbol}
-                {market && market !== "A_SHARE" && (
-                  <span style={{ marginLeft: 6, fontSize: 11, color: "#8c8c8c" }}>{marketLabel(market)}</span>
-                )}
-                <span className="num" style={{ marginLeft: 12, fontWeight: 600 }}>
-                  {q ? fmtPrice(q.last) : "—"}
-                </span>
-              </List.Item>
-            );
-          })}
+          {keys.map((key) => (
+            <QuoteRow key={key} symbolKey={key} onOpen={openKline} />
+          ))}
         </List>
       </PullToRefresh>
     </div>

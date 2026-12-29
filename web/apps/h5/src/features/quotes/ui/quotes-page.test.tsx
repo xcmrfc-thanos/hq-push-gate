@@ -1,4 +1,4 @@
-import type { KlineBar } from "@hq/shared";
+import { type KlineBar, SCORE_DISCLAIMER, type SymbolScore } from "@hq/shared";
 import {
   DEFAULT_WATCHLIST_GROUP_ID,
   DEFAULT_WATCHLIST_GROUP_NAME,
@@ -6,7 +6,7 @@ import {
   watchlistStore,
 } from "@hq/web-core";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, queryClient, realtime } from "@/shared/api";
@@ -17,6 +17,43 @@ const BARS: KlineBar[] = [
   { t: 1_000, o: 10, h: 11, l: 9.8, c: 10.6, v: 1000 },
   { t: 2_000, o: 10.6, h: 11.2, l: 10.4, c: 10.9, v: 1200 },
 ];
+
+const SAMPLE_SCORE: SymbolScore = {
+  market: "A_SHARE",
+  symbol: "600000",
+  name: "浦发银行",
+  trade_date: "2026-12-28",
+  total_score: 76.5,
+  fundamental_score: 82,
+  capital_score: 71.2,
+  news_score: 64.8,
+  behavior_score: 88,
+  factors: {
+    fundamental: { roe: 11.5, pe_ttm: 5.2 },
+    capital: { vol_ratio_5d: 1.4 },
+    news: { positive_count: 2, negative_count: 0 },
+    behavior: { nature: "neutral_style_profile", volatility: 18.4, avg_amplitude: 2.1 },
+  },
+  history: [
+    {
+      trade_date: "2026-12-27",
+      total_score: 74,
+      fundamental_score: 81,
+      capital_score: 69,
+      news_score: 62,
+      behavior_score: 84,
+    },
+    {
+      trade_date: "2026-12-28",
+      total_score: 76.5,
+      fundamental_score: 82,
+      capital_score: 71.2,
+      news_score: 64.8,
+      behavior_score: 88,
+    },
+  ],
+  disclaimer: SCORE_DISCLAIMER,
+};
 
 function LocationProbe() {
   const loc = useLocation();
@@ -61,6 +98,7 @@ beforeEach(() => {
   localStorage.removeItem(WATCHLIST_STORAGE_KEY);
   resetWatchlist();
   vi.spyOn(api, "snapshot").mockResolvedValue([]);
+  vi.spyOn(api, "aiGetSymbolScore").mockRejectedValue(new Error("score not found"));
 });
 
 afterEach(() => {
@@ -102,7 +140,7 @@ describe("h5 QuotesPage", () => {
       target: { value: "茅台" },
     });
     expect(searchSpy).not.toHaveBeenCalled();
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith("茅台"));
+    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith("茅台", undefined, { signal: expect.any(AbortSignal) }));
     expect(await screen.findByText("贵州茅台")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "加自选" }));
@@ -125,6 +163,32 @@ describe("h5 QuotesPage", () => {
     renderQuotes();
     expect((await screen.findByTestId("ws-rtt")).textContent).toBe("WS 未连接");
   });
+
+  it("单个标的 Tick 更新仅刷新对应行展示", async () => {
+    renderQuotes();
+    await screen.findByText("600000");
+
+    act(() => {
+      realtime.store.setState((prev) => ({
+        quotes: {
+          ...prev.quotes,
+          "A_SHARE:600000": {
+            market: "A_SHARE",
+            symbol: "600000",
+            last: 10.88,
+            pct: 2.35,
+            vol: 52000,
+            ts: 1_790_000_000_000,
+          },
+        },
+      }));
+    });
+
+    expect(await screen.findByText("10.8800")).toBeTruthy();
+    expect(screen.getByText("+2.35%")).toBeTruthy();
+    // 其余演示标的仍保持初始占位，不被无关 Tick 污染
+    expect(screen.getAllByText("等待推送…").length).toBeGreaterThan(0);
+  });
 });
 
 describe("h5 KlinePage", () => {
@@ -145,5 +209,36 @@ describe("h5 KlinePage", () => {
     fireEvent.click(screen.getByText("5分"));
     await waitFor(() => expect(klineSpy).toHaveBeenCalledWith("A_SHARE", "600000", 5, 120, expect.anything()));
     await waitFor(() => expect(document.querySelector('[data-kline-period="5"]')).toBeTruthy());
+  });
+
+  it("展示 4 维度客观评分徽章、中性股性标签、免责声明与可展开因子明细", async () => {
+    vi.spyOn(api, "kline").mockResolvedValue(BARS);
+    const scoreSpy = vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(SAMPLE_SCORE);
+    renderKline();
+
+    expect(await screen.findByTestId("score-badges")).toBeTruthy();
+    expect(scoreSpy).toHaveBeenCalledWith("A_SHARE", "600000", 30, { signal: expect.any(AbortSignal) });
+    expect(screen.getByText("综合 76.5")).toBeTruthy();
+    expect(screen.getByText("基 82")).toBeTruthy();
+    expect(screen.getByText("资 71.2")).toBeTruthy();
+    expect(screen.getByText("消 64.8")).toBeTruthy();
+    expect(screen.getByText("股 88")).toBeTruthy();
+    expect(screen.getByText(/历史股性：中性波动\/活跃度画像/)).toBeTruthy();
+    expect(screen.getByTestId("score-disclaimer").textContent).toBe(SCORE_DISCLAIMER);
+
+    fireEvent.click(screen.getByRole("button", { name: "展开明细" }));
+    expect(await screen.findByTestId("score-factor-breakdown")).toBeTruthy();
+    expect(screen.getByText(/历史股性（中性波动\/活跃度画像）/)).toBeTruthy();
+    expect(screen.getByText(/ROE: 11.50/)).toBeTruthy();
+  });
+
+  it("评分接口缺失或异常时优雅展示空态与免责声明", async () => {
+    vi.spyOn(api, "kline").mockResolvedValue(BARS);
+    vi.spyOn(api, "aiGetSymbolScore").mockRejectedValue(new Error("404 score not found"));
+    renderKline();
+
+    expect(await screen.findByTestId("score-empty")).toBeTruthy();
+    expect(screen.getByText("暂无该标的客观评分数据")).toBeTruthy();
+    expect(screen.getByText(SCORE_DISCLAIMER)).toBeTruthy();
   });
 });

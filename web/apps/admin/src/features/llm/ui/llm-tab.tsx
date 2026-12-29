@@ -1,5 +1,6 @@
 import { Button, Card, Form, Input, InputNumber, Select, Space, Table, Typography } from "antd";
 import { useNotify } from "@/shared/ui/notify";
+import { QueryErrorAlert } from "@/shared/ui/query-error-alert";
 import {
   type LlmModel,
   type LlmProvider,
@@ -47,6 +48,14 @@ export function LlmTab() {
 
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
+      {catalog.isError && (
+        <QueryErrorAlert
+          title="LLM 渠道目录加载失败"
+          error={catalog.error}
+          retrying={catalog.isFetching}
+          onRetry={() => void catalog.refetch()}
+        />
+      )}
       <Card title="提供商（base_url + 凭据，密文入库）">
         <Form<NewProvider> form={pForm} layout="inline" onFinish={addProvider} style={{ rowGap: 8 }}>
           <Form.Item name="name" rules={[{ required: true }]}>

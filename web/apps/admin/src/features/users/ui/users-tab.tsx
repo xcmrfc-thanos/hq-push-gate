@@ -1,6 +1,7 @@
 import { Button, Card, Input, Popconfirm, Select, Space, Table, Tag, Typography } from "antd";
 import { useState } from "react";
 import { useNotify } from "@/shared/ui/notify";
+import { QueryErrorAlert } from "@/shared/ui/query-error-alert";
 import { type AdminUser, type AdminUsersQuery, useDisableUser, useEnableUser, useUsers } from "../api/users";
 
 const PAGE_SIZE = 20;
@@ -75,6 +76,14 @@ export function UsersTab() {
             刷新
           </Button>
         </Space>
+        {users.isError && (
+          <QueryErrorAlert
+            title="用户列表加载失败"
+            error={users.error}
+            retrying={users.isFetching}
+            onRetry={() => void users.refetch()}
+          />
+        )}
         <Table<AdminUser>
           rowKey="id"
           size="small"

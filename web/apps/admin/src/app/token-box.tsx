@@ -1,5 +1,6 @@
 import { Button, Input, Space } from "antd";
 import { useState } from "react";
+import { queryClient } from "@/shared/api/client";
 import { useInternalToken } from "@/shared/api/token";
 import { useNotify } from "@/shared/ui/notify";
 
@@ -14,7 +15,8 @@ export function TokenBox() {
     const v = draft.trim();
     if (!v) return notify.warning("请输入 X-Internal-Token");
     setToken(v);
-    notify.success("token 已保存（localStorage）");
+    void queryClient.invalidateQueries();
+    notify.success("token 已保存（localStorage，已刷新查询缓存）");
   };
 
   const clear = () => {

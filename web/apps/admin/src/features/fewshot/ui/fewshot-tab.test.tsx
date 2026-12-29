@@ -72,4 +72,33 @@ describe("Admin FewshotTab", () => {
       }),
     );
   });
+
+  it("shows error Alerts with retry button when samples or stats fail", async () => {
+    let fail = true;
+    callMock.mockImplementation(async (_upstream: string, path: string) => {
+      if (fail) throw new Error("HTTP 401 unauthorized");
+      if (path.startsWith("/internal/v1/fewshot/stats")) return { counts: { "ACTIVE:manual": 2 } };
+      return {
+        samples: [
+          {
+            id: "fs-recovered",
+            question: "均线多头",
+            condition_json: '{"type":"MA_BULL"}',
+            source: "manual",
+            status: "ACTIVE",
+            hit_count: 1,
+            created_at: "2026-01-02T00:00:00Z",
+          },
+        ],
+      };
+    });
+
+    renderAdmin(<FewshotTab />);
+    expect(await screen.findByText("示例语料统计加载失败")).toBeTruthy();
+    expect(await screen.findByText("示例语料列表加载失败")).toBeTruthy();
+    fail = false;
+    const retries = screen.getAllByRole("button", { name: /重\s*试/ });
+    fireEvent.click(retries[retries.length - 1] as HTMLButtonElement);
+    expect(await screen.findByText("fs-recovered")).toBeTruthy();
+  });
 });
