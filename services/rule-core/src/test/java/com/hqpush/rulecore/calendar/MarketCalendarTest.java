@@ -88,6 +88,56 @@ class MarketCalendarTest {
     }
 
     @Test
+    void withinTradingSessionFastPathsAndEpochMsBoundaries() {
+        long saturdayMs = Instant.parse("2026-12-19T03:00:00Z").toEpochMilli();
+        Instant saturday = Instant.ofEpochMilli(saturdayMs);
+
+        for (String market : new String[] {"A_SHARE", "HK", "US", "CRYPTO", null, " "}) {
+            for (String session : new String[] {"all", "ALL", "All", null, "", "   ", " all "}) {
+                assertTrue(MarketCalendar.withinTradingSession(market, session, saturdayMs));
+                assertTrue(MarketCalendar.withinTradingSession(market, session, saturday));
+            }
+        }
+
+        // A_SHARE open / close boundaries via epochMs
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "open", at(CST, 2026, 12, 15, 9, 24).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("A_SHARE", "open", at(CST, 2026, 12, 15, 9, 25).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("A_SHARE", "open", at(CST, 2026, 12, 15, 11, 35).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "open", at(CST, 2026, 12, 15, 11, 36).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "close", at(CST, 2026, 12, 15, 12, 59).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("A_SHARE", "close", at(CST, 2026, 12, 15, 13, 0).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("A_SHARE", "close", at(CST, 2026, 12, 15, 15, 5).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "close", at(CST, 2026, 12, 15, 15, 6).toEpochMilli()));
+
+        // HK open / close boundaries via epochMs
+        assertFalse(MarketCalendar.withinTradingSession("HK", "open", at(HKT, 2026, 12, 15, 9, 19).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("HK", "open", at(HKT, 2026, 12, 15, 9, 20).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("HK", "open", at(HKT, 2026, 12, 15, 12, 0).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("HK", "open", at(HKT, 2026, 12, 15, 12, 1).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("HK", "close", at(HKT, 2026, 12, 15, 12, 59).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("HK", "close", at(HKT, 2026, 12, 15, 13, 0).toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("HK", "close", at(HKT, 2026, 12, 15, 16, 5).toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("HK", "close", at(HKT, 2026, 12, 15, 16, 6).toEpochMilli()));
+
+        // US open / close boundaries (EST) and DST (EDT) via epochMs
+        assertFalse(MarketCalendar.withinTradingSession("US", "open", Instant.parse("2026-12-15T14:29:00Z").toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("US", "open", Instant.parse("2026-12-15T14:30:00Z").toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("US", "close", Instant.parse("2026-12-15T21:00:00Z").toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("US", "close", Instant.parse("2026-12-15T21:01:00Z").toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("US", "open", Instant.parse("2026-07-15T13:29:00Z").toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("US", "open", Instant.parse("2026-07-15T13:30:00Z").toEpochMilli()));
+        assertTrue(MarketCalendar.withinTradingSession("US", "close", Instant.parse("2026-07-15T20:00:00Z").toEpochMilli()));
+        assertFalse(MarketCalendar.withinTradingSession("US", "close", Instant.parse("2026-07-15T20:01:00Z").toEpochMilli()));
+
+        // Weekend and unknown session checks via epochMs
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "open", saturdayMs));
+        assertFalse(MarketCalendar.withinTradingSession("HK", "close", saturdayMs));
+        assertFalse(MarketCalendar.withinTradingSession("US", "open", saturdayMs));
+        assertTrue(MarketCalendar.withinTradingSession("CRYPTO", "open", saturdayMs));
+        assertFalse(MarketCalendar.withinTradingSession("A_SHARE", "unknown", at(CST, 2026, 12, 15, 10, 0).toEpochMilli()));
+    }
+
+    @Test
     void openMarketSqlUsesNativeBooleanAndNoLegacyAlias() {
         String sql = MarketCalendar.OPEN_MARKET_SQL;
         assertTrue(sql.startsWith("NOT trading_hours_only OR market = 'CRYPTO'"), sql);

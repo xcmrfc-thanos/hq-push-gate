@@ -91,6 +91,9 @@ public final class MarketCalendar {
 
     /** 按规则叠加 {@code session}（open / close / all）判定指定毫秒时间戳是否命中时段。 */
     public static boolean withinTradingSession(String market, String session, long epochMs) {
+        if (session == null || session.isEmpty() || "all".equalsIgnoreCase(session)) {
+            return true;
+        }
         return withinTradingSession(market, session, Instant.ofEpochMilli(epochMs));
     }
 
@@ -102,11 +105,14 @@ public final class MarketCalendar {
      */
     public static boolean withinTradingSession(String market, String session, Instant now) {
         Objects.requireNonNull(now, "now");
+        if (session == null || session.isEmpty() || "all".equalsIgnoreCase(session)) {
+            return true;
+        }
         String mkt = normalizeMarket(market);
         if ("CRYPTO".equals(mkt)) {
             return true;
         }
-        String sess = session == null || session.isBlank()
+        String sess = session.isBlank()
                 ? "all"
                 : session.trim().toLowerCase(Locale.ROOT);
         if ("all".equals(sess)) {
