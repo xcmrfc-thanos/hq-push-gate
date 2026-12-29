@@ -108,6 +108,45 @@ def test_kline_reconcile_canonical_periods_and_report_dir(tmp_path, monkeypatch)
     assert report["period_summaries"]["1m"]["missing_in_ck"] == 1
 
 
+def test_replay_execute_dry_run_and_apply_filter_limit_rate():
+    mod = _load("replay_kafka_ticks", "scripts/ops/replay_kafka_ticks.py")
+    assert mod.ensure_replay_group("audit") == "replay-audit"
+    assert mod.parse_timestamp_ms("1767225600000") == 1767225600000
+    assert mod.parse_timestamp_ms("1767225600") == 1767225600000
+    assert mod.parse_timestamp_ms("2026-01-01T00:00:00Z") == 1767225600000
+
+    messages = [
+        mod.ReplayMessage(key=b"a", value=b"1", timestamp_ms=1000),
+        mod.ReplayMessage(key=b"b", value=b"2", timestamp_ms=2000),
+        mod.ReplayMessage(key=b"c", value=b"3", timestamp_ms=3000),
+    ]
+    cfg = mod.ReplayConfig(
+        topic="tick_raw", target_topic="tick_copy", group="audit",
+        from_ms=1500, to_ms=3000, limit=1, rate=100.0, dry_run=True,
+    )
+    audit = mod.execute_replay(cfg, messages=messages, sleep=lambda _: None)
+    assert audit["scanned"] == 2 and audit["matched"] == 1 and audit["would_produce"] == 1
+
+    produced: list[tuple[bytes, str]] = []
+    cfg_apply = mod.ReplayConfig(
+        topic="tick_raw", group="replay-audit", from_ms=1500, to_ms=3000, limit=2, dry_run=False
+    )
+    audit2 = mod.execute_replay(
+        cfg_apply, messages=messages, sink=lambda m, target: produced.append((m.value, target)), sleep=lambda _: None
+    )
+    assert audit2["produced"] == 2 and audit2["status"] == "ok"
+    assert produced == [(b"2", "tick_raw"), (b"3", "tick_raw")]
+
+
+def test_kline_reconcile_compare_mismatch_and_missing():
+    mod = _load("kline_reconcile", "scripts/reconcile/kline_reconcile.py")
+    src = {1000: {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}}
+    issues = mod.compare("600000", src, {1000: {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.6}}, period="1m")
+    assert len(issues) == 1 and issues[0]["type"] == "mismatch_close"
+    missing = mod.compare("600000", src, {}, period="1d")
+    assert missing[0]["type"] == "missing_in_ck"
+
+
 def test_run_regression_handles_unknown_result_as_none():
     mod = _load("run_regression", "scripts/daily/run_regression.py")
     assert mod.evaluate_case_output('{"type":"UNKNOWN","mode":"unsupported","explain":"nope"}') is None

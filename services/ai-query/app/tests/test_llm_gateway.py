@@ -90,6 +90,19 @@ def test_circuit_breaker_ttl_and_prune():
     run(case())
 
 
+def test_complete_once_wraps_transport_error_as_llm_error():
+    async def case() -> None:
+        async def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection refused", request=request)
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with pytest.raises(LLMError):
+            await complete_once(http, _ch("1", host="a.test"), "sys", "user")
+        await http.aclose()
+
+    run(case())
+
+
 def test_gateway_failover_transport_bad_json_and_auth():
     async def case() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
@@ -117,6 +130,23 @@ def test_gateway_failover_transport_bad_json_and_auth():
         await gw3.complete("sys", "user")
         assert await gw3._state.in_cooldown("1") is True
 
+        # Subsequent request skips cooled-down channel
+        _, name3 = await gw3.complete("sys", "user")
+        assert name3 == "ch2"
+
+    run(case())
+
+
+def test_all_channels_fail_and_no_channel_raise():
+    async def case() -> None:
+        gw_empty = _gw([], lambda _req: _ok())
+        with pytest.raises(LLMError):
+            await gw_empty.complete("sys", "user")
+
+        gw_down = _gw([_ch("1", host="a.test"), _ch("2", host="b.test")], lambda _req: httpx.Response(500))
+        with pytest.raises(LLMError):
+            await gw_down.complete("sys", "user")
+
     run(case())
 
 
@@ -142,7 +172,7 @@ def test_complete_once_propagates_pure_traceparent_only():
     run(case())
 
 
-def test_ark_payload_and_quota_isolation():
+def test_ark_payload_and_quota_isolation_and_pruning():
     async def case() -> None:
         captured: dict = {}
 
@@ -160,6 +190,20 @@ def test_ark_payload_and_quota_isolation():
         assert ei.value.status == 429 and ei.value.retry_after > 0
         assert [v for k, v in gw._quota._mem.items() if k.startswith("llm:quota:global:")] == [1]
 
+        # IP exhaustion does not consume global quota
+        ip_q = DailyQuotaLimiter(None, daily_global=10, daily_per_ip=1, daily_per_user=0)
+        await ip_q.check_and_incr("1.1.1.1", None)
+        with pytest.raises(LLMError):
+            await ip_q.check_and_incr("1.1.1.1", None)
+        assert [v for k, v in ip_q._mem.items() if k.startswith("llm:quota:global:")] == [1]
+
+        # Stale date entries pruned on switch
+        stale_q = DailyQuotaLimiter(None, daily_global=10)
+        stale_q._mem["llm:quota:global:19990101"] = 5
+        await stale_q.check_and_incr("2.2.2.2", None)
+        assert all(not k.endswith(":19990101") for k in stale_q._mem)
+
+        # Redis Lua checks user -> ip -> global atomically
         r = FakeRedis()
         lq = DailyQuotaLimiter(r, daily_global=100, daily_per_ip=10, daily_per_user=2)
         await lq.check_and_incr("1.2.3.4", "u1")

@@ -38,7 +38,7 @@ def _parse_multipart_field_names(raw: bytes, boundary: str) -> dict[str, str]:
     return fields
 
 
-def test_compiler_direction_groups_and_injection_resistance():
+def test_compiler_direction_groups_and_unique_params():
     compiler = ClickHouseSQLCompiler(lookback_days=7)
     params: dict[str, str] = {}
     up = compiler.compile_node(
@@ -63,8 +63,17 @@ def test_compiler_direction_groups_and_injection_resistance():
     assert grp.startswith("(") and grp.endswith(")") and " AND " in grp
     assert sorted(params) == ["p0", "p1"]
 
+
+def test_compiler_injection_resistance_via_symbols_and_group():
+    compiler = ClickHouseSQLCompiler(lookback_days=7)
     cond = parse_condition(
-        {"all": [{"type": "ABOVE_MA", "period": 20}, {"type": "VOL_RATIO_ABOVE", "threshold": 3}]}
+        {
+            "all": [
+                {"type": "ABOVE_MA", "period": 20},
+                {"type": "VOL_RATIO_ABOVE", "threshold": 3},
+                {"type": "AMPLITUDE_ABOVE", "threshold": 4},
+            ]
+        }
     )
     sql, qparams = compiler.compile_query(
         cond,
@@ -75,7 +84,30 @@ def test_compiler_direction_groups_and_injection_resistance():
     assert f"FROM {SNAPSHOT_TABLE}" in sql
     assert "DROP TABLE" not in sql and "DROP TABLE" not in str(qparams)
     assert qparams["syms"] == "['600519']"
-    assert "3.0" not in sql and qparams["p0"] == "3.0"
+    assert "3.0" not in sql and "4.0" not in sql
+    assert qparams["p0"] == "3.0" and qparams["p1"] == "4.0"
+
+
+def test_compiler_new_indicator_conditions_and_exposed_fields():
+    compiler = ClickHouseSQLCompiler(lookback_days=7)
+
+    sql, params = compiler.compile_query(parse_condition({"type": "ABOVE_MA", "period": 20}))
+    assert "ma20 > 0 AND close >= ma20" in sql
+    for alias in ("rsi14", "vol_ratio_5d", "consec_up_days", "consec_down_days", "ma5", "ma20", "ma60", "amplitude"):
+        assert f"AS {alias}" in sql
+
+    sql, params = compiler.compile_query(parse_condition({"type": "VOL_RATIO_ABOVE", "threshold": 2.5}))
+    assert "vol_ratio_5d >= {p0:Float64}" in sql and params["p0"] == "2.5"
+
+    sql, params = compiler.compile_query(parse_condition({"type": "CONSEC_DOWN", "days": 4}))
+    assert "consec_down_days >= {p0:UInt16}" in sql and params["p0"] == "4"
+
+    sql, _ = compiler.compile_query(parse_condition({"type": "MACD_DEATH"}))
+    assert "ind_macd_cross = -1" in sql
+
+    sql, params = compiler.compile_query(parse_condition({"type": "LIMIT_UP"}))
+    assert "pre_close > 0 AND pct >= {p0:Float64}" in sql
+    assert params["p0"] == "9.8" and "9.8" not in sql
 
 
 def test_compiler_snapshot_and_indicator_joins():
@@ -95,12 +127,31 @@ def test_compiler_snapshot_and_indicator_joins():
     )
     assert "LEFT JOIN (" in ind_sql and "stock_daily_indicator" in ind_sql
     assert ind_params["ind_days"] == "30"
+    assert "date >= today() - {ind_days:UInt16}" in ind_sql
+    assert "argMax(ma_bull, (date, ingest_version))" in ind_sql
     assert {"amplitude_desc", "vol_ratio_desc", "rsi_asc"} <= set(SORT_WHITELIST)
+
+    # Indicator-only sort forces join even for price condition
+    join_for_sort, _ = compiler.compile_query(
+        parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), sort_by="rsi_asc"
+    )
+    assert "stock_daily_indicator" in join_for_sort
 
     with pytest.raises(ValueError):
         compiler.compile_query(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), sort_by="bad")
     with pytest.raises(ValueError):
         compiler.compile_query(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), market="INVALID")
+
+
+def test_reader_reads_env_credentials_and_ignores_legacy_table_knob(monkeypatch):
+    monkeypatch.setenv("HQ_CLICKHOUSE_USER", "env-user")
+    monkeypatch.setenv("HQ_CLICKHOUSE_PASSWORD", "env-pass")
+    monkeypatch.setenv("HQ_AI_SCREEN_SNAPSHOT_TABLE", "tick_local")
+    reader = ClickHouseReader()
+    assert reader.user == "env-user" and reader.password == "env-pass"
+    sql, _ = reader.build_sql(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}))
+    assert "FROM stock_snapshot_latest" in sql and "tick_local" not in sql
+    run(reader.aclose())
 
 
 def test_hit_reason_formatter():
@@ -112,6 +163,14 @@ def test_hit_reason_formatter():
     assert (
         format_hit_reason(parse_condition({"type": "PCT_CHANGE", "threshold": 3}), {"last": 10})
         == "abs(pct) >= 3.0%"
+    )
+    assert (
+        format_hit_reason(parse_condition({"type": "PCT_CHANGE", "threshold": 3, "direction": "up"}), {"last": 10})
+        == "pct >= 3.0%"
+    )
+    assert (
+        format_hit_reason(parse_condition({"type": "PCT_CHANGE", "threshold": 3, "direction": "down"}), {"last": 10})
+        == "pct <= -3.0%"
     )
     assert format_hit_reason(parse_condition({"type": "MA_BULL"}), {}) == "均线多头排列"
 
@@ -138,6 +197,11 @@ def test_async_reader_screen_posts_multipart_with_basic_auth():
                         "amplitude": "4.5",
                         "rsi14": "68.2",
                         "vol_ratio_5d": "2.1",
+                        "consec_up_days": "3",
+                        "consec_down_days": "0",
+                        "ma5": "1320.5",
+                        "ma20": "1290.0",
+                        "ma60": "1250.0",
                     }
                 ]
             },
@@ -155,21 +219,29 @@ def test_async_reader_screen_posts_multipart_with_basic_auth():
         assert captured["content_type"].startswith("multipart/form-data")
         assert captured["auth"].startswith("Basic ")
         assert "FROM stock_snapshot_latest" in captured["form"]["query"]
-        assert rows[0]["symbol"] == "600519"
-        assert rows[0]["pct"] == 2.31
-        assert rows[0]["hit_reason"] == "均线多头排列"
+        assert "param_mkt" in captured["form"]
+        assert captured["form"]["param_syms"].startswith("['000000','000001'")
+        row = rows[0]
+        assert row["symbol"] == "600519" and row["pct"] == 2.31
+        assert row["amplitude"] == 4.5 and row["rsi14"] == 68.2 and row["vol_ratio_5d"] == 2.1
+        assert row["consec_up_days"] == 3 and row["ma5"] == 1320.5 and row["ma60"] == 1250.0
+        assert row["hit_reason"] == "均线多头排列"
 
     run(case())
 
 
-def test_async_preview_frequency_notes_amplitude_inside_group():
-    async def handler(_request: httpx.Request) -> httpx.Response:
+def test_async_preview_frequency_notes_and_empty_inputs():
+    captured: dict = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = request.content.decode("utf-8")
         return httpx.Response(
             200,
             json={
                 "data": [
                     {"date": "2026-06-03", "hits": "7"},
                     {"date": "2026-06-01", "hits": "3"},
+                    {"date": "2026-06-02", "hits": "5"},
                 ]
             },
         )
@@ -177,12 +249,28 @@ def test_async_preview_frequency_notes_amplitude_inside_group():
     async def case() -> None:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         reader = ClickHouseReader(base_url="http://ck.test:8123", user="u", password="p", http_client=client)
-        nested = parse_condition(
-            {"all": [{"type": "MA_BULL"}, {"type": "AMPLITUDE_ABOVE", "threshold": 5.0}]}
-        )
-        result = await reader.preview_frequency(nested, days=5)
-        await client.aclose()
-        assert result["avg_daily"] == 5.0
+
+        nested = parse_condition({"all": [{"type": "MA_BULL"}, {"type": "AMPLITUDE_ABOVE", "threshold": 5.0}]})
+        result = await reader.preview_frequency(nested, days=5, allowed_symbols=["600519"])
+        assert result["recent"] == [
+            {"date": "2026-06-01", "hits": 3},
+            {"date": "2026-06-02", "hits": 5},
+            {"date": "2026-06-03", "hits": 7},
+        ]
+        assert result["avg_daily"] == 5.0 and result["max_daily"] == 7 and result["min_daily"] == 3
         assert "note" in result and "AMPLITUDE_ABOVE" in result["note"]
+        assert "stock_daily_indicator" in captured["body"]
+
+        ind = await reader.preview_frequency(parse_condition({"type": "ABOVE_MA", "period": 20}), days=3)
+        assert "note" not in ind
+
+        empty = await reader.preview_frequency(
+            parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), days=30, allowed_symbols=[]
+        )
+        assert empty["recent"] == [] and empty["avg_daily"] == 0.0 and "note" in empty
+
+        with pytest.raises(ValueError):
+            await reader.preview_frequency(parse_condition({"type": "PRICE_ABOVE", "threshold": 10}), market="INVALID")
+        await client.aclose()
 
     run(case())

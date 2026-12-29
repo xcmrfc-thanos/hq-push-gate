@@ -69,14 +69,21 @@ def test_filter_symbols_fails_closed_on_missing_or_broken_pool():
     assert run(broken.filter_symbols("A_SHARE", None)) is None
 
 
-def test_sort_rows_by_fundamental_canonical_fields_only():
+def test_sort_rows_by_fundamental_all_sorts_and_immutability():
     rows = [
         {"symbol": "A", "pe_ttm": 30.0, "market_cap": 5e10, "turnover_rate": 2.0, "main_net_inflow": 1e8, "roe": 12.0},
-        {"symbol": "B", "pe_ttm": None, "pe": 5.0, "roe": "N/A"},
+        {"symbol": "B", "pe_ttm": None, "pe": 5.0, "market_cap": None, "turnover_rate": None, "roe": "N/A"},
         {"symbol": "C", "pe_ttm": 10.0, "market_cap": 1e11, "turnover_rate": 8.0, "main_net_inflow": 5e8, "roe": 20.0},
+        {"symbol": "D", "pe_ttm": 20.0, "market_cap": 2e10, "turnover_rate": 5.0, "main_net_inflow": -2e7, "roe": 8.0},
     ]
-    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "pe_asc")] == ["C", "A", "B"]
-    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "roe_desc")] == ["C", "A", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "pe_asc")] == ["C", "D", "A", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "pe_desc")] == ["A", "D", "C", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "market_cap_desc")] == ["C", "A", "D", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "market_cap_asc")] == ["D", "A", "C", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "turnover_desc")] == ["C", "D", "A", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "main_inflow_desc")] == ["C", "A", "D", "B"]
+    assert [r["symbol"] for r in sort_rows_by_fundamental(rows, "roe_desc")] == ["C", "A", "D", "B"]
+    assert [r["symbol"] for r in rows] == ["A", "B", "C", "D"]
     with pytest.raises(ValueError):
         sort_rows_by_fundamental(rows, "evil_desc")
 

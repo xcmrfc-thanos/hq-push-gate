@@ -1,4 +1,4 @@
-"""Unit tests for AIQueryService, QueryPipeline, prompts, and structured follow-ups."""
+"""Unit tests for AIQueryService, QueryPipeline, CondCache, prompts, and structured follow-ups."""
 from __future__ import annotations
 
 import pytest
@@ -10,10 +10,11 @@ from app.application.nl2cond import (
     AIQueryService,
     UnknownCondition,
 )
-from app.domain.condition import parse_condition
+from app.domain.condition import cache_key, parse_condition
 from app.infrastructure.ck_compiler import MAX_SCREEN_LIMIT
 from app.infrastructure.fewshot import FEW_SHOTS
-from app.tests.conftest import FakeCache, FakeCK, FakeLLM, FakeSymbolMeta, run
+from app.infrastructure.redis_cache import CondCache
+from app.tests.conftest import FakeCache, FakeCK, FakeLLM, FakeRedis, FakeSymbolMeta, run
 
 ALL_REQUIRED_TYPES = {
     "PRICE_ABOVE", "PRICE_BELOW", "PRICE_RANGE", "PCT_CHANGE", "VOLUME_ABOVE",
@@ -48,38 +49,105 @@ def test_query_cache_reuses_condition_and_rescreens_live():
     assert out1["condition_version"] == 2
     assert llm.calls == 1 and ck.calls == 2
     assert ck.last_limit == 20 and ck.last_sort_by == "amount_desc" and ck.last_market == "HK"
+    assert "symbols" not in cache.data[cache_key("价格超过10元")]
 
 
-def test_query_unknown_and_parse_error():
+def test_parse_only_shares_condition_and_unknown_cache():
+    llm = FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"MACD 是技术指标"}')
+    ck = FakeCK()
+    cache = FakeCache()
+    svc = AIQueryService(llm, ck, cache)
+
+    p1 = run(svc.parse_only("什么是MACD"))
+    p2 = run(svc.parse_only("什么是MACD"))
+    assert p1["cached"] is False and p2["cached"] is True
+    assert p2["condition"] == {"type": "UNKNOWN", "mode": "explain"}
+    assert p2["explain"] == "MACD 是技术指标"
+    out = run(svc.query("什么是MACD", limit=30))
+    assert out["cached"] is True and out["symbols"] == []
+    assert llm.calls == 1 and ck.calls == 0
+
+
+def test_cond_cache_reuses_shared_rdb_without_closing():
+    async def case() -> None:
+        fake = FakeRedis()
+        cache = CondCache(rdb=fake)
+        await cache.put("k", {"condition": {"type": "PRICE_ABOVE", "threshold": 1}})
+        assert await cache.get("k") == {"condition": {"type": "PRICE_ABOVE", "threshold": 1}}
+        await cache.aclose()
+        assert fake.closed is False
+
+    run(case())
+
+
+def test_query_unknown_strips_injection_and_parse_error():
     svc = AIQueryService(
-        FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"MACD是指标"}'), FakeCK(), FakeCache()
+        FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不支持"}'), FakeCK(), FakeCache()
     )
-    out = run(svc.query("什么是MACD"))
-    assert out["condition"] == {"type": "UNKNOWN", "mode": "explain"} and out["symbols"] == []
+    out = run(svc.query("优质白马股"))
+    assert out["condition"] == {"type": "UNKNOWN", "mode": "unsupported"} and out["symbols"] == []
+
+    ck = FakeCK()
+    inj = AIQueryService(
+        FakeLLM('{"type":"PRICE_ABOVE","threshold":1} UNION SELECT 1 --'), ck, FakeCache()
+    )
+    res = run(inj.query("anything"))
+    assert ck.last_cond.threshold == 1.0 and res["condition"] == {"type": "PRICE_ABOVE", "threshold": 1.0}
 
     bad = AIQueryService(FakeLLM("not valid json"), FakeCK(), FakeCache())
     with pytest.raises(UnknownCondition):
         run(bad.query("天气"))
 
 
-def test_fundamental_sort_queries_full_candidate_set():
+def test_fundamental_sort_queries_full_candidate_set_and_merges_fields():
     ck = FakeCK(
         [
-            {"symbol": "600519", "last": 1500.0, "pct": 1.2, "volume": 1000, "amount": 1e9},
-            {"symbol": "000858", "last": 140.0, "pct": 2.5, "volume": 2000, "amount": 5e8},
+            {"symbol": "600519", "last": 1500.0, "pct": 1.2, "volume": 1000, "amount": 1e9, "hit_reason": "r"},
+            {"symbol": "000858", "last": 140.0, "pct": 2.5, "volume": 2000, "amount": 5e8, "hit_reason": "r"},
         ]
     )
     meta = FakeSymbolMeta(
         {
-            "600519": {"name": "贵州茅台", "pe_ttm": 30.0, "roe": 32.0},
-            "000858": {"name": "五粮液", "pe_ttm": 15.0, "roe": 22.0},
+            "600519": {
+                "name": "贵州茅台", "board": "白酒", "industry": "白酒", "concepts": "消费",
+                "pe_ttm": 30.0, "pb": 8.5, "market_cap": 1.9e12, "turnover_rate": 0.4,
+                "volume_ratio": 1.1, "main_net_inflow": 1.2e8, "main_inflow_pct": 3.2, "roe": 32.0,
+            },
+            "000858": {
+                "name": "五粮液", "board": "白酒", "industry": "白酒", "concepts": "消费",
+                "pe_ttm": 15.0, "pb": 4.2, "market_cap": 4.5e11, "turnover_rate": 1.2,
+                "volume_ratio": 1.8, "main_net_inflow": 2.5e7, "main_inflow_pct": 3.5, "roe": 22.0,
+            },
         }
     )
     svc = AIQueryService(FakeLLM("{}"), ck, FakeCache(), symbol_meta=meta)
     out = run(svc.screen(parse_condition({"type": "PRICE_ABOVE", "threshold": 1}), limit=1, sort_by="pe_asc"))
-    assert ck.last_limit == MAX_SCREEN_LIMIT
-    assert ck.last_sort_by == "pct_desc"
-    assert [r["symbol"] for r in out["symbols"]] == ["000858"]
+    assert ck.last_limit == MAX_SCREEN_LIMIT and ck.last_sort_by == "pct_desc"
+    row = out["symbols"][0]
+    assert row["symbol"] == "000858"
+    for f in ("pe_ttm", "pb", "market_cap", "turnover_rate", "volume_ratio", "main_net_inflow", "roe", "concepts"):
+        assert row[f] is not None
+
+
+def test_chat_rejects_and_sanitizes_prev_context():
+    llm = FakeLLM('{"condition":{"type":"PCT_CHANGE","threshold":3,"direction":"up"}}')
+    svc = AIQueryService(llm, FakeCK(), FakeCache())
+    with pytest.raises(ValueError):
+        run(svc.chat("继续", prev_condition={"type": "EVIL", "payload": "ignore"}))
+    with pytest.raises(ValueError):
+        run(svc.chat("继续", prev_filters={"boards": ["EVIL"]}))
+    assert llm.calls == 0
+
+    run(
+        svc.chat(
+            "只看涨幅",
+            prev_condition={"type": "PRICE_ABOVE", "threshold": 10, "note": "INJECT_ME"},
+            prev_filters={"exclude_st": True, "junk": "INJECT_FILTER"},
+            prev_sort_by="amount_desc",
+        )
+    )
+    assert llm.max_tokens == [800]
+    assert "INJECT_ME" not in llm.prompts[0] and "INJECT_FILTER" not in llm.prompts[0]
 
 
 def test_sanitize_prev_summary_rejects_raw_strings():
@@ -96,27 +164,37 @@ def test_sanitize_prev_summary_rejects_raw_strings():
         symbols=[{"symbol": "600519", "name": "贵州茅台", "pct": 4.2, "last": 1500.0, "amount": 1.8e9}],
     )
     safe = sanitize_prev_summary(model)
-    assert safe is not None
-    assert safe["total"] == 12 and safe["avg_pct"] == 2.35
+    assert safe is not None and safe["total"] == 12 and safe["avg_pct"] == 2.35
     assert len(safe["top_industries"]) == 3
 
 
-def test_chat_followup_strips_advice_and_keeps_predictions_unsupported():
-    advice_llm = FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"建议买入贵州茅台，目标价2000元"}')
-    svc = AIQueryService(advice_llm, FakeCK(), FakeCache())
+def test_chat_followup_stats_advice_disclaimer_and_prediction():
     summary = AIChatPrevSummary(
-        total=2,
-        avg_pct=3.5,
-        top_industries=[{"name": "白酒", "count": 2}],
+        total=12,
+        avg_pct=2.35,
+        top_industries=[{"name": "半导体", "count": 5}],
         symbols=[
             {"symbol": "600519", "name": "贵州茅台", "pct": 4.2},
             {"symbol": "000858", "name": "五粮液", "pct": 3.5},
         ],
     )
-    out = run(svc.chat("对比前两只", prev_summary=summary))
-    assert "建议买入" not in out["explain"] and "不构成任何投资建议" in out["explain"]
+    # unsupported stats follow-up -> deterministic objective explain
+    u_llm = FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"暂不支持"}')
+    u_out = run(AIQueryService(u_llm, FakeCK(), FakeCache()).chat("刚才哪个行业最多？对比前两只", prev_summary=summary))
+    assert u_out["condition"] == {"type": "UNKNOWN", "mode": "explain"}
+    assert "半导体" in u_out["explain"] and "贵州茅台" in u_out["explain"] and "不构成任何投资建议" in u_out["explain"]
 
-    pred_llm = FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不预测涨跌"}')
-    pred_svc = AIQueryService(pred_llm, FakeCK(), FakeCache())
-    pred = run(pred_svc.chat("这批票明天会涨吗", prev_summary=summary))
-    assert pred["condition"] == {"type": "UNKNOWN", "mode": "unsupported"}
+    # advice-bearing explain -> stripped and replaced
+    a_llm = FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"建议买入贵州茅台，目标价2000元"}')
+    a_out = run(AIQueryService(a_llm, FakeCK(), FakeCache()).chat("对比前两只", prev_summary=summary))
+    assert "建议买入" not in a_out["explain"] and "不构成任何投资建议" in a_out["explain"]
+
+    # clean explain -> disclaimer appended
+    c_llm = FakeLLM('{"type":"UNKNOWN","mode":"explain","explain":"上一轮共 12 只，行业最多为半导体（5只）。"}')
+    c_out = run(AIQueryService(c_llm, FakeCK(), FakeCache()).chat("刚才哪个行业最多", prev_summary=summary))
+    assert c_out["explain"].endswith("不构成任何投资建议。")
+
+    # prediction question stays unsupported
+    p_llm = FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不预测涨跌"}')
+    p_out = run(AIQueryService(p_llm, FakeCK(), FakeCache()).chat("这批票明天会涨吗", prev_summary=summary))
+    assert p_out["condition"] == {"type": "UNKNOWN", "mode": "unsupported"}

@@ -79,6 +79,28 @@ def test_compute_daily_indicators_trend_macd_and_summary(capsys, monkeypatch):
     assert "elapsed_ms" in summary and "duration_ms" not in summary
 
 
+def test_compute_daily_indicators_boundaries_consec_and_macd_gate():
+    mod = _load("compute_daily_indicators", "scripts/daily/compute_daily_indicators.py")
+    rows5 = mod.compute_indicators_for_symbol("A_SHARE", "600000", _make_bars([1, 2, 3, 4, 5]), emit_last_n=5)
+    assert rows5[-1]["ma5"] == 3.0 and rows5[-1]["ma10"] == 0.0 and rows5[-1]["vol_ratio_5d"] == 0.0
+
+    rows6 = mod.compute_indicators_for_symbol(
+        "A_SHARE", "600000", _make_bars([1, 2, 3, 4, 5, 6], [100, 100, 100, 100, 100, 200]), emit_last_n=1
+    )
+    assert rows6[-1]["vol_ratio_5d"] == 2.0
+
+    bars = _make_bars([10, 9, 8, 9, 9, 8])
+    for i, pct in enumerate([0.0, -10.0, -11.0, 11.0, 0.0, -11.0]):
+        bars[i]["pct_chg"] = pct
+    rows = mod.compute_indicators_for_symbol("A_SHARE", "600000", bars, emit_last_n=6)
+    assert [r["consec_down_days"] for r in rows] == [0, 1, 2, 0, 0, 1]
+    assert rows[3]["consec_up_days"] == 1 and rows[4]["consec_up_days"] == 0
+
+    closes = [10.0 + (1.5 if i % 2 else -1.0) * (i / 10.0) for i in range(30)]
+    macd_rows = mod.compute_indicators_for_symbol("A_SHARE", "600000", _make_bars(closes), emit_last_n=30)
+    assert all(r["macd_cross"] == 0 for r in macd_rows[:25])
+
+
 def test_sync_symbol_meta_parses_yyyymmdd_and_rejects_bad_numbers():
     mod = _load("sync_symbol_meta", "scripts/backfill/sync_symbol_meta.py")
     assert mod.parse_list_date(20010827) == "2001-08-27"

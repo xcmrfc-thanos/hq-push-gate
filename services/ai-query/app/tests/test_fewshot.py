@@ -53,12 +53,28 @@ def test_service_records_resolved_unknown_and_injects_shots():
     assert bad_fs.unknown == ["无效"]
 
 
-def test_repo_inserts_pending_and_respects_rowcount():
+def test_service_unknown_result_does_not_write_resolved():
+    fs = FakeFewshots()
+    svc = AIQueryService(
+        FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不支持"}'),
+        FakeCK(),
+        FakeCache(),
+        fewshots=fs,
+    )
+    out = run(svc.query("优质白马股"))
+    assert out["condition"]["mode"] == "unsupported" and fs.resolved == []
+
+
+def test_repo_inserts_pending_increments_existing_and_respects_rowcount():
     pool = RecordingPool()
     repo = FewshotRepo(pool)
     run(repo.record_resolved("涨幅超过5%", '{"type":"PCT_CHANGE","threshold":5}'))
     insert = [e for e in pool.executed if e[0].startswith("INSERT INTO fewshot_sample")]
     assert len(insert) == 1 and insert[0][1][3] == "PENDING"
+
+    existing_pool = RecordingPool(row=("01900000-0000-7000-8000-000000000001",))
+    run(FewshotRepo(existing_pool).record_resolved("涨幅超过5%", '{"type":"PCT_CHANGE","threshold":5}'))
+    assert any(e[0].startswith("UPDATE fewshot_sample SET hit_count") for e in existing_pool.executed)
 
     zero_pool = RecordingPool(rowcount=0)
     zero_repo = FewshotRepo(zero_pool)
