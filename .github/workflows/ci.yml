@@ -44,6 +44,9 @@ jobs:
           distribution: temurin
           java-version: "21" # biz 与 flink 统一 Java 21 LTS
           cache: maven
+      - name: rule-core install
+        run: mvn -q install
+        working-directory: services/rule-core
       - name: biz-service tests
         run: mvn -q test
         working-directory: services/biz-service
@@ -61,7 +64,8 @@ jobs:
           python-version: "3.13"
           cache: pip
           cache-dependency-path: services/ai-query/requirements.txt
-      - run: pip install -r services/ai-query/requirements.txt pytest pip-audit
+      - run: pip install -r services/ai-query/requirements.txt pytest pip-audit ruff
+      - run: ruff check --config services/ai-query/pyproject.toml scripts/security scripts/docs
       - run: pip-audit -r services/ai-query/requirements.txt
       - run: pytest services/ai-query/app/tests -q
 
@@ -101,11 +105,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: 校验 PG/CK/Doris 迁移脚本、文档断链与版本元数据
+      - name: 安装 PyYAML
+        run: pip install pyyaml
+      - name: 校验 PG/CK/Doris 迁移脚本、架构不变量门禁、文档断链与 proto/shell/terraform
         run: |
           python3 scripts/migrate/verify_migrations.py
           python3 scripts/docs/check-links.py
-          bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit
+          python3 scripts/security/check-file-lines.py
+          python3 scripts/security/check-clean-v1.py
+          python3 scripts/security/check-pg-bool-sql.py
+          python3 scripts/security/check-apisix-sync.py
+          python3 scripts/security/check-prom-metrics.py
+          diff -ru proto/hq/v1 services/flink/src/main/proto/hq/v1
+          bash -n $(find . -name '*.sh' -not -path './.git/*' | sort) .githooks/pre-commit
+          if command -v terraform >/dev/null 2>&1; then
+            terraform fmt -check -recursive deploy/terraform
+          fi
 
   manifests:
     runs-on: ubuntu-latest
@@ -122,12 +137,15 @@ jobs:
       - uses: azure/setup-kubectl@v4
         with:
           version: v1.33.9
-      - name: kustomize 渲染校验（base + jobs + overlays + chaos）
+      - name: kustomize 渲染校验（base + jobs + stateful + obs-local + edge + overlays + chaos）
         run: |
           kubectl kustomize deploy/k8s/00-platform >/dev/null
           kubectl kustomize deploy/k8s/10-config >/dev/null
           kubectl kustomize deploy/k8s/20-workloads >/dev/null
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs >/dev/null
+          kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful >/dev/null
+          kubectl kustomize deploy/k8s/40-obs-local >/dev/null
+          kubectl kustomize deploy/k8s/50-edge >/dev/null
           kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
           kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
@@ -173,16 +191,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: 校验 Dockerfile 基础镜像 digest pin
         run: bash scripts/security/verify-pins.sh
-      - name: Trivy 仓库扫描（依赖/密钥/配置）
-        continue-on-error: true
+      - name: Trivy 仓库扫描（CRITICAL 阻断）
         uses: aquasecurity/trivy-action@0.28.0
         with:
           scan-type: fs
           scan-ref: .
           scanners: vuln,secret
-          severity: HIGH,CRITICAL
+          severity: CRITICAL
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
           format: table
       - name: 生成仓库 SBOM（CycloneDX）
         uses: anchore/sbom-action@v0.17.9

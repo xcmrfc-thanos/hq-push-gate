@@ -1,13 +1,13 @@
-# hq-push-gate 跨服务统一入口（docs/08 §5.1）
+# hq-push-gate cross-service Makefile entrypoints (v1.0.0)
 
 SHELL := /bin/bash
 GO := go
 BOOTSTRAP ?= localhost:9092
-# 安全扫描工具固定版本（docs/08 §9）；升级时同步 .github/workflows/ci.yml
+# 安全扫描工具固定版本；升级时同步 .github/workflows/ci.yml
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-ai-query run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
+.PHONY: proto-gen proto-lint build rule-core-build rule-core-test biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-ai-query run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -20,11 +20,17 @@ proto-lint:
 build:
 	$(GO) build ./...
 
-## 构建 Java 模块（需 JDK 21：JAVA_HOME 指向 jdk-21）
-biz-build:
+## 构建 Java 模块（需 JDK 21：JAVA_HOME 指向 jdk-21；biz/flink 依赖 rule-core）
+rule-core-build:
+	cd services/rule-core && mvn -q -DskipTests install
+
+rule-core-test:
+	cd services/rule-core && mvn -q test
+
+biz-build: rule-core-build
 	cd services/biz-service && mvn -q -DskipTests package
 
-flink-build:
+flink-build: rule-core-build
 	cd services/flink && mvn -q -DskipTests package
 
 flink-submit: flink-build
@@ -48,7 +54,7 @@ web-dev-admin:
 web-check:
 	cd web && npm run check && npm run typecheck && npm test
 web-image:
-	docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
+	docker build -f deploy/docker/web.Dockerfile -t hqpush/web:1.0.0 .
 
 ## 开发环境：安装仓库内 git hooks（.githooks/pre-commit：gofmt / Biome / 拒绝凭据文件）
 setup:
@@ -105,7 +111,13 @@ migrate-verify:
 release-check:
 	python3 scripts/migrate/verify_migrations.py
 	python3 scripts/docs/check-links.py
-	bash -n scripts/migrate/apply.sh scripts/backup/backup.sh
+	python3 scripts/security/check-file-lines.py
+	python3 scripts/security/check-clean-v1.py
+	python3 scripts/security/check-pg-bool-sql.py
+	python3 scripts/security/check-apisix-sync.py
+	python3 scripts/security/check-prom-metrics.py
+	diff -ru proto/hq/v1 services/flink/src/main/proto/hq/v1
+	bash -n $$(find . -name '*.sh' -not -path './.git/*' | sort) .githooks/pre-commit
 
 ## 选股数据宽表日常同步（基本面/资金流/概念 + 收盘技术指标）
 sync-meta:
@@ -113,7 +125,7 @@ sync-meta:
 compute-indicators:
 	python3 scripts/daily/compute_daily_indicators.py --days 1
 
-## U0 开发环境（PostgreSQL 18/Redis 8/Kafka/CK；flink、obs 用 profile 开启）
+## 本地开发环境（PostgreSQL 18/Redis 8/Kafka/CK；flink、obs 用 profile 开启）
 up:
 	docker compose -f deploy/docker-compose.yml up -d
 down:
@@ -149,13 +161,19 @@ run-tick-source:
 bench-ws:
 	$(GO) run ./scripts/bench/ws-bench/cmd/ws-bench
 
-## K8s 清单加固/渲染与混沌校验（docs/ops/security-context.md、chaos.md）
+## K8s 清单加固/渲染与混沌校验
 k8s-check:
 	python3 scripts/security/check-k8s-hardening.py
 	kubectl kustomize deploy/k8s/00-platform >/dev/null
 	kubectl kustomize deploy/k8s/10-config >/dev/null
 	kubectl kustomize deploy/k8s/20-workloads >/dev/null
+	kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs >/dev/null
+	kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful >/dev/null
+	kubectl kustomize deploy/k8s/40-obs-local >/dev/null
+	kubectl kustomize deploy/k8s/50-edge >/dev/null
 	kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
+	kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
+	kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
 	kubectl kustomize deploy/k8s/chaos >/dev/null
 chaos-validate:
 	kubectl kustomize deploy/k8s/chaos >/dev/null

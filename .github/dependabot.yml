@@ -31,7 +31,11 @@ updates:
     open-pull-requests-limit: 10
 
   - package-ecosystem: "docker"
-    directory: "/deploy/docker"
+    directories:
+      - "/deploy/docker"
+      - "/deploy/status-page"
+      - "/scripts/backup"
+      - "/scripts/migrate"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pre-commit：按暂存内容（index）做只读快检，不看工作区未暂存的改动。
-# 安装与自检：make setup ；改编自 openmodel .githooks/pre-commit。
+# 安装与自检：make setup
 set -euo pipefail
 
 # Git 启动 hook 时会导出仓库变量：把 index 覆盖转成绝对路径，再重新定位工作树（兼容 linked worktree）。
@@ -112,7 +112,7 @@ check_no_secret_files
 if has_staged '*.go'; then
   check_staged_go_format
 fi
-if has_staged 'web/apps/' 'web/packages/' 'web/biome.json'; then
+if has_staged 'web/apps/' 'web/packages/' 'web/biome.json' 'web/*.ts' 'web/*.json'; then
   if [ ! -x web/node_modules/.bin/biome ]; then
     echo "[pre-commit] 未找到 web/node_modules/.bin/biome，先执行 make web-install" >&2
     exit 1

@@ -1,5 +1,5 @@
 # 不可变版本发布流水线（deploy/k8s/RUNBOOK-发布与回滚.md）：
-# - 推送 v* Tag（如 git tag -a v0.2.0 -m "..." && git push origin v0.2.0）自动触发；
+# - 推送 v* Tag（如 git tag -a v1.0.0 -m "..." && git push origin v1.0.0）自动触发；
 # - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本与基础镜像 digest 校验通过；
 # - 构建并推送 14 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
 # - 支持 workflow_dispatch 预演（push_images=false 时仅执行全量构建验证，不推镜像、不发 Release）。
@@ -30,6 +30,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      owner_lc: ${{ steps.meta.outputs.owner_lc }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,6 +44,7 @@ jobs:
           bash scripts/security/verify-pins.sh
           ver="$(tr -d '[:space:]' < VERSION)"
           short_sha="$(git rev-parse --short=7 HEAD)"
+          owner_lc="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             expected="v${ver}"
             if [[ "${GITHUB_REF_NAME}" != "${expected}" ]]; then
@@ -52,6 +54,7 @@ jobs:
           fi
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "release_tag=v${ver}-${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "owner_lc=${owner_lc}" >> "$GITHUB_OUTPUT"
 
   build-images:
     needs: verify-release
@@ -120,6 +123,10 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+      - name: Maven install rule-core
+        if: matrix.needs_mvn == true
+        working-directory: services/rule-core
+        run: mvn -q -DskipTests install
       - name: Maven package
         if: matrix.needs_mvn == true
         working-directory: ${{ matrix.mvn_dir }}
@@ -139,27 +146,26 @@ jobs:
           build-args: ${{ matrix.build_args }}
           push: ${{ github.ref_type == 'tag' || inputs.push_images == true }}
           tags: |
-            ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
-            ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:v${{ needs.verify-release.outputs.version }}
+            ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+            ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}:v${{ needs.verify-release.outputs.version }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
-      - name: Trivy 镜像扫描（HIGH/CRITICAL）
+      - name: Trivy 镜像扫描（CRITICAL 阻断）
         if: github.ref_type == 'tag' || inputs.push_images == true
-        continue-on-error: true
         uses: aquasecurity/trivy-action@0.28.0
         with:
-          image-ref: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
-          severity: HIGH,CRITICAL
+          image-ref: ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+          severity: CRITICAL
           ignore-unfixed: true
-          exit-code: "0"
+          exit-code: "1"
           format: table
 
       - name: 生成镜像 SBOM（Syft / CycloneDX）
         if: github.ref_type == 'tag' || inputs.push_images == true
         uses: anchore/sbom-action@v0.17.9
         with:
-          image: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
+          image: ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
           format: cyclonedx-json
           output-file: sbom-${{ matrix.name }}.cdx.json
           upload-artifact: false
@@ -178,7 +184,7 @@ jobs:
       - name: cosign 签名镜像 digest 与 SBOM attestation
         if: github.ref_type == 'tag' || inputs.push_images == true
         run: |
-          image="ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}"
+          image="ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}"
           digest="${{ steps.build.outputs.digest }}"
           if [ -z "${digest}" ]; then echo "ERROR: build-push 未返回 digest" >&2; exit 1; fi
           cosign sign --yes "${image}@${digest}"

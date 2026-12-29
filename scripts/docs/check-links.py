@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""校验仓库活跃 Markdown 文档中的相对链接是否存在断链（防重构与文档漂移）。
+"""Validate active Markdown docs for broken links, stale backticked repo paths, and removed paths.
 
-检查范围：
-- 根目录 README.md、CHANGELOG.md
-- docs/**/*.md（排除只读历史归档 docs/plans/archive/**）
+Scope:
+- README.md, CHANGELOG.md
+- docs/**/*.md (excluding docs/plans/archive/**)
 - deploy/**/*.md
 
-忽略规则：
-- 外链（http://、https://、mailto:）与纯页内锚点（#...）
-- 围栏代码块（``` ... ```）与行内代码（`...`）内的示例文本
+Checks:
+1. Relative Markdown links [text](url) resolve to existing files/directories.
+2. Backticked repo-relative paths (docs/..., deploy/..., scripts/..., services/..., packages/...,
+   web/..., migrations/..., proto/...) exist unless they contain glob/template placeholders.
+3. Forbid stale references to removed paths: .gitee/, infra/terraform, docs/plans/archive.
 """
 from __future__ import annotations
 
@@ -18,7 +20,16 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-INLINE_CODE_RE = re.compile(r"`[^`]*`")
+INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+REPO_PATH_RE = re.compile(
+    r"^(?:docs|deploy|scripts|services|packages|web|migrations|proto)/[^\s`'\")]+"
+)
+PLACEHOLDER_CHARS = ("*", "<", ">", "{", "}", "$", "?", "=", "|")
+FORBIDDEN_PATTERNS = (
+    (".gitee/", re.compile(r"\.gitee/")),
+    ("infra/terraform", re.compile(r"infra/terraform")),
+    ("docs/plans/archive", re.compile(r"docs/plans/archive")),
+)
 
 
 def iter_doc_files() -> list[pathlib.Path]:
@@ -40,6 +51,24 @@ def iter_doc_files() -> list[pathlib.Path]:
     return files
 
 
+def check_backticked_path(raw_code: str, rel_src: str, lineno: int) -> str | None:
+    token = raw_code.strip().split()[0] if raw_code.strip() else ""
+    if not token:
+        return None
+    if not REPO_PATH_RE.match(token):
+        return None
+    if "..." in token or any(ch in token for ch in PLACEHOLDER_CHARS):
+        return None
+    # Strip trailing punctuation and optional #anchor / :line suffix.
+    cleaned = token.split("#", 1)[0].split(":", 1)[0].rstrip(".,;)")
+    if not cleaned:
+        return None
+    resolved = (ROOT / cleaned).resolve()
+    if not resolved.exists():
+        return f"{rel_src}:{lineno}: missing repo path -> `{token}`"
+    return None
+
+
 def check_file(path: pathlib.Path) -> list[str]:
     errors: list[str] = []
     in_fence = False
@@ -51,8 +80,18 @@ def check_file(path: pathlib.Path) -> list[str]:
             continue
         if in_fence:
             continue
-        line = INLINE_CODE_RE.sub("", raw_line)
-        for match in LINK_RE.finditer(line):
+
+        for label, pattern in FORBIDDEN_PATTERNS:
+            if pattern.search(raw_line):
+                errors.append(f"{rel_src}:{lineno}: forbidden path reference -> {label}")
+
+        for match in INLINE_CODE_RE.finditer(raw_line):
+            err = check_backticked_path(match.group(1), rel_src, lineno)
+            if err:
+                errors.append(err)
+
+        line_no_code = INLINE_CODE_RE.sub("", raw_line)
+        for match in LINK_RE.finditer(line_no_code):
             raw_target = match.group(1).strip()
             if not raw_target:
                 continue
@@ -74,11 +113,11 @@ def main() -> int:
     for f in files:
         all_errors.extend(check_file(f))
     if all_errors:
-        print(f"ERROR: found {len(all_errors)} broken markdown link(s):", file=sys.stderr)
+        print(f"ERROR: found {len(all_errors)} doc link/path issue(s):", file=sys.stderr)
         for err in all_errors:
             print(f"  {err}", file=sys.stderr)
         return 1
-    print(f"OK: checked {len(files)} markdown files, 0 broken relative links.")
+    print(f"OK: checked {len(files)} markdown files, 0 broken links or forbidden paths.")
     return 0
 
 
