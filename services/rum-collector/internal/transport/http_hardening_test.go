@@ -79,7 +79,7 @@ func TestRateLimitConcurrent429AndBoundedCap(t *testing.T) {
 
 	payload := []byte(`{"app":"pc-web","type":"page_load","duration_ms":50}`)
 
-	// 并发从同一客户端 IP 发起 20 次请求，应恰好放行 burst=3 次，其余返回 429。
+	// 阶段 1：并发从同一客户端 IP 发起 20 次请求，应恰好放行 burst=3 次，其余 17 次返回 429。
 	var okCount, limitedCount atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 20; i++ {
@@ -101,8 +101,13 @@ func TestRateLimitConcurrent429AndBoundedCap(t *testing.T) {
 			}
 		}()
 	}
+	wg.Wait()
+	if okCount.Load() != 3 || limitedCount.Load() != 17 {
+		t.Fatalf("phase 1 same-IP ok=%d limited=%d, want 3/17", okCount.Load(), limitedCount.Load())
+	}
 
-	// 同时模拟 80 个伪造随机 IP 并发上报，验证有界容量不会崩溃或竞态。
+	// 阶段 2：在 80 个伪造随机 IP（远超 cap=32）并发洪泛期间继续冲击已被限流的 IP，必须全部返回 429（0 绕过）。
+	var floodBypass atomic.Int32
 	for i := 0; i < 80; i++ {
 		wg.Add(1)
 		go func(idx int) {
@@ -117,12 +122,28 @@ func TestRateLimitConcurrent429AndBoundedCap(t *testing.T) {
 			}
 		}(i)
 	}
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/rum", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			req.RemoteAddr = "198.51.100.42:12345"
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code == http.StatusNoContent {
+				floodBypass.Add(1)
+			} else if rr.Code != http.StatusTooManyRequests {
+				t.Errorf("throttled IP during flood unexpected status=%d", rr.Code)
+			}
+		}()
+	}
 
 	wg.Wait()
-	if okCount.Load() != 3 || limitedCount.Load() != 17 {
-		t.Fatalf("same-IP ok=%d limited=%d, want 3/17", okCount.Load(), limitedCount.Load())
+	if floodBypass.Load() != 0 {
+		t.Fatalf("throttled IP bypassed 429 during spoofed flood: %d times", floodBypass.Load())
 	}
-	if v, _ := metricValue(t, m, "rum_events_rejected_total", map[string]string{"reason": "rate_limited"}); v != 17 {
-		t.Fatalf("rate_limited rejections=%v, want 17", v)
+	if v, _ := metricValue(t, m, "rum_events_rejected_total", map[string]string{"reason": "rate_limited"}); v != 37 {
+		t.Fatalf("rate_limited rejections=%v, want 37", v)
 	}
 }
