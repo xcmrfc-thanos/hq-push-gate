@@ -87,7 +87,7 @@ cmd_pg() {
   export PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE
 
   RESTORE_TMPDIR=""
-  cleanup() { [ -n "${RESTORE_TMPDIR:-}" ] && rm -rf "$RESTORE_TMPDIR"; }
+  cleanup() { if [ -n "${RESTORE_TMPDIR:-}" ]; then rm -rf "$RESTORE_TMPDIR"; fi; }
   trap cleanup EXIT
 
   if [[ "$src" == s3://* ]]; then

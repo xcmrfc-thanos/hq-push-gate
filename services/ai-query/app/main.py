@@ -36,6 +36,7 @@ from .infrastructure.logging_setup import configure_logging
 from .infrastructure.redis_cache import CondCache
 from .infrastructure.symbol_repo import SymbolMetaRepo
 from .infrastructure.tracing import (
+    OTLPHttpExporter,
     current_traceparent,
     format_traceparent,
     new_span_id,
@@ -44,6 +45,7 @@ from .infrastructure.tracing import (
     reset_client_ip,
     reset_user_id,
     set_client_ip,
+    set_otlp_exporter,
     set_user_id,
     start_span,
 )
@@ -271,6 +273,10 @@ async def lifespan(app: FastAPI):
     app.state.fewshots = fewshots
     app.state.ck = ck
     app.state.cache = cache
+    otlp_exporter = OTLPHttpExporter.from_env()
+    prev_exporter = set_otlp_exporter(otlp_exporter)
+    otlp_exporter.start()
+    app.state.otlp_exporter = otlp_exporter
     try:
         yield
     finally:
@@ -284,6 +290,8 @@ async def lifespan(app: FastAPI):
             await pool.close()
         if rdb is not None:
             await rdb.aclose()
+        set_otlp_exporter(prev_exporter)
+        await otlp_exporter.shutdown()
 
 
 app.router.lifespan_context = lifespan

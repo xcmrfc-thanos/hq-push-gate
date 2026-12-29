@@ -1,9 +1,14 @@
-"""Async ClickHouse HTTP client for live stock screening and frequency previews."""
+"""Async ClickHouse HTTP client with circuit breaker and transient retry/backoff."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
 import os
-from typing import Any
+import time
+from collections.abc import Awaitable, Callable
+from enum import StrEnum
+from typing import Any, ParamSpec, TypeVar
 
 import httpx
 
@@ -18,11 +23,157 @@ from .ck_compiler import (
 )
 
 __all__ = [
+    "CircuitState",
+    "ClickHouseCircuit",
+    "ClickHouseCircuitOpenError",
+    "ClickHouseHTTPStatusError",
     "ClickHouseReader",
     "DEFAULT_LOOKBACK_DAYS",
     "MARKET_WHITELIST",
     "SORT_WHITELIST",
+    "with_ck_retry",
 ]
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+class CircuitState(StrEnum):
+    """Lifecycle states of the ClickHouse client circuit breaker."""
+
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
+class ClickHouseCircuitOpenError(RuntimeError):
+    """Raised when a ClickHouse call is fast-failed because the circuit is open."""
+
+
+class ClickHouseHTTPStatusError(RuntimeError):
+    """HTTP status error returned by ClickHouse."""
+
+    def __init__(self, status_code: int, body: str) -> None:
+        self.status_code = status_code
+        self.body = body
+        super().__init__(f"clickhouse {status_code}: {body}")
+
+    @property
+    def is_transient(self) -> bool:
+        """Return True for retryable 5xx server failures."""
+        return 500 <= self.status_code < 600
+
+
+class ClickHouseCircuit:
+    """Closed/Open/HalfOpen circuit breaker with threshold and cooldown recovery."""
+
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        cooldown_seconds: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.cooldown_seconds = max(0.0, float(cooldown_seconds))
+        self._clock = clock
+        self._state = CircuitState.CLOSED
+        self._failure_count = 0
+        self._opened_at: float | None = None
+        self._half_open_in_flight = False
+
+    def _maybe_transition_to_half_open(self) -> None:
+        if (
+            self._state is CircuitState.OPEN
+            and self._opened_at is not None
+            and (self._clock() - self._opened_at) >= self.cooldown_seconds
+        ):
+            self._state = CircuitState.HALF_OPEN
+            self._half_open_in_flight = False
+
+    @property
+    def state(self) -> CircuitState:
+        """Return the effective circuit state after checking cooldown expiry."""
+        self._maybe_transition_to_half_open()
+        return self._state
+
+    @property
+    def failure_count(self) -> int:
+        """Current consecutive transient failure count in the CLOSED state."""
+        return self._failure_count
+
+    def allow_request(self) -> bool:
+        """Check whether an outgoing request is permitted under the current state."""
+        state = self.state
+        if state is CircuitState.CLOSED:
+            return True
+        if state is CircuitState.OPEN:
+            return False
+        if not self._half_open_in_flight:
+            self._half_open_in_flight = True
+            return True
+        return False
+
+    def record_success(self) -> None:
+        """Reset failure tracking and close the circuit."""
+        self._state = CircuitState.CLOSED
+        self._failure_count = 0
+        self._opened_at = None
+        self._half_open_in_flight = False
+
+    def record_failure(self) -> None:
+        """Record a transient failure, opening the circuit at threshold or in HALF_OPEN."""
+        self._half_open_in_flight = False
+        if self._state is CircuitState.HALF_OPEN:
+            self._state = CircuitState.OPEN
+            self._opened_at = self._clock()
+            return
+        self._failure_count += 1
+        if self._failure_count >= self.failure_threshold:
+            self._state = CircuitState.OPEN
+            self._opened_at = self._clock()
+
+    def release_probe(self) -> None:
+        """Release a HALF_OPEN probe slot without tripping on non-transient 4xx errors."""
+        if self._state is CircuitState.HALF_OPEN:
+            self._half_open_in_flight = False
+
+
+def with_ck_retry(
+    fn: Callable[P, Awaitable[T]],
+) -> Callable[P, Awaitable[T]]:
+    """Retry transient 5xx/timeout/connection failures with exponential backoff and circuit guard."""
+
+    @functools.wraps(fn)
+    async def wrapper(self: ClickHouseReader, *args: P.args, **kwargs: P.kwargs) -> T:
+        if not self.circuit.allow_request():
+            raise ClickHouseCircuitOpenError("clickhouse circuit open")
+        attempt = 0
+        while True:
+            try:
+                result = await fn(self, *args, **kwargs)
+            except ClickHouseHTTPStatusError as exc:
+                if not exc.is_transient:
+                    self.circuit.release_probe()
+                    raise
+                if attempt >= self.max_retries:
+                    self.circuit.record_failure()
+                    raise
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt >= self.max_retries:
+                    self.circuit.record_failure()
+                    raise
+            except Exception:
+                self.circuit.release_probe()
+                raise
+            else:
+                self.circuit.record_success()
+                return result
+            delay = self.backoff_base * (2**attempt)
+            attempt += 1
+            if delay > 0:
+                await self._sleep(delay)
+
+    return wrapper  # type: ignore[return-value]
 
 
 def _basic_auth_header(user: str, password: str) -> str:
@@ -42,6 +193,10 @@ class ClickHouseReader:
         lookback_days: int | None = None,
         http_client: httpx.AsyncClient | None = None,
         formatter: HitReasonFormatter | None = None,
+        circuit: ClickHouseCircuit | None = None,
+        max_retries: int = 2,
+        backoff_base: float = 0.05,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self.base = (base_url or os.environ.get("HQ_CLICKHOUSE_URL", "http://127.0.0.1:23004")).rstrip("/")
         self.user = user if user is not None else os.environ.get("HQ_CLICKHOUSE_USER", "hqpush")
@@ -50,6 +205,10 @@ class ClickHouseReader:
             raw = os.environ.get("HQ_AI_SCREEN_LOOKBACK_DAYS", str(DEFAULT_LOOKBACK_DAYS)).strip()
             lookback_days = int(raw) if raw.isdigit() else DEFAULT_LOOKBACK_DAYS
         self.lookback_days = max(0, lookback_days)
+        self.circuit = circuit if circuit is not None else ClickHouseCircuit()
+        self.max_retries = max(0, int(max_retries))
+        self.backoff_base = max(0.0, float(backoff_base))
+        self._sleep = sleep
         self._sql_compiler = ClickHouseSQLCompiler(lookback_days=self.lookback_days)
         self._freq_compiler = FrequencySQLCompiler()
         self._formatter = formatter or DEFAULT_HIT_REASON_FORMATTER
@@ -75,6 +234,7 @@ class ClickHouseReader:
             allowed_symbols=allowed_symbols,
         )
 
+    @with_ck_retry
     async def _post_query(self, sql: str, params: dict[str, str]) -> list[dict[str, Any]]:
         """Execute a parameterized query over multipart/form-data to avoid URI length limits."""
         form = {"query": sql, **{f"param_{k}": v for k, v in params.items()}}
@@ -84,7 +244,7 @@ class ClickHouseReader:
             headers={"Authorization": _basic_auth_header(self.user, self.password)},
         )
         if resp.status_code != 200:
-            raise RuntimeError(f"clickhouse {resp.status_code}: {resp.text[:200]}")
+            raise ClickHouseHTTPStatusError(resp.status_code, resp.text[:200])
         data = resp.json().get("data", [])
         return list(data) if isinstance(data, list) else []
 

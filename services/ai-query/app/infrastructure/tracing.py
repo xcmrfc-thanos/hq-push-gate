@@ -11,6 +11,47 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
 
+from .otlp_exporter import (
+    OTLPHttpExporter,
+    build_otlp_payload,
+    build_otlp_span,
+    get_otlp_exporter,
+    resolve_otlp_traces_url,
+    set_otlp_exporter,
+)
+
+__all__ = [
+    "OTLPHttpExporter",
+    "Span",
+    "SpanLink",
+    "build_otlp_payload",
+    "build_otlp_span",
+    "current_client_ip",
+    "current_span_id",
+    "current_trace_id",
+    "current_traceparent",
+    "current_user_id",
+    "format_traceparent",
+    "get_otlp_exporter",
+    "new_span_id",
+    "new_trace_id",
+    "normalize_trace_id",
+    "parse_traceparent",
+    "reset_client_ip",
+    "reset_span_id",
+    "reset_trace_id",
+    "reset_user_id",
+    "resolve_otlp_traces_url",
+    "set_client_ip",
+    "set_otlp_exporter",
+    "set_span_id",
+    "set_trace_id",
+    "set_user_id",
+    "span_event_json",
+    "start_span",
+    "user_ip_scope",
+]
+
 _trace_id: ContextVar[str] = ContextVar("ai_trace_id", default="")
 _span_id: ContextVar[str] = ContextVar("ai_span_id", default="")
 _user_id: ContextVar[str] = ContextVar("ai_user_id", default="")
@@ -176,7 +217,9 @@ class Span:
         self.attributes: dict[str, Any] = dict(attributes or {})
         self.links: list[SpanLink] = list(links or [])
         self.start_monotonic = time.monotonic()
+        self.start_monotonic_ns = time.monotonic_ns()
         self.start_unix_ns = time.time_ns()
+        self.end_unix_ns = self.start_unix_ns
         self.status = "unset"
         self.error = ""
         self._finished = False
@@ -201,6 +244,22 @@ class Span:
             "status": self.status,
         }
 
+    def to_otlp_span(self) -> dict[str, Any]:
+        """Serialize this span to the official OTLP/HTTP JSON span schema."""
+        return build_otlp_span(
+            name=self.name,
+            kind=self.kind,
+            trace_id=normalize_trace_id(self.trace_id),
+            span_id=self.span_id,
+            parent_span_id=self.parent_span_id,
+            start_unix_ns=self.start_unix_ns,
+            end_unix_ns=self.end_unix_ns,
+            status=self.status,
+            error=self.error,
+            attributes=self.attributes,
+            links=[lnk.as_dict() for lnk in self.links] if self.links else None,
+        )
+
     def finish(self, status: str = "ok", error: str = "") -> None:
         if self._finished:
             return
@@ -210,7 +269,9 @@ class Span:
             self.error = error
         if "error" not in self.attributes and error:
             self.attributes["error"] = error
-        duration_ms = round((time.monotonic() - self.start_monotonic) * 1000.0, 3)
+        elapsed_ns = max(0, time.monotonic_ns() - self.start_monotonic_ns)
+        self.end_unix_ns = self.start_unix_ns + elapsed_ns
+        duration_ms = round(elapsed_ns / 1_000_000.0, 3)
         event: dict[str, Any] = {
             "event": "span",
             "name": self.name,
@@ -219,6 +280,7 @@ class Span:
             "span_id": self.span_id,
             "parent_span_id": self.parent_span_id,
             "start_unix_ns": self.start_unix_ns,
+            "end_unix_ns": self.end_unix_ns,
             "duration_ms": duration_ms,
             "status": self.status,
         }
@@ -227,6 +289,10 @@ class Span:
         if self.links:
             event["links"] = [lnk.as_dict() for lnk in self.links]
         self.event = event
+        exporter = get_otlp_exporter()
+        if exporter is not None and exporter.enabled:
+            exporter.enqueue(self.to_otlp_span())
+            return
         _span_logger.info(
             "span",
             extra={
