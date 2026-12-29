@@ -12,7 +12,9 @@
   - Python `3.13` + FastAPI 多渠道 LLM 网关（加权轮询、熔断故障转移、原子全局/用户/IP 日配额、`jti` 吊销校验）。
   - 20 类白名单条件（实时行情 + MA/MACD/RSI/阶段新高/连涨跌等日频指标 + 2 层 `all/any` 组合）全参数化绑定直查 ClickHouse `stock_snapshot_latest` 与 `stock_daily_indicator` 宽表。
   - 16 种排序（6 基础行情 + 10 基本面/指标扩展，缺失值沉底）、14 项板块/基本面/资金流过滤、`POST /api/v1/ai/parse` 纯解析分离、`POST /api/v1/ai/preview-frequency` 近 30 天频次预览、结果感知多轮对话追问 `/api/v1/ai/chat` 与客观盘面汇总（附免责声明）。
-  - 内置轻量 OTLP/HTTP 追踪导出器（`services/ai-query/app/infrastructure/otlp_exporter.py`）与 ClickHouse 熔断器。
+  - 内置轻量 OTLP/HTTP 追踪导出器（`services/ai-query/app/infrastructure/otlp_exporter.py`）、`ClickHouseCircuit`（捕获 `BaseException` 安全释放 `HALF_OPEN`）与并发 `/readyz`。
+  - **~3 MB 进程内全市场快照**（`MarketSnapshotStore`：2s Redis `snap:*` 热刷 + 5m PG/CK 温刷 + `POST /internal/v1/ai/cache/refresh` 即时刷新）、L0 确定性快速解析器（`fast_parser.py`）、`/ai/chat` 结果缓存、15m 频次预览缓存与异步 `FewshotRepo` 飞轮（ADR-049）。
+  - **日频四维客观评分引擎**（`scripts/daily/compute_daily_scores.py` + `sync_announcements.py`）：纯统计零 LLM 横截面分位（基本面/资金面/消息面/历史股性中性画像），新增 `GET /api/v1/scores/{market}/{symbol}`、`POST /api/v1/scores/batch`、`GET /api/v1/ai/scores/{market}/{symbol}?days=30` 与透明免责声明（ADR-050）。
 - **规则共享核心与流式计算（`services/rule-core` + `services/biz-service` + `services/flink`）**：
   - 新增纯 Java 共享模块 `services/rule-core`（`hq-rule-core`），统一规则解析、校验、交易日历与策略语义，消除 `biz-service` 与 `flink` 规则逻辑分叉。
   - 4 份跨语言条件夹具 `proto/fixtures/conditions/{valid_rule,invalid_rule,valid_query,invalid_query}.json` 作为单测单一事实源。
@@ -27,8 +29,8 @@
   - `services/ingest-worker`：线程安全批量缓冲、CK 熔断重连健康恢复与 Doris 归档定时/退出 flush。
   - `services/rum-collector`：双层 SLRU 限流器抵御伪造 IP 驱逐绕过，配合 PC/H5 前端真实用户体验上报。
 - **数据基线与迁移治理（`migrations/`）**：
-  - 统一绿地基线：PostgreSQL `18` `migrations/postgres/V1__init.sql`（全栈 UUIDv7 主键 + 原生 `BOOLEAN` / `JSONB` / `TIMESTAMPTZ` + `user_webhook_endpoint` 单表多端点模型）、ClickHouse `26.8` `migrations/clickhouse/V1__init.sql`、Doris `migrations/doris/V1__alert_event_detail.sql`（90 天动态分区 TTL）。
-  - `scripts/migrate/apply.sh` 与 `scripts/migrate/verify_migrations.py` 支持 advisory lock、SHA-256 checksum 防篡改与漂移预检。
+  - 统一绿地基线（4 位零填充命名，ADR-051）：PostgreSQL `18` `migrations/postgres/0001_init.sql`（`pg_trgm` 扩展、20 张业务表、新增 `symbol_fundflow_daily` / `symbol_event_daily` / `symbol_score_latest`、`uk_fewshot_question`、清理冗余索引）、ClickHouse `26.8` `migrations/clickhouse/0001_init.sql`（`kline_local` `begin_ts` TTL 与 `ORDER BY`、minmax 跳数索引、`stock_daily` 年分区、`stock_snapshot_latest` 7d TTL、新增 `stock_daily_score`）、Doris `migrations/doris/0001_alert_event_detail.sql`（90 天动态分区 TTL）。
+  - `scripts/migrate/apply.sh` 与 `scripts/migrate/verify_migrations.py` 支持 advisory lock、SHA-256 checksum 防篡改、base-10 严格排序与漂移预检。
 - **前端 Monorepo（`web/`）**：
   - React `19` + Vite + TypeScript + Biome + Vitest（覆盖 `packages/*`、`apps/pc-web`、`apps/h5`、`apps/admin`）。
   - PC 端涵盖行情、AI 选股（`ScreenFilters`/动态指标列/CSV 防公式注入导出/精选模板/多轮对话撤回）、Hooks 雷达、K 线（叠加均线与预警横线）、告警中心、规则管理、个人中心；H5 同步行情/K线/选股/规则/告警；Admin 覆盖渠道/LLM/Few-shot/质量报表/套餐/用户治理/指标概览。
@@ -43,7 +45,11 @@
 ### Changed
 - **全链路追踪纯化为 W3C `traceparent`**：跨 Go / Java / Python / Flink 统一采用标准 W3C `traceparent` 上下文传播与 OTel Collector → Tempo 导出。
 - **文档体系重组为连续英文 `kebab-case` 布局**：收敛至 `docs/architecture/`（`01-overview.md` 至 `07-adr.md`）、`docs/product/`（`01-ai-screener-and-hooks.md` 与 `02-plans-and-channels.md`）、`docs/ops/`（`deploy/`、`observability/`、`runbooks/`、`security/`），清理全部历史过程归档并修正断链与事实漂移。
-- **根环境模板与自动化门禁**：新增 `.env.example` 与自动化架构/安全/迁移/链接检查脚本。
+- **根环境模板与自动化门禁**：新增 `.env.example` 与自动化架构/安全/迁移/链接检查脚本；新增 [快速启动教程](docs/ops/deploy/quickstart-tutorial.md) 与 [中间件使用指南](docs/ops/deploy/middleware-guide.md)。
+- **全栈热路径性能与前端分包优化**：
+  - Go 服务矩阵（`kafkax` 1ms `BatchTimeout`、`resilience` `DoSync`/`DoValueSync`、无锁 Redis RPC、64 分片 `userConns`/`activeConns`、轮转 `SubIndex.Touch`、微批 `KlinePipeline`、有界 `DigestManager`、`SessionAware` 容灾切换、批量 outbox 发布）；
+  - Java/Flink（`RadarScheduler` `FOR UPDATE SKIP LOCKED` + JDK 21 虚拟线程 + 5s 去重缓存、`KlineService` 直查 `stock_daily`、`batchUpdateStatus` 批量 SQL、共享 `HttpClient`、Hikari 20；Flink 共享 `ValueState<SpikeSlidingWindow>`、`onceFired` `MapState<String, Long>`、POJO `KlineBaselineState`、`TraceHeaders` 快路径）；
+  - Web（rAF 批处理 `upsertQuotes`、单例 `QuoteSocket` `channels`/`onKline`、逐行 `useQuote` 记忆化、Admin 7 个懒加载 Tab 首包 `957 kB → 112 kB`、四维客观评分 UI）。
 
 ### Security
 - **网关与边缘防伪造**：APISIX `3.21` 对公网 `/api/v1/admin/*` 与 `/internal/*`（除回调 `/internal/hooks/*`）显式返回 403；被动健康检查仅判定 5xx（剔除 429 避免误摘除）；`/api/v1/ai/*` 剥离客户端伪造头后注入经 JWT 校验的 `X-User-Id`；`HQ_TRUSTED_PROXIES` 右向左解析防 XFF 伪造。

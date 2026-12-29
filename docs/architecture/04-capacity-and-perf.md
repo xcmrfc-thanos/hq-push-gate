@@ -41,6 +41,9 @@ tick 行数/年  = 速率 × 交易日秒数
 | ws_push 扇出 | 5000 活跃 symbol × 8 网关实例 ÷ 0.5s = 8w msg/s |
 | PostgreSQL 18 规则表 | 100w 行 + 索引 < 1GB |
 | Redis 快照 | 5000 symbol × 1KB = 5MB + 订阅关系（10w 用户×50 symbol）≈ 数百 MB |
+| `ai-query` 内存全市场快照 | ~5,000 标的 × 不可变 `StockRow` ≈ **~3 MB / Pod**（2s Redis 热刷 + 5m/事件 PG/CK 温刷，ADR-049） |
+| `biz-service` 连接池与调度 | Hikari `maximum-pool-size: 20`；`RadarScheduler` `FOR UPDATE SKIP LOCKED` + JDK 21 虚拟线程并发（默认 `32`）+ 5s 去重缓存 |
+| 前端首屏包优化 | Admin 7 个懒加载 Tab（首屏 chunk `957 kB → 112 kB`）；PC/H5 rAF 批处理 `upsertQuotes` + 逐行 `useQuote` 记忆化 |
 
 ## 2. 集群规格（论文实验环境，10~15 台 8C16G）
 

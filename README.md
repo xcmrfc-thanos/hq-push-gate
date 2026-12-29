@@ -21,7 +21,7 @@
 
 `≥ 100K tick/s` · `预警 P99 < 2s` · `WS 百万连接架构` · `多轮 AI 选股` · `多端点 Hooks 推送` · `W3C OTel 追踪`
 
-**[文档导航](docs/README.md)** ｜ **[AI 选股与 Hooks](docs/product/01-ai-screener-and-hooks.md)** ｜ **[系统架构](docs/architecture/02-system-architecture.md)** ｜ **[ADR 记录](docs/architecture/07-adr.md)** ｜ **[运维手册](docs/ops/README.md)** ｜ **[变更日志](CHANGELOG.md)**
+**[文档导航](docs/README.md)** ｜ **[快速启动教程](docs/ops/deploy/quickstart-tutorial.md)** ｜ **[中间件指南](docs/ops/deploy/middleware-guide.md)** ｜ **[AI 选股与 Hooks](docs/product/01-ai-screener-and-hooks.md)** ｜ **[系统架构](docs/architecture/02-system-architecture.md)** ｜ **[ADR 记录](docs/architecture/07-adr.md)** ｜ **[变更日志](CHANGELOG.md)**
 
 </div>
 
@@ -29,7 +29,7 @@
 
 ## 核心能力
 
-- **🤖 AI 智能选股（`services/ai-query`）**：多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 全局/用户/IP 原子日配额 + `jti` 吊销校验）；支持 20 类白名单条件（实时行情 + MA/MACD/RSI/阶段新高/连涨跌等日频指标 + 2 层 `all/any` 组合）+ 16 种排序 + 14 项板块/基本面/资金流过滤、30 天频次预览与多轮对话追问；全参数化查询 ClickHouse `stock_snapshot_latest` 与 `stock_daily_indicator` 宽表；内置 OTLP/HTTP 追踪导出器与 ClickHouse 熔断器。
+- **🤖 AI 智能选股与四维客观评分（`services/ai-query`）**：**~3 MB 进程内全市场快照**（2s Redis 热刷 + 5m/事件 PG/CK 温刷）与 **L0 确定性解析器**（`fast_parser.py`），免引入 ES/Doris；多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 原子日配额）；支持 20 类白名单条件、16 种排序、14 项过滤、15m 频次预览缓存、多轮对话追问缓存与异步 `FewshotRepo` 飞轮；内置纯统计、零 LLM 的日频四维客观评分（基本面/资金面/消息面/历史股性中性画像，支持用户调权与透明因子分位，固定免责声明）。
 - **🪝 策略雷达与多端点 Hooks（`services/biz-service` + `services/rule-core` + `services/notify`）**：实时个股规则与全市场动态选股池雷达共享纯 Java `hq-rule-core`（`services/rule-core`）规则校验与交易日历；出站 HTTP 统一采用 JDK `21` `HttpClient`；支持自定义多端点（HMAC v2 Webhook / 飞书 / 钉钉 / 企业微信 / 邮件 / 短信）、**12 个统一模板变量**（`event_type`、`market`、`trigger_time`、`symbol`、`name`、`price`、`pct`、`title`、`detail`、`radar_name`、`count`、`symbols_text`）、DND 静默时段、突发聚合窗口、端点健康度自动降级/恢复、72h `alert-inbox` 可靠投递与 ACK 补拉、跨语言 `SecretBox`（AES-256-GCM）加密与 IPv4/IPv6 全链路 SSRF 防护。
 - **⚡ 流式计算与海量实时推送（`services/hq-gateway` + `services/flink` + `services/quote-push` + `services/ws-gateway`）**：`hq-gateway` 内置 `FailoverSource` 多源故障转移与有界 LRU 限流；Flink `2.3.1` `KeyedCoProcessFunction` 分片规则匹配（`ProtoTypeSerializer` 去 Kryo、`rule_bcast` 日志压缩、`withIdleness` 状态清理、`once` 自动回写闭环）、滑动窗口 `SPIKE` 检测与 Watermark 防乱序 1m K 线差值聚合；`quote-push` 200ms 合并刷 Redis `8.2` 快照并扇出 64 固定槽位；`ws-gateway` 64 分片 Hub + 一次性 `POST /api/v1/auth/ws-ticket` 票据 + 权益差频回源 + 租约 fencing 校验 + 优雅排空停机；K8s Redis 拓扑采用 `RedisReplication` + `RedisSentinel`。
 
@@ -71,12 +71,12 @@ Go `1.27.4` · JDK `21`（`rule-core`、`biz-service`、`flink` 统一 Java 21 L
 ### 模式一：4C8G 单机轻量模式（专注 AI 选股 + 策略雷达 + 多端点 Hooks）
 ```bash
 make up-lite                     # 仅启 PostgreSQL 18 + Redis 8.2 + ClickHouse 26.8
-make migrate-all                 # 应用绿地基线迁移（PG/CK V1__init.sql）
+make migrate-all                 # 应用绿地基线迁移（PG/CK 0001_init.sql）
 make sync-meta                   # 同步全市场标的元数据与基本面
 make run-ai-query                # 启动 ai-query (23041)
 make web-dev-pc                  # 启动 PC 前端 (23031)
 ```
-详见 [docs/ops/deploy/lite.md](docs/ops/deploy/lite.md)。
+详见 [docs/ops/deploy/lite.md](docs/ops/deploy/lite.md) 与分步入门教程 [docs/ops/deploy/quickstart-tutorial.md](docs/ops/deploy/quickstart-tutorial.md)（中间件排障与命令速查见 [docs/ops/deploy/middleware-guide.md](docs/ops/deploy/middleware-guide.md)）。
 
 ### 模式二：完整实时行情与预警链路
 ```bash
@@ -115,7 +115,7 @@ make audit && bash scripts/security/verify-pins.sh # 四栈漏洞审计 + 8 份 
 | `packages/` | 纯 Go 共享基础包（`contract`、`kafkax`、`secretx`、`obs`、`resilience`、`httpx`、`configx`、`featureflags`） |
 | `web/` | 前端独立 Monorepo（`apps/{pc-web,h5,admin}` + `packages/{shared,api-client,web-core}`），详见 [web/README.md](web/README.md) |
 | `proto/` | 公共 Protobuf 消息契约、`buf*.yaml` 及 4 份跨语言条件夹具（`proto/fixtures/conditions/{valid_rule,invalid_rule,valid_query,invalid_query}.json`） |
-| `migrations/` | 绿地基线迁移：`migrations/postgres/V1__init.sql`（PG 18 原生 `BOOLEAN`/`JSONB`/UUIDv7）、`migrations/clickhouse/V1__init.sql`、`migrations/doris/V1__alert_event_detail.sql` |
+| `migrations/` | 绿地基线迁移（4 位零填充命名）：`migrations/postgres/0001_init.sql`（PG 18、`pg_trgm`、20 张表/UUIDv7）、`migrations/clickhouse/0001_init.sql`（minmax 跳数索引、`stock_daily_score`）、`migrations/doris/0001_alert_event_detail.sql` |
 | `deploy/` | 全部部署与基础设施：`docker/`、`docker-compose*.yml`、`apisix/`、`k8s/`（[README](deploy/k8s/README.md)）、`observability/`、`terraform/`（[README](deploy/terraform/README.md)）、`status-page/` |
 | `scripts/` | 运维、回填、日频指标、对账、迁移、备份恢复、供应链与安全检查、文档断链校验、动效渲染、压测与脚本回归测试（`scripts/tests/`） |
 | `docs/` | 三大活跃文档域（`architecture/`、`product/`、`ops/`）与动效资源（`assets/`），总入口见 [docs/README.md](docs/README.md) |

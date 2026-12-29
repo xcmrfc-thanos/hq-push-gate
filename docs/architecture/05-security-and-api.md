@@ -114,7 +114,8 @@
 | `/api/v1/*` 用户面 | APISIX jwt-auth | Java `currentUid`（typ=access 复核） | ✅ quote/snapshot\|kline\|search 已补服务内复核 |
 | `/ws` | APISIX jwt-auth(query token) | ws-gateway JWTAuth | 验 `typ=access` + `exp`（现状只验签名+uid，**refresh token 可直上 WS**）+ claim 三方对齐（见 §7.1） |
 | `/api/v1/admin/*` | APISIX jwt-auth | X-Internal-Token 恒时比较 | 保持 |
-| `/internal/*` Go 面 | 黑洞 | X-Internal-Token | notify `internal_api.go` `!=` 比较改 `hmac.Equal`/`subtle`（现状非恒时） |
+| `/api/v1/scores/*`、`GET /api/v1/ai/scores/{market}/{symbol}` | APISIX jwt-auth（同报价/AI 路由策略） | 服务内复核；返回客观统计与固定免责声明（零诱导合规边界，ADR-050） | 保持 |
+| `/internal/*` Go/Python 面 | 黑洞 | X-Internal-Token（含 `POST /internal/v1/ai/cache/refresh`） | 恒时比较 `hmac.Equal` / `hmac.compare_digest` |
 | `/open/v1/*` | APISIX 路由 + limit-count | AK/SK 签名（§5） | Branch 18 |
 | `/ingest/ticks` | 无路由不出公网 | 无 | 保持，Runbook 注明 |
 | 服务商回调 `/internal/hooks/*` | 单独路由 + IP 白名单 | X-Hook-Sign HMAC | 保持；dev 兜底 token 仅 `HQ_PROFILE=dev` 生效 |

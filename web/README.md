@@ -4,9 +4,9 @@ React 19 + Vite + TypeScript，npm workspaces。采用 `app → features → sha
 
 | 应用 | 技术栈 | 页面 | 部署 |
 |---|---|---|---|
-| `pc-web/` | AntD 6 + klinecharts 10 | 登录/注册、行情（`/market`）、AI 选股（`/ai`：对话追问、过滤面板、指标列、CSV 导出）、Hooks 雷达（`/hooks`：策略雷达、多端点模板与投递回放）、K线（`/chart`：叠加均线与预警横线）、告警（`/alerts`）、规则（`/rules`）、个人中心（`/account`） | 镜像 `web`，根路径 `/` |
-| `h5/` | AntD Mobile 5 | 登录、行情（`/quotes`）、轻量 K 线（`/quotes/kline`）、AI 选股（`/ai`：多轮对话与微盘摘要）、规则（`/rules`）、告警（`/alerts`） | 镜像 `web`，子路径 `/h5/` |
-| `admin/` | AntD 6 | 渠道管理（`channels`）、LLM 渠道（`llm`）、Few-shot 样本（`fewshot`）、质量报表（`quality`）、套餐发放（`commerce`）、用户治理（`users`）、指标概览（`metrics`） | 仅内网使用，不进公网镜像 |
+| `pc-web/` | AntD 6 + klinecharts 10 | 登录/注册、行情（`/market`）、AI 选股（`/ai`：对话追问、过滤面板、四维客观评分与调权排序、动态指标列、CSV 导出）、Hooks 雷达（`/hooks`：策略雷达、多端点模板与投递回放）、K线（`/chart`：叠加均线/预警横线与四维评分卡片）、告警（`/alerts`）、规则（`/rules`）、个人中心（`/account`） | 镜像 `web`，根路径 `/` |
+| `h5/` | AntD Mobile 5 | 登录、行情（`/quotes`：逐行 `useQuote` 记忆化）、轻量 K 线（`/quotes/kline`）、AI 选股（`/ai`：多轮对话、微盘摘要与四维评分）、规则（`/rules`）、告警（`/alerts`） | 镜像 `web`，子路径 `/h5/` |
+| `admin/` | AntD 6 | 7 个懒加载 Tab（首包 `957 kB → 112 kB`）：渠道管理（`channels`）、LLM 渠道（`llm`）、Few-shot 样本（`fewshot`）、质量报表（`quality`）、套餐发放（`commerce`）、用户治理（`users`）、指标概览（`metrics`） | 仅内网使用，不进公网镜像 |
 
 ## 包分层
 
@@ -26,7 +26,7 @@ apps/*/src
 
 - **服务端数据**（规则、策略雷达、Webhook 端点、AI 元数据、K 线历史、管理台列表）一律 TanStack Query；写操作用 `useInvalidatingMutation` 按查询键前缀失效。失败重试仅 5xx/网络 1 次，mutation 不重放。
 - **会话**：`createSessionStore` 是 token 的唯一来源；`ApiClient` 与 `QuoteSocket` 均从此读取与写回。
-- **实时数据**（行情、告警、连接状态）：`createRealtime` 的 zustand store；组件按标的细粒度订阅。
+- **实时数据**（行情、告警、连接状态）：`createRealtime` 的 zustand store，采用 `requestAnimationFrame` 批处理 `upsertQuotes`；行级组件通过 `useQuote(symbolKey)` 细粒度订阅与记忆化，避免高频 tick 触发父列表重渲染。
 - **自选股与本地偏好**：`@hq/web-core` 统一暴露 `watchlistStore`（PC/H5 共享分组与自选），UI 主题偏好独立保存。
 
 ## 实时契约（见 [03-data-and-contracts.md](../docs/architecture/03-data-and-contracts.md)）
@@ -34,7 +34,7 @@ apps/*/src
 `QuoteSocket` + `createRealtime` 实现全部客户端约定：
 
 - 30s `ping`/`pong` 心跳（回显 `client_ts` 计算 RTT）；断线 1s 起指数退避（上限 60s）+ 抖动；收到 `sys/drain` 立即重连到其它实例；
-- 订阅按标的**引用计数**（多页面共享同一标的互不干扰），接入 `sub_ack` 确认帧，重连后恢复全量订阅；
+- 订阅按标的**引用计数**（多页面共享同一标的互不干扰），单例 `QuoteSocket` 统一管理 `channels` 与 `onKline` 闭合帧回调，接入 `sub_ack` 确认帧，重连后恢复全量订阅；
 - 连上即 REST 校准快照（按 ts 取新，乱序无害）并按游标分页补拉未 ACK 告警；
 - 告警按 `deliveryId` 去重（WS 推送与 REST 补拉共用去重集合）；
 - **ACK = 送达回执**：收到即经 WS 回执，按上行帧上限的一半限速，避免告警突发触发服务端 20 帧/秒断连；

@@ -16,7 +16,8 @@
 | [04-capacity-and-perf.md](architecture/04-capacity-and-perf.md) | 容量模型、集群资源预算与压测实验场景 |
 | [05-security-and-api.md](architecture/05-security-and-api.md) | 报文信封、错误码表、鉴权矩阵、AK/SK 防重放与凭据加密 |
 | [06-slo-and-baseline.md](architecture/06-slo-and-baseline.md) | SLO 基线、资源档位、投递语义与集群验收口径 |
-| [07-adr.md](architecture/07-adr.md) | ADR-001 ~ ADR-048 关键技术决策、演进边界与 v1.0.0 定型记录 |
+| [07-adr.md](architecture/07-adr.md) | ADR-001 ~ ADR-048 关键技术决策、演进边界与运行时大升级记录 |
+| [08-adr-v1-perf-scoring.md](architecture/08-adr-v1-perf-scoring.md) | ADR-049 ~ ADR-051：3 MB 内存快照与 L0 解析器、日频四维客观评分、`0001_` 迁移命名规范 |
 
 ---
 
@@ -35,7 +36,7 @@
 
 完整索引见 [ops/README.md](ops/README.md)，覆盖四个运维域：
 
-- `ops/deploy/`：CD 流水线、单机轻量部署、数据库迁移、Terraform、HPA 指标、特性开关、`ws-gateway` 容量预算
+- `ops/deploy/`：CD 流水线、[快速启动教程](ops/deploy/quickstart-tutorial.md)、[中间件使用指南](ops/deploy/middleware-guide.md)、单机轻量部署、数据库迁移、Terraform、HPA 指标、特性开关、`ws-gateway` 容量预算
 - `ops/observability/`：Prometheus/Grafana/Tempo/OTel、Loki + JSON 日志、探针拨测、前端 RUM、公开状态页
 - `ops/runbooks/`：备份恢复、混沌演练、压测执行、发布与回滚、值班升级、故障止损、复盘模板
 - `ops/security/`：APISIX 网关、防滥用与 LLM 配额、TLS 证书、密钥轮换、安全上下文与 RBAC、供应链安全、隐私合规与数据保留

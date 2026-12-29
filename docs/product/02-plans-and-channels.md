@@ -255,10 +255,10 @@ type Channel interface {
 ## 8. 数据模型变更（迁移实况与草案）
 
 > **历史存档说明（ADR-044，2026-12-18）**：本节 §8.1~§8.3 的 SQL 代码块是 PostgreSQL 18 时代迁移草案/实况存档，
-> 其中的 `BIGINT` / `AUTO_INCREMENT` / `IDENTITY` 主键描述已过时；现行权威 DDL 为 `migrations/postgres/V1__init.sql`，
+> 其中的 `BIGINT` / `AUTO_INCREMENT` / `IDENTITY` 主键描述已过时；现行权威 DDL 为 `migrations/postgres/0001_init.sql`，
 > 全部业务主键与引用列已统一为 `UUID DEFAULT uuidv7()`（标准带横线字符串）。
 
-### 8.1 V3（已合并至 `migrations/postgres/V1__init.sql`，原 V3 商业化与渠道表）
+### 8.1 V3（已合并至 `migrations/postgres/0001_init.sql`，原 V3 商业化与渠道表）
 
 ```sql
 -- 用户套餐（与 user 1:1；plan_type: free/vip1/vip2/vip3）
@@ -300,13 +300,13 @@ CREATE TABLE notify_send_log (
   KEY idx_recipient (recipient)
 );
 
--- 自检修复：alert_record.id 采用 IDENTITY 自增（已整合至 migrations/postgres/V1__init.sql）
+-- 自检修复：alert_record.id 采用 IDENTITY 自增（已整合至 migrations/postgres/0001_init.sql）
 ALTER TABLE alert_record MODIFY id BIGINT NOT NULL AUTO_INCREMENT;
 ```
 
 > 注（v1.0.0 现状）：Webhook / 飞书 / 钉钉 / 企业微信多端点已统一收口至单表 `user_webhook_endpoint`，支持按规则与策略雷达多对多绑定。
 
-### 8.2 V4 已实施（Branch 12 开放层，已整合至 `migrations/postgres/V1__init.sql`）
+### 8.2 V4 已实施（Branch 12 开放层，已整合至 `migrations/postgres/0001_init.sql`）
 
 ```sql
 CREATE TABLE api_developer_config (

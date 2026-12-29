@@ -1,6 +1,6 @@
 # 总体架构设计
 
-> 项目：hq-push-gate 智析平台 | 版本：V3.0（2026-12 现状对齐版，基于 V2.1 冻结基线与 ADR-043~048 同步） | 关注点：高可用（HA）、高性能（HP）、高并发（HC）
+> 项目：hq-push-gate 智析平台 | 版本：V3.1（2026-12 v1.0.0 性能加固与四维评分版，基于 ADR-043~051 同步） | 关注点：高可用（HA）、高性能（HP）、高并发（HC）
 >
 > 环境、协议和验收统一口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
 
@@ -51,16 +51,16 @@
 
 | 组件 | 技术栈 | 职责 | 扩展方式 |
 |---|---|---|---|
-| hq-gateway | Go | 对接行情源 WS/模拟源；多源容灾切换；协议解析、基础清洗、Protobuf 标准化；输出 tick_raw | 按市场/数据源水平加实例 |
+| hq-gateway | Go 1.27.4 | 对接行情源 WS/模拟源；`FailoverSource`（含 `SessionAware` 非交易时段休眠感知）多源容灾切换；`kafkax` 1ms `BatchTimeout` 批量发布 `tick_raw` | 按市场/数据源水平加实例 |
 | Kafka | 3 broker | 流总线：削峰、解耦、重放 | 加 broker/分区 |
-| Flink Job | Java 21 + Flink 2.3.1 | 1m 防乱序 K 线聚合、`KeyedCoProcessFunction` 分片规则匹配（`ProtoTypeSerializer` + `withIdleness` 过期清理）、脉冲与冷却、输出 `alert_event` / `snapshot_kline` | 加 TaskManager |
-| ingest-worker | Go 1.27.4 | 独立消费 `tick_raw`/`snapshot_kline` 写 ClickHouse（可选消费 `alert_event` 归档 Doris）；`DeadLetterWithErr` 失败不提交 offset；与 Flink 完全解耦 | 加实例 |
-| quote-push | Go 1.27.4 | 消费 `tick_raw`/`snapshot_kline`，内存维护最新价，默认 200ms 合并窗口刷 Redis + 扇出 64 固定槽位 `ws_push` | 加实例（symbol 分片） |
-| ws-gateway | Go 1.27.4 | 维护海量 WSS 长连接（64 分片 Hub）；一次性 `ws-ticket`；权益差频与批量复核；槽位租约 fencing；优雅排空停机 | 加实例，客户端重连再平衡 |
-| notify | Go 1.27.4 | 消费 `alert_event`；**内嵌 `alert-inbox` 72h 投递状态机**；`SecretBox` 解密多端点凭据；HMAC v2 Webhook / 飞书 / 钉钉 / 企微 / 邮件 / 短信异步池投递；去重重试/死信 | 加实例 |
-| biz-service | Java 21 + Spring Boot 4.1.4 | 用户/鉴权/Turnstile/RBAC、规则/OpenAPI AK-SK、商业化配额、策略雷达（已拆 4 组件）、隐私导出注销；写 PostgreSQL + Outbox；挂载 OTel Java Agent 2.34.0 | 加 Pod |
-| ai-query | Python 3.13 + FastAPI | 多轮对话 NL2DSL 白名单编译、多渠道 LLM 熔断网关、Redis 三层原子配额与吊销校验、参数化查 ClickHouse 宽表与确定性盘面汇总 | 加 Pod |
-| outbox-publisher | Go 1.27.4 | `FOR UPDATE SKIP LOCKED` 认领 `outbox_event` → 发布 Kafka `rule_bcast(compact)`；熔断延迟退避不烧重试 | 多副本幂等认领 |
+| Flink Job | Java 21 + Flink 2.3.1 | 1m 防乱序 K 线聚合（POJO `KlineBaselineState`）、`KeyedCoProcessFunction` 分片规则匹配（每标的共享 `ValueState<SpikeSlidingWindow>`、`onceFired` `MapState<String, Long>`、`TraceHeaders` 快路径 + `ProtoTypeSerializer` + `withIdleness`） | 加 TaskManager |
+| ingest-worker | Go 1.27.4 | 独立消费 `tick_raw`/`snapshot_kline` 写 ClickHouse（可选归档 Doris）；`DoSync` 无额外 goroutine 熔断路径 + `DeadLetterWithErr` 失败不提交 offset | 加实例 |
+| quote-push | Go 1.27.4 | 消费 `tick_raw`/`snapshot_kline`，微批 `KlinePipeline` + 200ms 合并刷 Redis 全字段快照 + 扇出 64 固定槽位 `ws_push`；`DoSync`/`DoValueSync` 同步路径 | 加实例（symbol 分片） |
+| ws-gateway | Go 1.27.4 | 64 分片 `userConns`/`activeConns` Hub；轮转 `SubIndex.Touch` 续期；一次性 `ws-ticket`；权益差频与无锁 Redis RPC；槽位租约 fencing；优雅排空停机 | 加实例，客户端重连再平衡 |
+| notify | Go 1.27.4 | 消费 `alert_event`；**内嵌 `alert-inbox` 72h 投递状态机**；有界 `DigestManager` 短窗聚合池；`SecretBox` 解密多端点凭据；`DoSync` 同步熔断 + 多渠道异步投递 | 加实例 |
+| biz-service | Java 21 + Spring Boot 4.1.4 | 用户/鉴权/Turnstile/RBAC、规则批量启停（`batchUpdateStatus`）、`KlineService` 直查 `stock_daily`、策略雷达（`FOR UPDATE SKIP LOCKED` + JDK 21 虚拟线程 + 5s 去重缓存）、四维评分查询、共享 `HttpClient`、Hikari 池 20；Outbox | 加 Pod |
+| ai-query | Python 3.13 + FastAPI | **~3 MB 进程内全市场快照**（2s Redis 热刷 + 5m/事件 PG/CK 温刷）、L0 `fast_parser.py`、`/ai/chat` 缓存、15m 频次预览缓存、异步 `FewshotRepo` 飞轮、并发 `/readyz`、`ClickHouseCircuit` `BaseException` 修复、四维评分详情与内部缓存刷新 | 加 Pod |
+| outbox-publisher | Go 1.27.4 | `FOR UPDATE SKIP LOCKED` 认领 `outbox_event` → 批量发布 Kafka `rule_bcast(compact)`；1ms `kafkax` `BatchTimeout` + 熔断退避 | 多副本幂等认领 |
 | rum-collector | Go 1.27.4 | 采集 PC/H5 前端 Web Vitals 与 API 失败埋点，暴露 Prometheus 指标并接入 OTel Trace | 无状态加实例 |
 | APISIX | APISIX 3.21 | 唯一公网入口：TLS、JWT(`typ=access`)、Redis 共享限流、可信 `X-User-Id` 注入、WSS 透传、403 阻断公网 `/api/v1/admin/*` | 加节点 |
 | 存储与可观测 | PG 18 / CK 26.8 / Redis 8.2 / Kafka 4.4 / OTel 0.167 + Tempo 3.1 + Loki 3.7 + Grafana 13.4 | 见 §6 存储设计与 ADR-047/048 | 见 ADR-002 / ADR-043 / ADR-048 |
@@ -110,14 +110,18 @@ K线/行情查询 ──▶ biz-service (QuoteService / KlineService)
 ```
 多轮自然语言 ──▶ APISIX (JWT + 可信 X-User-Id) ──▶ ai-query (Python 3.13 FastAPI)
   ├─ Redis 校验 revoke:access:{jti} / auth:deleted:{uid} + 三层原子配额
-  ├─ LLM 熔断网关（多渠道加权 + Few-shot 飞轮 + Redis 条件缓存）──▶ 白名单 DSL (14 条件 + 14 过滤)
-  ├─ ClickHouse multipart/form-data 参数化查 stock_snapshot_latest + stock_daily_indicator
-  └─ 确定性盘面客观汇总（零幻觉）──▶ 返回 PC/H5 工作台（单票 Flink 订阅 OR 保存为策略雷达）
+  ├─ L0 fast_parser.py 确定性快路径 → 未命中走 LLM 熔断网关（多渠道加权 + 异步 Few-shot 飞轮 + /ai/chat 缓存）
+  ├─ ~3 MB 进程内全市场快照（StockRow 原子替换：2s Redis snap:* 热刷 + 5m/POST /internal/v1/ai/cache/refresh 温刷）
+  │   └─ 融合 PG symbol_meta/symbol_score_latest + CK stock_daily_indicator + Redis 实时行情（回源兜底全参数绑定 CK）
+  └─ 确定性盘面客观汇总（附免责声明）──▶ 返回 PC/H5 工作台（单票 Flink 订阅 OR 保存为策略雷达）
 
-全市场策略雷达 ──▶ biz-service (MarketCalendar → AiScreenerClient → RadarCooldownStore → RadarDispatcher)
+全市场策略雷达 ──▶ biz-service (RadarScheduler: FOR UPDATE SKIP LOCKED + JDK 21 虚拟线程 + 5s 去重缓存)
   ├─ 按扫描间隔调 ai-query /api/v1/ai/screen 计算入池/离池差集（radar_enter / radar_exit）
   ├─ Redis 批量管道冷却（仅派发成功后写入冷却）
   └─ 调 notify 多端点 Hooks（HMAC v2 Webhook / 飞书 / 钉钉 / 企微 / 邮件 / 短信）+ 触发日志落库
+
+日频四维评分 ──▶ CronJob compute_daily_scores.py (18:00 Asia/Shanghai, 纯统计零 LLM)
+  └─ 写 CK stock_daily_score (3y) + PG symbol_score_latest → POST /internal/v1/ai/cache/refresh 即时预热快照
 ```
 
 ## 4. 高可用（HA）设计
@@ -170,14 +174,16 @@ K线/行情查询 ──▶ biz-service (QuoteService / KlineService)
 | 手段 | 位置 | 说明 |
 |---|---|---|
 | Protobuf 序列化 | 全内部链路 | tick 消息 ~40B，比 JSON 小 60%+，解析 CPU 低 |
-| 批量 + 合并 | hq-gateway 攒批发 Kafka；quote-push 合并窗口默认 200ms（可调）；ws-gateway 批量帧下发 | 摊薄网络/序列化开销 |
-| 多级缓存 | Redis → CK（Doris 阶段+ 接入；本地 Caffeine 为规划态） | 热点行情经 Redis 快照返回 |
-| 预聚合 | CK 物化视图：1m→5m→日线增量聚合 | 大周期查询不扫明细 |
-| 分区裁剪 | CK/Doris 按 (market, toYYYYMM(timestamp)) 分区 | 历史查询只扫命中分区 |
-| Flink 优化 | RocksDB 增量 checkpoint；事件时间与 watermark；并行度=分区数；规则索引按 symbol 预过滤；外部写入由独立消费者承担 | 吞吐 ≥ 10w tick/s 冗余 |
-| 连接层 | Go goroutine + gorilla/websocket（epoll 由 net poller 承担；"标准库深度调优/gnet"为目标态）；每连接读写缓冲 4KB 上限 | 单实例按 20w 连接规划（能力上限 30w~50w，见 §6.2-A） |
+| 批量 + 合并 | hq-gateway/outbox-publisher `kafkax` 1ms `BatchTimeout` + 批量发布；quote-push 200ms 合并 + 微批 `KlinePipeline`；biz `batchUpdateStatus` | 摊薄网络/序列化/SQL 开销 |
+| 多级缓存与内存快照 | `ai-query` ~3 MB 进程内全市场快照（2s 热 / 5m 温）+ 15m 频次预览缓存；Redis → CK（Doris 可选） | 5,300 标的筛选亚毫秒级完成，免引入 ES/Doris |
+| 分区裁剪与跳数索引 | CK `tick_local`/`kline_local`/`stock_snapshot_latest` minmax skip indexes、`stock_daily` 年分区；PG `pg_trgm` GIN | 历史与模糊查询免全表扫描 |
+| Flink 优化 | RocksDB 增量 checkpoint；共享 `ValueState<SpikeSlidingWindow>`；`onceFired` `MapState<String, Long>`；POJO `KlineBaselineState`；`TraceHeaders` 快路径 | 消除冗余状态与反序列化开销，吞吐 ≥ 10w tick/s |
+| Go 热路径去锁与零派生 | `packages/resilience` `DoSync`/`DoValueSync`（无额外 goroutine）、无锁 Redis RPC、64 分片 `userConns`/`activeConns`、轮转 `SubIndex.Touch`、有界 `DigestManager` | 消除高并发锁争用与调度抖动 |
+| Java 并发与池化 | `RadarScheduler` `FOR UPDATE SKIP LOCKED` + JDK 21 虚拟线程 + 5s 去重缓存；共享 `HttpClient`；Hikari 连接池 20；`KlineService` 直查 `stock_daily` | 多副本无锁调度，避免线程/连接风暴 |
+| 前端渲染与分包 | `web` rAF 批处理 `upsertQuotes`、单例 `QuoteSocket`（`channels`/`onKline`）、逐行 `useQuote` 记忆化、Admin 7 个懒加载 Tab（首包 `957 kB → 112 kB`） | 消除高频 tick 渲染风暴与大首屏包 |
+| 连接层 | Go goroutine + gorilla/websocket（epoll 由 net poller 承担）；每连接读写缓冲 4KB 上限 | 单实例按 20w 连接规划（能力上限 30w~50w，见 §6.2-A） |
 | 背压丢弃 | ws-gateway 按连接 QuoteBuffer 丢旧保新（每 symbol 仅留最新）+ KlineCh(4)/AlertCh(256) 有界队列 | 行情可丢旧，预警不丢 |
-| 异步化 | notify 全异步 IO；REST 查询无阻塞调用（WebFlux/虚拟线程可选） | 尾延迟可控 |
+| 异步化 | notify 全异步 IO；异步 `FewshotRepo` 飞轮入库；并发 `/readyz` | 尾延迟可控 |
 
 ## 6. 高并发（HC）设计
 

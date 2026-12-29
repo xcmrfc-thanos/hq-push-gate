@@ -17,7 +17,7 @@
 ### 1.2 明确边界（不做清单）
 
 - **不做实盘交易、下单接口、撮合、订单簿、资金托管或券商账户代管**；
-- **不做投资建议、收益预测或“买卖点推荐”**；AI 解释与盘面归纳仅基于真实查询数据做客观统计汇总，附免责声明；
+- **不做投资建议、收益预测或“买卖点指引”**；AI 解释、盘面归纳与四维客观评分仅基于公开历史与行情数据做客观统计汇总，附固定免责声明；
 - **商业化保持技术闭环口径**（不接真实支付收款），套餐配额、权益差频与计量作为风控防线交付。
 
 ---
@@ -26,10 +26,10 @@
 
 - **关键事实**：盘中实时选股查的是 **全市场 ~5,300 只标的的当前宽表**（`stock_snapshot_latest`）和 **近 1~2 年日频指标宽表**（`stock_daily_indicator`），不在选股查询中全表扫描数十亿行原始 tick。
 - **当前架构（`v1.0.0`）**：
-  - OLTP 业务主库：PostgreSQL `18`（原生 `BOOLEAN` / `JSONB` / UUIDv7，基线 `migrations/postgres/V1__init.sql`）；
-  - OLAP 宽表与历史时序：ClickHouse `26.8`（基线 `migrations/clickhouse/V1__init.sql`），10~50ms 选股响应；
+  - OLTP 业务主库：PostgreSQL `18`（原生 `BOOLEAN` / `JSONB` / UUIDv7，基线 `migrations/postgres/0001_init.sql`）；
+  - OLAP 宽表与历史时序：ClickHouse `26.8`（基线 `migrations/clickhouse/0001_init.sql`），10~50ms 选股响应；
   - 热状态与缓存：Redis `8.2`（K8s `RedisReplication` + `RedisSentinel`）；
-  - 可选归档层：Apache Doris（默认关闭，`migrations/doris/V1__alert_event_detail.sql` 90 天动态分区）。
+  - 可选归档层：Apache Doris（默认关闭，`migrations/doris/0001_alert_event_detail.sql` 90 天动态分区）。
 - **升级逃生门**：仅当数据模型扩展至 6+ 张独立维度表且需要高频 Primary Key 实时 Upsert + AI 多表 Join 时，按 [07-adr.md](../architecture/07-adr.md)（ADR-047）在 StarRocks 与 Apache Doris 中**二选一** POC 评估后立项；不长期维护多套重叠分析栈。
 
 ---
@@ -42,12 +42,28 @@
 |---|---|
 | 条件白名单 | **20 类参数化条件**（实时行情 + `ABOVE_MA`/`VOL_RATIO_ABOVE`/`AMPLITUDE_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH`/`LIMIT_UP` 等日频指标 + 2 层 `all/any` 组合树） |
 | 排序与过滤 | **16 种排序**（6 基础行情 + 10 扩展基本面/指标排序，缺失值沉底）+ **14 项板块/基本面/资金流过滤**（ST 剔除、板块、行业、概念、PE/PB/ROE/市值/换手等） |
-| 解析与频次预览 | `POST /api/v1/ai/parse` 纯解析分离（入参 `{"q":"..."}`，避免双查 CK）；`POST /api/v1/ai/preview-frequency` 返回近 30 天日均/最大/最小命中频次 |
+| 解析与频次预览 | `POST /api/v1/ai/parse` 纯解析分离（入参 `{"q":"..."}`，避免双查 CK）；L0 `fast_parser.py` 确定性快路径免 LLM；`POST /api/v1/ai/preview-frequency`（15m Redis 缓存）返回近 30 天日均/最大/最小命中频次 |
+| 内存快照与缓存 | **~3 MB 进程内全市场快照**（`MarketSnapshotStore` 原子替换：2s Redis `snap:*` 热刷 + 5m PG/CK 温刷 + `POST /internal/v1/ai/cache/refresh` 即时预热）；`/ai/chat` 结果缓存；异步 `FewshotRepo` 飞轮 |
 | 多轮对话与总结 | `POST /api/v1/ai/chat` 结果感知增量追问与客观盘面统计汇总；`HQ_PROFILE=prod` 下关闭 Swagger/OpenAPI 文档面 |
-| 熔断与追踪 | 多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 全局/用户/IP 原子日配额）；ClickHouse 熔断器；轻量 OTLP/HTTP 追踪导出器（可选配置） |
+| 熔断与追踪 | 多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 全局/用户/IP 原子日配额）；`ClickHouseCircuit`（捕获 `BaseException` 安全释放 `HALF_OPEN`）；并发 `/readyz`；轻量 OTLP/HTTP 追踪导出器 |
 | 共享夹具 | 4 份跨语言条件夹具 `proto/fixtures/conditions/{valid_rule,invalid_rule,valid_query,invalid_query}.json` |
 
-### 3.2 Hooks 订阅、策略雷达与多端点引擎（`biz-service` + `rule-core` + `notify`）
+### 3.2 日频四维客观评分（`ADR-050`）
+
+> 定位：纯统计、零 LLM 的日终横截面分位计算（`scripts/daily/compute_daily_scores.py`，K8s CronJob 工作日 `18:00` Asia/Shanghai），**严禁作为操作指引**。
+
+| 维度 | 字段键 | 客观统计口径（1%/99% Winsorize 缩尾 → `0..100` 分位） | 数据表 |
+|---|---|---|---|
+| **基本面** | `fundamental` | 同行业（≥ 5 只，否则全市场）ROE（正向）、PE_TTM（反向）、PB（反向）分位 + 市值稳定性 + 非 ST 标识 | `symbol_meta` |
+| **资金面** | `capital` | 近 1/3/5 日主力净流入与净流入占比、`vol_ratio_5d`、`turnover_rate` 分位 | `symbol_fundflow_daily` + `stock_daily_indicator` |
+| **消息面** | `news` | 近 7 日公告/事件分类计数规则打分（基线 `50.0`，`+6.0 / -8.0` 截断至 `[0,100]`），附最多 5 条引用 | `symbol_event_daily` |
+| **历史股性** | `behavior` | 近 120 日波动率、最大回撤、平均振幅、涨停天数与成交量稳定性，显式标记 `nature: "neutral_style_profile"`（中性风格画像，无方向含义） | `stock_daily` |
+
+- **透明可调**：默认四维等权 `25/25/25/25`，前端支持用户自定义权重实时重算综合分并展开全部子因子分位（`factors_json`）。
+- **查询接口**：`GET /api/v1/scores/{market}/{symbol}`、`POST /api/v1/scores/batch`（`biz-service`）、`GET /api/v1/ai/scores/{market}/{symbol}?days=30`（`ai-query`，含 CK `stock_daily_score` 历史曲线与内存快照兜底）。
+- **零诱导免责声明**：所有接口与 UI 卡片固定展示：“以上统计与评分仅基于公开历史与行情数据客观计算，供自行参考，不构成任何投资建议。”
+
+### 3.3 Hooks 订阅、策略雷达与多端点引擎（`biz-service` + `rule-core` + `notify`）
 
 | 能力维度 | `v1.0.0` 实现 |
 |---|---|
@@ -59,7 +75,7 @@
 | 试跑、预览与重放 | `POST /api/v1/rules/dry-run`、批量启停 `/batch-status`、`POST /api/v1/hooks/endpoints/preview-template`、Test Ping（SSRF 校验 + 禁重定向）、策略雷达 `exit` 失败保底重试、死信重放 `scripts/ops/replay_dlq.py` |
 | 流式规则与推送 | Flink `2.3.1` `KeyedCoProcessFunction` + 滑动窗口 `SPIKE` + `ProtoTypeSerializer` + `once`/`session`/`expire_at` 闭环；`ws-gateway` 一次性 `POST /api/v1/auth/ws-ticket`、`sub_ack` 与 RTT `ping`/`pong` |
 
-### 3.3 前端工作台与交付门禁
+### 3.4 前端工作台与交付门禁
 
 - **PC / H5 / Admin**：PC 端涵盖 `ScreenFilters` 可视化面板、动态指标列、8 套精选模板、CSV 导出（BOM/防公式注入）、对话撤回、K 线叠加均线与预警横线；H5 同步多轮对话与微盘摘要；`@hq/web-core` 统一共享 `watchlistStore`；Admin 覆盖渠道、LLM、Few-shot、质量报表、套餐、用户治理与指标概览。
 - **CI/CD 与镜像矩阵**：全量采用 **GitHub Actions**（`.github/workflows/ci.yml` + `.github/workflows/release.yml`），产出 **14 个不可变镜像**（含 `flink-jobs`、`rum-collector`、`db-backup`、`db-migrate`、`status-page`），8 份生产 Dockerfile 全量钉 SHA-256 digest，集成 Trivy 扫描、Syft CycloneDX SBOM 与 cosign 签名。

@@ -110,12 +110,9 @@ message QuoteBatch { repeated Tick ticks = 1; }  // 合并窗口内每 symbol �
 
 ## 3. PostgreSQL 18 DDL（业务库，UTF-8，ADR-043）
 
-> 版本注记（2026-12-15）：OLTP 业务库已由 ADR-043 全量迁移至 **PostgreSQL 18**；**完整权威 DDL（21 张业务表，JSONB / TIMESTAMPTZ / UUIDv7 主键，ADR-044）以 `migrations/postgres/V1__init.sql` 为准**，下方节选仅展示核心表结构语义（历史方言字段以 V1 为准）。
-> V2~V8b 变更摘要：V2 symbol_meta 静态属性列；V3 user_vip/notify_send_log/alert_rule 渠道列；
-> V4 api_developer_config（开发者接入）；V5 llm_provider/llm_model（LLM 渠道）；V6 push_dnd_health_and_admin（推送静默时段/聚合窗口/端点健康度与用户推送配额，字段见下方 V6 表字段）；
-> V7 open_usage_log（开放计量）；V8 admin_audit_log（管理审计）+ V8b user.phone；
-> V10 fewshot_sample（v1.0 few-shot 检索飞轮样本表：question/condition_json/source/status/hit_count）。
-> 迁移应用：`scripts/migrate/apply.sh`（schema_migrations 幂等，支持 --base 旧卷共存，版本演进记录 §2.5）。
+> 版本注记（2026-12-29）：OLTP 业务库已由 ADR-043 全量迁移至 **PostgreSQL 18**；**完整权威 DDL（20 张业务表 + `alert_record_cursor_seq` 序列，`pg_trgm` 扩展，JSONB / TIMESTAMPTZ / UUIDv7 主键，ADR-044/051）以 `migrations/postgres/0001_init.sql` 为准**，下方节选仅展示核心表结构语义。
+> v1.0.0 基线新增与优化：启用 `pg_trgm` 支撑名称/行业/概念/用户名 GIN 模糊索引；新增日频评分输入与结果三表 **`symbol_fundflow_daily`**、**`symbol_event_daily`**、**`symbol_score_latest`**；移除冗余索引并新增 `fewshot_sample` 唯一索引 **`uk_fewshot_question`**。
+> 迁移命名统一为 4 位零填充（`0001_init.sql` / `0001_alert_event_detail.sql`，ADR-051），由 `scripts/migrate/apply.sh`（advisory lock + SHA-256 checksum）按 base-10 严格序执行。
 
 ```sql
 CREATE TABLE market_dict (            -- 市场元数据（Flink 窗口参数来源）
@@ -205,7 +202,15 @@ CREATE TABLE watch_group_item (
 );
 ```
 
-### V6 迁移表字段（`V6__push_dnd_health_and_admin.sql`）
+### 四维客观评分相关表（`migrations/postgres/0001_init.sql` #18~#20）
+
+| 表名 | 主键 | 关键列与用途 |
+|---|---|---|
+| `symbol_fundflow_daily` | `(market, symbol, trade_date)` | `main_net_inflow`、`main_inflow_pct`、`turnover_rate`、`volume_ratio`；资金面 1/3/5 日输入 |
+| `symbol_event_daily` | `(market, symbol, trade_date)` | `event_count`、`positive_count`、`negative_count`、`neutral_count`、`highlights_json`；消息面规则统计输入 |
+| `symbol_score_latest` | `(market, symbol)` | `score_date`、`total_score`、`fundamental_score`、`capital_score`、`news_score`、`behavior_score`、`weights_json`、`factors_json`；支撑 `idx_score_latest_rank (market, total_score DESC)` |
+
+### 端点健康度与静默时段字段（`migrations/postgres/0001_init.sql`）
 
 | 表 | 新增字段 | 类型 / 默认值 | 语义 |
 |---|---|---|---|
@@ -233,35 +238,54 @@ CREATE TABLE watch_group_item (
 ## 4. ClickHouse DDL（时序明细）
 
 ```sql
-CREATE TABLE tick_local ON CLUSTER ck_cluster (
-  event_id String,
+-- 权威 DDL 以 migrations/clickhouse/0001_init.sql 为准（以下反映关键引擎、分区、TTL 与跳数索引）
+-- 1. tick_local：ReplacingMergeTree(ingest_version)，12 个月 TTL，新增 idx_tick_ts_ms minmax(4) 跳数索引
+CREATE TABLE IF NOT EXISTS tick_local (
+  event_id       String,
   ingest_version UInt64,
-  market LowCardinality(String),
-  symbol LowCardinality(String),
-  ts_ms  Int64,
-  last_price Float64, open Float64, high Float64, low Float64, pre_close Float64,
-  volume Float64, amount Float64
-) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/tick_local', '{replica}', ingest_version)
-PARTITION BY (market, toYYYYMM(toDateTime(intDiv(ts_ms,1000))))
+  market         LowCardinality(String),
+  symbol         LowCardinality(String),
+  ts_ms          Int64,
+  last_price     Float64, open Float64, high Float64, low Float64, pre_close Float64,
+  volume         Float64, amount Float64,
+  INDEX idx_tick_ts_ms ts_ms TYPE minmax GRANULARITY 4
+) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, toYYYYMM(toDateTime(intDiv(ts_ms, 1000))))
 ORDER BY (market, symbol, ts_ms, event_id)
-TTL toDateTime(intDiv(ts_ms,1000)) + INTERVAL 12 MONTH;
+TTL toDateTime(intDiv(ts_ms, 1000)) + INTERVAL 12 MONTH;
 
-CREATE TABLE tick_distributed ON CLUSTER ck_cluster AS tick_local
-ENGINE = Distributed(ck_cluster, default, tick_local, rand());
-
-CREATE TABLE kline_local ON CLUSTER ck_cluster (
-  event_id String, ingest_version UInt64,
-  market LowCardinality(String), symbol LowCardinality(String),
-  period_min UInt16, begin_ts Int64,
+-- 2. kline_local：begin_ts minmax(4) 跳数索引，5 年 TTL，ORDER BY (market, symbol, period_min, begin_ts)
+CREATE TABLE IF NOT EXISTS kline_local (
+  event_id       String, ingest_version UInt64,
+  market         LowCardinality(String), symbol LowCardinality(String),
+  period_min     UInt16, begin_ts Int64,
   open Float64, high Float64, low Float64, close Float64,
-  volume Float64, amount Float64
-) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/kline_local', '{replica}', ingest_version)
-PARTITION BY (market, period_min, toYYYYMM(toDateTime(intDiv(begin_ts,1000))))
-ORDER BY (market, symbol, period_min, begin_ts, event_id);
+  volume Float64, amount Float64,
+  INDEX idx_kline_begin_ts begin_ts TYPE minmax GRANULARITY 4
+) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, period_min, toYYYYMM(toDateTime(intDiv(begin_ts, 1000))))
+ORDER BY (market, symbol, period_min, begin_ts)
+TTL toDateTime(intDiv(begin_ts, 1000)) + INTERVAL 5 YEAR;
 
--- 物化视图：1m 聚合 5m（示意）
-CREATE MATERIALIZED VIEW mv_kline_5m ... ENGINE = ReplicatedSummingMergeTree ... AS
-SELECT ... FROM kline_local WHERE period_min = 1 ...;
+-- 3. stock_daily：按年分区 (market, toYear(date))，10 年 TTL
+-- 4. stock_snapshot_latest：7 天 TTL DELETE，idx_snap_ts_ms minmax(4)，物化视图保留 tick_local.ingest_version
+-- 5. stock_daily_indicator：3 年 TTL，按 (market, toYYYYMM(date)) 分区
+-- 6. stock_daily_score：3 年 TTL，日频四维客观评分宽表（含 Float32 四维分与 factors_json）
+CREATE TABLE IF NOT EXISTS stock_daily_score (
+  market            LowCardinality(String),
+  symbol            LowCardinality(String),
+  date              Date,
+  total_score       Float32,
+  fundamental_score Float32,
+  capital_score     Float32,
+  news_score        Float32,
+  behavior_score    Float32,
+  factors_json      String,
+  ingest_version    UInt64
+) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, toYYYYMM(date))
+ORDER BY (market, symbol, date)
+TTL date + INTERVAL 3 YEAR DELETE;
 ```
 
 Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES(...) ` 映射 CK 分布式表；自有表 `alert_event_detail`（明细统计）。
@@ -270,7 +294,7 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES
 
 | Key | 类型 | 内容 | TTL |
 |---|---|---|---|
-| `snap:{market}:{symbol}` | Hash | 最新价/涨跌幅/量额/指标 | 1d |
+| `snap:{market}:{symbol}` | Hash | 完整字段：`last`, `open`, `high`, `low`, `pre_close`, `pct`, `vol`, `amount`, `amplitude`, `ts`（`quote-push` 批量写） | 1d |
 | `kline:cur:{market}:{symbol}:{period}` | String(JSON) | 当前未闭合K线 | 1d |
 | `sub:{userId}` | Set | 订阅的 market:symbol 集合 | 会话 |
 | `conn:{userId}` | String | 所在 ws-gateway 实例 ID | 心跳×3 |
@@ -312,7 +336,10 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES
 | POST | /api/v1/ai/query | 自然语言筛选（docs/architecture/05-security-and-api.md 规范路径；`/ai/query` 为 APISIX 别名）；响应含 condition(schema v2)/symbols/condition_version |
 | GET | /api/v1/ai/meta | 白名单元数据（静态只读：类型/字段边界/订阅映射 rule_type，v1.0 meta 驱动前端契约） |
 | POST | /api/v1/ai/screen | 条件直查（v1.0 编排器执行口：规范化条件 JSON 跳过 LLM 直接筛 CK，支持 all/any 组合树；非法 422） |
-| POST | /api/v1/ai/preview-frequency | AI 条件命中频次预览（请求 `{condition, filters?, market?, days?}` → `{code:0, data:{days, avg_daily, max_daily, min_daily, recent:[{date, hits}], note?}}`） |
+| POST | /api/v1/ai/preview-frequency | AI 条件命中频次预览（15m Redis 缓存；请求 `{condition, filters?, market?, days?}`） |
+| GET | /api/v1/scores/{market}/{symbol} | 最新四维客观评分与因子明细（`biz-service`，读取 PG `symbol_score_latest`，含免责声明） |
+| POST | /api/v1/scores/batch | 批量查询最新四维客观评分（请求 `{market, symbols:[...]}`） |
+| GET | /api/v1/ai/scores/{market}/{symbol}?days=30 | 四维客观评分详情 + ClickHouse `stock_daily_score` 历史曲线（`days` ∈ [1,120]，含内存快照兜底与免责声明） |
 | POST | /api/v1/rules/dry-run | 规则 Dry-Run 试跑（→ `{code:0, data:{matched, currentPrice, currentPct, currentVolume, currentAmount, reason}}`） |
 | POST | /api/v1/rules/batch-status | 规则批量启停（请求 `{ids:[...], status:0 或 1}`） |
 | POST | /api/v1/hooks/endpoints/preview-template | Hook 端点模板实时预览（请求 `{endpointType, templateBody}` → `{code:0, data:{rendered, sample}}`） |
@@ -329,8 +356,9 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES
 `POST /ingest/ticks`（hq-gateway）、`POST /internal/bench/tick-source`（hq-gateway）、
 `GET/POST /internal/alerts(/ack)`、`POST /internal/hooks/dmail|sms`、`GET/PUT /internal/v1/channels(/mail|sms)`、`POST /internal/v1/channels/mail/test`（notify）、
 `GET/POST/PUT /internal/v1/llm/providers(/models)`、`GET /internal/v1/fewshot(/stats)`、
-`PATCH /internal/v1/fewshot/{id}`（ai-query，v1.0 few-shot 样本标注；补条件过白名单校验）、
-`GET /internal/v1/stats/delivery`（notify，v1.0 按规则聚合投递/ACK/过期，数据源 alert_record）。
+`PATCH /internal/v1/fewshot/{id}`（ai-query，few-shot 样本标注；补条件过白名单校验）、
+`POST /internal/v1/ai/cache/refresh`（ai-query，即时触发 `MarketSnapshotStore` 温刷 + 热刷，供日评分 CronJob 完成后调用）、
+`GET /internal/v1/stats/delivery`（notify，按规则聚合投递/ACK/过期，数据源 alert_record）。
 
 > ⚠️ 契约已登记但代码未实现（待决策）：`GET/POST /groups, /groups/{id}/items`（分组管理，FR-4.1 优先级1，无 GroupController）、
 > `GET /api/v1/alarm/history`（docs/product/02-plans-and-channels.md §7 承诺，未实现）——未实现项以 版本演进记录 §1.1 登记为准，勿按契约表直接对接。
@@ -349,9 +377,9 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES
 
 > 条件 schema 共享夹具见 `proto/fixtures/conditions/valid_rule.json`（及同目录 `invalid_rule.json`、`valid_query.json`、`invalid_query.json`）：20 类条件中 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH` 为日频查询专属（仅 `valid_query`）；`AMPLITUDE_ABOVE`/`LIMIT_UP` 为实时可订阅条件（同时进入 `valid_query` 与 `valid_rule` 的 `INDICATOR` 形态）。
 
-> 完整 PostgreSQL/CK DDL 以 `migrations/postgres/` 与 `migrations/clickhouse/` 为权威，
-> 本节 §3/§4 为冻结基线节选；V2~V9 变更摘要见 docs/product/02-plans-and-channels.md §8 与 版本演进记录 §1.1。
-> **ID 类型（ADR-044）**：`migrations/postgres/V1__init.sql` 已将全部业务主键与引用列（user_id/rule_id/
+> 完整 PostgreSQL/CK/Doris DDL 以 `migrations/postgres/0001_init.sql`、`migrations/clickhouse/0001_init.sql` 与 `migrations/doris/0001_alert_event_detail.sql` 为权威，
+> 本节 §3/§4 为基线节选；历史演进见 [07-adr.md](./07-adr.md) 与 [08-adr-v1-perf-scoring.md](./08-adr-v1-perf-scoring.md)。
+> **ID 类型（ADR-044）**：`migrations/postgres/0001_init.sql` 已将全部业务主键与引用列（user_id/rule_id/
 > radar_id/endpoint_id/...）统一为 `UUID DEFAULT uuidv7()`（标准带横线小写字符串）；`alert_cursor_seq.id`
 > 与 `cursor_id`/`next_cursor_id` 仍为 BIGINT 单调补拉游标，不随主键变更。
 
