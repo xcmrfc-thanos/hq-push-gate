@@ -48,6 +48,17 @@ public interface AlertRuleMapper {
     @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     Long updateStatus(@Param("id") String id, @Param("userId") String userId, @Param("status") int status);
 
+    @Select("SELECT " + COLS + " FROM alert_rule "
+            + "WHERE user_id = #{userId} AND id = ANY(CAST(#{ids} AS uuid[]))")
+    List<AlertRule> findByIdsAndUser(@Param("userId") String userId, @Param("ids") String ids);
+
+    @Select("UPDATE alert_rule SET status = #{status}, version = version + 1 "
+            + "WHERE user_id = #{userId} AND id = ANY(CAST(#{ids} AS uuid[])) RETURNING " + COLS)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
+    List<AlertRule> batchUpdateStatus(@Param("userId") String userId,
+                                      @Param("ids") String ids,
+                                      @Param("status") int status);
+
     @Select("DELETE FROM alert_rule WHERE id = #{id} AND user_id = #{userId} RETURNING version")
     @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
     Long deleteReturningVersion(@Param("id") String id, @Param("userId") String userId);

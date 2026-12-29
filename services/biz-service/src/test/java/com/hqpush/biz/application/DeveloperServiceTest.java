@@ -5,6 +5,7 @@ import com.hqpush.biz.application.exception.ConflictException;
 import com.hqpush.biz.application.exception.SecretStorageUnavailableException;
 import com.hqpush.biz.domain.DeveloperConfig;
 import com.hqpush.biz.infrastructure.persistence.DeveloperMapper;
+import com.hqpush.biz.infrastructure.security.OpenApiVerifier;
 import com.hqpush.biz.infrastructure.security.SecretBox;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
@@ -44,5 +45,22 @@ class DeveloperServiceTest {
         DeveloperService svc = new DeveloperService(devs, new SecretBox(""));
         assertThrows(SecretStorageUnavailableException.class, () -> svc.create("uid-1", "ws"));
         verify(devs, never()).insert(any());
+    }
+
+    @Test
+    void rotateAndUpdatePushInvalidateOpenApiVerifierCache() {
+        DeveloperMapper devs = mock(DeveloperMapper.class);
+        OpenApiVerifier verifier = mock(OpenApiVerifier.class);
+        DeveloperConfig existing = new DeveloperConfig();
+        existing.setUserId("uid-1");
+        existing.setAccessKey("ak_cached");
+        existing.setAppSecret("v1:k1:old");
+        existing.setPushMode("ws");
+        when(devs.findByUser("uid-1")).thenReturn(existing);
+
+        DeveloperService svc = new DeveloperService(devs, new SecretBox(TEST_KEY), verifier);
+        svc.rotate("uid-1");
+        svc.updatePush("uid-1", "webhook");
+        verify(verifier, times(2)).invalidateDeveloperCache("ak_cached");
     }
 }

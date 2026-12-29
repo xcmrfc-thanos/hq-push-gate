@@ -162,14 +162,6 @@ public class SecretBox {
         }
     }
 
-    /** 敏感串脱敏（保留前 3 后 4，其余掩码）。 */
-    public static String mask(String s) {
-        if (s == null || s.length() <= 8) {
-            return "***";
-        }
-        return s.substring(0, 3) + "***" + s.substring(s.length() - 4);
-    }
-
     /** 计算字节数组的小写十六进制 SHA-256 摘要。 */
     public static String sha256Hex(byte[] data) {
         try {

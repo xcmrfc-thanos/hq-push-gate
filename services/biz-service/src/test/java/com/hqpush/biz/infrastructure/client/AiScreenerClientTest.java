@@ -8,6 +8,7 @@ import org.slf4j.MDC;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -47,7 +48,9 @@ class AiScreenerClientTest {
         String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
         MDC.put(TraceContext.MDC_TRACE_ID, traceId);
 
-        AiScreenerClient client = new AiScreenerClient("http://127.0.0.1:" + server.getAddress().getPort());
+        AiScreenerClient client = new AiScreenerClient(
+                OutboundHttpClients.newHttpClient(Duration.ofSeconds(2)),
+                "http://127.0.0.1:" + server.getAddress().getPort());
         List<Map<String, Object>> syms = client.screen("A_SHARE", Map.of("type", "MA_BULL"),
                 Map.of(), "pct_desc", 100);
         assertEquals(1, syms.size());
@@ -70,7 +73,9 @@ class AiScreenerClientTest {
             }
         });
         server.start();
-        AiScreenerClient client = new AiScreenerClient("http://127.0.0.1:" + server.getAddress().getPort());
+        AiScreenerClient client = new AiScreenerClient(
+                OutboundHttpClients.newHttpClient(Duration.ofSeconds(2)),
+                "http://127.0.0.1:" + server.getAddress().getPort());
         assertThrows(IllegalStateException.class, () ->
                 client.screen("A_SHARE", Map.of(), Map.of(), "pct_desc", 10));
     }

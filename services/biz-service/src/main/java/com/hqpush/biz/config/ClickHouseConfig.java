@@ -7,10 +7,11 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 
 /**
- * ClickHouse 只读客户端与 hq-gateway 内部控制客户端装配配置（JDK 21 原生 {@code HttpClient}）。
+ * 全局共享出站 {@link HttpClient} Bean 以及 ClickHouse / hq-gateway 客户端装配配置。
  */
 @Configuration
 public class ClickHouseConfig {
@@ -18,22 +19,31 @@ public class ClickHouseConfig {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration READ_TIMEOUT = Duration.ofSeconds(8);
 
+    /** 全应用唯一的 JDK 21 {@link HttpClient} Bean（ClickHouse/Gateway/AI/Notify/Turnstile 共享）。 */
+    @Bean
+    public HttpClient sharedHttpClient() {
+        return OutboundHttpClients.newHttpClient(CONNECT_TIMEOUT);
+    }
+
     @Bean
     public RestClient ckRestClient(
+            HttpClient sharedHttpClient,
             @Value("${hq.clickhouse.url}") String baseUrl,
             @Value("${hq.clickhouse.user}") String user,
             @Value("${hq.clickhouse.password}") String password) {
-        return buildClickHouseClient(baseUrl, user, password, CONNECT_TIMEOUT, READ_TIMEOUT);
+        return buildClickHouseClient(sharedHttpClient, baseUrl, user, password, READ_TIMEOUT);
     }
 
     @Bean
-    public RestClient gatewayRestClient(@Value("${hq.gateway.url}") String baseUrl) {
-        return buildGatewayClient(baseUrl, CONNECT_TIMEOUT, READ_TIMEOUT);
+    public RestClient gatewayRestClient(
+            HttpClient sharedHttpClient,
+            @Value("${hq.gateway.url}") String baseUrl) {
+        return buildGatewayClient(sharedHttpClient, baseUrl, READ_TIMEOUT);
     }
 
-    static RestClient buildClickHouseClient(String baseUrl, String user, String password,
-                                            Duration connectTimeout, Duration readTimeout) {
-        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
+    static RestClient buildClickHouseClient(HttpClient httpClient, String baseUrl,
+                                            String user, String password, Duration readTimeout) {
+        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(httpClient, readTimeout);
         return RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(baseUrl)
@@ -41,8 +51,8 @@ public class ClickHouseConfig {
                 .build();
     }
 
-    static RestClient buildGatewayClient(String baseUrl, Duration connectTimeout, Duration readTimeout) {
-        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
+    static RestClient buildGatewayClient(HttpClient httpClient, String baseUrl, Duration readTimeout) {
+        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(httpClient, readTimeout);
         return RestClient.builder().requestFactory(rf).baseUrl(baseUrl).build();
     }
 }

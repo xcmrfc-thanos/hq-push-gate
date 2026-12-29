@@ -85,44 +85,21 @@ public class TokenService {
         if (!type.equals(claims.get("typ", String.class))) {
             throw new IllegalArgumentException("token type mismatch");
         }
+        String uid = claims.getSubject();
+        if (uid == null || uid.isBlank()) {
+            throw new IllegalArgumentException("missing uid");
+        }
+        List<String> keysToCheck;
         if ("access".equals(type)) {
             String jti = claims.get("jti", String.class);
-            if (jti != null && Boolean.TRUE.equals(redis.hasKey(PREFIX_REVOKE + jti))) {
-                throw new IllegalArgumentException("token revoked");
-            }
+            keysToCheck = jti != null
+                    ? List.of(PREFIX_REVOKE + jti, PREFIX_USER_DELETED + uid, PREFIX_USER_DISABLED + uid)
+                    : List.of(PREFIX_USER_DELETED + uid, PREFIX_USER_DISABLED + uid);
+        } else {
+            keysToCheck = List.of(PREFIX_USER_DELETED + uid, PREFIX_USER_DISABLED + uid);
         }
-        String uid = claims.getSubject();
-        if (uid == null || uid.isBlank()) {
-            throw new IllegalArgumentException("missing uid");
-        }
-        if (isBlocked(uid)) {
-            throw new IllegalArgumentException("account deleted or disabled");
-        }
-        return uid;
-    }
-
-    public String verifyRefresh(String token) {
-        Claims claims = keyRing.parse(token);
-        if (!"refresh".equals(claims.get("typ", String.class))) {
-            throw new IllegalArgumentException("token type mismatch");
-        }
-        String uid = claims.getSubject();
-        if (uid == null || uid.isBlank()) {
-            throw new IllegalArgumentException("missing uid");
-        }
-        if (isBlocked(uid)) {
-            throw new IllegalArgumentException("account deleted or disabled");
-        }
-        String fid = claims.get("fid", String.class);
-        if (fid == null || fid.isBlank()) {
-            throw new IllegalArgumentException("missing refresh session family");
-        }
-        String stored = redis.opsForValue().get(PREFIX_REFRESH + uid);
-        if (stored == null) {
-            throw new IllegalArgumentException("refresh token revoked or rotated");
-        }
-        if (!stored.equals(sha256(token) + "|" + fid)) {
-            throw new RefreshReuseException("refresh token reuse detected");
+        if (anyKeyExists(keysToCheck)) {
+            throw new IllegalArgumentException("token revoked or account disabled");
         }
         return uid;
     }
@@ -209,8 +186,12 @@ public class TokenService {
     }
 
     private boolean isBlocked(String uid) {
-        return Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DELETED + uid))
-                || Boolean.TRUE.equals(redis.hasKey(PREFIX_USER_DISABLED + uid));
+        return anyKeyExists(List.of(PREFIX_USER_DELETED + uid, PREFIX_USER_DISABLED + uid));
+    }
+
+    private boolean anyKeyExists(List<String> keys) {
+        Long count = redis.countExistingKeys(keys);
+        return count != null && count > 0L;
     }
 
     private void revokeFamilyMarker(String fid) {

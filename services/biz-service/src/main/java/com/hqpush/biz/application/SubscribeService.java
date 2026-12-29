@@ -1,7 +1,6 @@
 package com.hqpush.biz.application;
 
 import com.hqpush.biz.application.exception.BadRequestException;
-import com.hqpush.biz.application.exception.ForbiddenException;
 import com.hqpush.biz.application.exception.NotFoundException;
 import com.hqpush.biz.domain.AlertRule;
 import com.hqpush.biz.domain.UserVip;
@@ -20,27 +19,25 @@ import java.util.regex.Pattern;
  * 开放平台与订阅 API 用例（统一映射到 {@code alert_rule}，{@code source="api"}）。
  *
  * <p>仅接受规范结构化参数（{@code market}/{@code symbol}/{@code ruleType}/{@code condition}）；
- * 套餐读取复用 {@link CommerceService#planOf(String)}，避免覆盖用户已配置的 {@code channelDefault}。</p>
+ * 套餐与渠道/配额校验统一委托 {@link RuleValidator}，单次查 VIP 无重复访问。</p>
  */
 @Service
 public class SubscribeService {
 
     private static final Pattern SYMBOL_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,32}$");
+    private static final Pattern A_SHARE_SYMBOL = Pattern.compile("^\\d{6}$");
 
     private final AlertRuleMapper rules;
     private final SymbolMetaMapper symbolMeta;
-    private final CommerceService commerce;
     private final RuleService ruleService;
     private final RuleValidator ruleValidator;
 
     public SubscribeService(AlertRuleMapper rules,
                             SymbolMetaMapper symbolMeta,
-                            CommerceService commerce,
                             RuleService ruleService,
                             RuleValidator ruleValidator) {
         this.rules = rules;
         this.symbolMeta = symbolMeta;
-        this.commerce = commerce;
         this.ruleService = ruleService;
         this.ruleValidator = ruleValidator;
     }
@@ -48,27 +45,6 @@ public class SubscribeService {
     public void checkSymbol(String market, String symbol) {
         if (symbolMeta.countListed(market, symbol) == 0) {
             throw new BadRequestException("unknown symbol: " + market + " " + symbol);
-        }
-    }
-
-    public UserVip planOf(String userId) {
-        return commerce.planOf(userId);
-    }
-
-    public void checkQuota(String userId, String entrySource) {
-        UserVip plan = commerce.planOf(userId);
-        int cap = "api".equalsIgnoreCase(entrySource) ? plan.getApiMaxSub() : plan.getH5MaxSub();
-        ruleValidator.checkQuotaCap(userId, cap);
-    }
-
-    public void checkChannelPrefer(String userId, String channelPrefer) {
-        String ch = RuleValidator.normalizeChannelPrefer(channelPrefer);
-        if (!"sms".equals(ch)) {
-            return;
-        }
-        UserVip plan = commerce.planOf(userId);
-        if (!plan.isAllowSms()) {
-            throw new ForbiddenException(40310, "current plan does not allow sms channel");
         }
     }
 
@@ -89,8 +65,9 @@ public class SubscribeService {
         String canonical = ruleValidator.canonicalizeCondition(rt, conditionJson);
 
         rules.lockUser(userId);
-        checkChannelPrefer(userId, channelPrefer);
-        checkQuota(userId, "api");
+        UserVip vip = ruleValidator.effectiveVip(userId);
+        ruleValidator.checkChannelPermission(vip, channelPrefer);
+        ruleValidator.checkQuota(vip, userId, "api");
 
         AlertRule r = new AlertRule();
         r.setUserId(userId);
@@ -120,15 +97,6 @@ public class SubscribeService {
         ruleService.deactivate(cur);
     }
 
-    @Transactional
-    public void unsubscribeById(String userId, String ruleId) {
-        AlertRule cur = rules.findById(ruleId);
-        if (cur == null || !Objects.equals(cur.getUserId(), userId)) {
-            throw new NotFoundException("subscription not found");
-        }
-        ruleService.deactivate(cur);
-    }
-
     public AlertRule findByKey(String userId, String subscribeKey) {
         AlertRule cur = rules.findBySubscribeKey(subscribeKey);
         return cur != null && Objects.equals(cur.getUserId(), userId)
@@ -147,7 +115,7 @@ public class SubscribeService {
         if (!SYMBOL_PATTERN.matcher(code).matches()) {
             throw new BadRequestException("invalid symbol");
         }
-        if ("A_SHARE".equals(market) && !code.matches("\\d{6}")) {
+        if ("A_SHARE".equals(market) && !A_SHARE_SYMBOL.matcher(code).matches()) {
             throw new BadRequestException("invalid symbol");
         }
         return code;

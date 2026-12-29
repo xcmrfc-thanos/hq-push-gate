@@ -10,6 +10,7 @@ import org.slf4j.MDC;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,7 +48,9 @@ class AlertProxyServiceTest {
         });
         server.start();
         String url = "http://127.0.0.1:" + server.getAddress().getPort();
-        return new AlertProxyService(url, new InternalTokenService("cur-tok", "old-tok", "dev"));
+        return new AlertProxyService(
+                OutboundHttpClients.newHttpClient(Duration.ofSeconds(2)),
+                url, new InternalTokenService("cur-tok", "old-tok", "dev"));
     }
 
     @Test

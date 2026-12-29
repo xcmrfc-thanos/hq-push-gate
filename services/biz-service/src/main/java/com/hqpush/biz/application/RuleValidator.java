@@ -9,12 +9,10 @@ import com.hqpush.biz.domain.AlertRule;
 import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
-import com.hqpush.biz.infrastructure.persistence.UserVipMapper;
 import com.hqpush.rulecore.parser.ConditionParser;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,8 +21,8 @@ import java.util.Set;
 /**
  * 预警规则校验、配额门禁与多端点规范化组件。
  *
- * <p>条件 Schema 解析与规范化统一委托 {@link ConditionParser}（hq-rule-core）；同时校验套餐
- * {@code allow_sms} 权限、H5/API 共享配额与规则级 {@code endpointIds} 归属。</p>
+ * <p>条件 Schema 解析与规范化统一委托 {@link ConditionParser}（hq-rule-core）；套餐读取统一复用
+ * {@link CommerceService#planOf(String)}（走 {@code VipCache}），消除 H5/API 重复查库。</p>
  */
 @Component
 public class RuleValidator {
@@ -33,16 +31,16 @@ public class RuleValidator {
     public static final Set<String> ALLOWED_CHANNELS = Set.of("sms", "email", "dd", "feishu", "wecom", "webhook");
 
     private final AlertRuleMapper ruleMapper;
-    private final UserVipMapper vipMapper;
+    private final CommerceService commerce;
     private final WebhookEndpointService endpointService;
     private final ObjectMapper objectMapper;
 
     public RuleValidator(AlertRuleMapper ruleMapper,
-                         UserVipMapper vipMapper,
+                         CommerceService commerce,
                          WebhookEndpointService endpointService,
                          ObjectMapper objectMapper) {
         this.ruleMapper = ruleMapper;
-        this.vipMapper = vipMapper;
+        this.commerce = commerce;
         this.endpointService = endpointService;
         this.objectMapper = objectMapper;
     }
@@ -93,23 +91,42 @@ public class RuleValidator {
         return ch;
     }
 
+    /** 读取用户当前生效套餐（统一复用 {@link CommerceService#planOf(String)}）。 */
+    public UserVip effectiveVip(String userId) {
+        return commerce.planOf(userId);
+    }
+
     /** 校验短信通道权限：套餐未开启或已过期时拒绝 {@code channelPrefer=sms}（HTTP 403 / code 40310）。 */
     public void checkChannelPermission(String userId, String channelPrefer) {
         String ch = normalizeChannelPrefer(channelPrefer);
         if (!"sms".equals(ch)) {
             return;
         }
-        UserVip vip = effectiveVip(userId);
-        if (!vip.isAllowSms()) {
+        checkChannelPermission(effectiveVip(userId), ch);
+    }
+
+    /** 使用已加载的 {@link UserVip} 校验短信通道权限，避免同一事务内重复查 VIP。 */
+    public void checkChannelPermission(UserVip vip, String channelPrefer) {
+        String ch = normalizeChannelPrefer(channelPrefer);
+        if ("sms".equals(ch) && (vip == null || !vip.isAllowSms())) {
             throw new ForbiddenException(40310, "current plan does not allow sms channel");
         }
     }
 
     /** 统一配额校验（H5 与 API 共享活跃规则总数，按入口来源分别对照 {@code h5_max_sub}/{@code api_max_sub}）。 */
     public void checkQuota(String userId, String entrySource) {
-        UserVip vip = effectiveVip(userId);
-        int cap = "api".equalsIgnoreCase(entrySource) ? vip.getApiMaxSub() : vip.getH5MaxSub();
+        checkQuota(effectiveVip(userId), userId, entrySource);
+    }
+
+    /** 使用已加载的 {@link UserVip} 校验活跃规则配额，避免同一用例重复查 VIP。 */
+    public void checkQuota(UserVip vip, String userId, String entrySource) {
+        int cap = quotaCap(vip, entrySource);
         checkQuotaCap(userId, cap);
+    }
+
+    /** 解析指定来源对应的订阅配额上限。 */
+    public static int quotaCap(UserVip vip, String entrySource) {
+        return "api".equalsIgnoreCase(entrySource) ? vip.getApiMaxSub() : vip.getH5MaxSub();
     }
 
     /** 按指定上限校验活跃规则配额。 */
@@ -195,20 +212,5 @@ public class RuleValidator {
             hydrateEndpoints(rule);
         }
         return rules;
-    }
-
-    private UserVip effectiveVip(String userId) {
-        UserVip p = vipMapper.findByUserId(userId);
-        if (p == null || (p.getExpireTime() != null && !p.getExpireTime().after(new Date()))) {
-            UserVip free = new UserVip();
-            free.setUserId(userId);
-            free.setPlanType("free");
-            free.setH5MaxSub(5);
-            free.setApiMaxSub(20);
-            free.setAllowSms(false);
-            free.setChannelDefault("email");
-            return free;
-        }
-        return p;
     }
 }

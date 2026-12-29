@@ -14,6 +14,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.util.Collection;
 import java.util.List;
@@ -77,9 +79,12 @@ class PrivacyServiceTest {
     }
 
     private void stubDeleteHappyPath() {
-        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq(UID))).thenReturn(1);
-        when(jdbc.queryForList(contains("SELECT username, phone FROM \"user\""), eq(UID)))
-                .thenReturn(List.of(Map.of("username", "Alice", "phone", "13800008000")));
+        stubDeleteHappyPath(BCryptHash.of("rightpass"));
+    }
+
+    private void stubDeleteHappyPath(String passwordHash) {
+        when(jdbc.queryForList(contains("SELECT username, phone, password_hash FROM \"user\""), eq(UID)))
+                .thenReturn(List.of(Map.of("username", "Alice", "phone", "13800008000", "password_hash", passwordHash)));
         when(jdbc.queryForList(contains("SELECT access_key FROM api_developer_config"), eq(UID)))
                 .thenReturn(List.of(Map.of("access_key", "ak_1")));
         when(jdbc.queryForList(contains("FROM alert_rule WHERE user_id = ? AND status = 1"), eq(UID)))
@@ -121,18 +126,25 @@ class PrivacyServiceTest {
     }
 
     @Test
-    void deleteAccountValidatesPasswordAndLeavesOutboxPendingOnNotifyFailure() {
-        when(jdbc.queryForList(contains("SELECT password_hash FROM"), eq(UID)))
-                .thenReturn(List.of(Map.of("password_hash", BCryptHash.of("rightpass"))));
-        assertThrows(BadRequestException.class, () -> svc.deleteAccount(UID, " "));
-        assertThrows(UnauthorizedException.class, () -> svc.deleteAccount(UID, "wrongpass"));
+    void deleteAccountVerifiesBcryptOutsideTxWithSingleUserSelectAndLeavesOutboxPendingOnNotifyFailure() {
+        PlatformTransactionManager tx = Mockito.mock(PlatformTransactionManager.class);
+        when(tx.getTransaction(any())).thenAnswer(inv -> new SimpleTransactionStatus());
+        PrivacyService txSvc = new PrivacyService(jdbc, tokens, vipCache, notify, outboxWriter, false, redis, tx, Runnable::run);
 
         stubDeleteHappyPath();
+        assertThrows(BadRequestException.class, () -> txSvc.deleteAccount(UID, " "));
+        assertThrows(UnauthorizedException.class, () -> txSvc.deleteAccount(UID, "wrongpass"));
+        verify(tx, never()).getTransaction(any());
+
         when(notify.deleteUserData(UID)).thenThrow(new RuntimeException("notify down"));
-        assertDoesNotThrow(() -> svc.deleteAccount(UID, "rightpass"));
+        assertDoesNotThrow(() -> txSvc.deleteAccount(UID, "rightpass"));
+        verify(tx, times(1)).getTransaction(any());
+        verify(jdbc, times(2)).queryForList(contains("SELECT username, phone, password_hash FROM \"user\""), eq(UID));
+        verify(jdbc, never()).queryForObject(contains("COUNT(*)"), eq(Integer.class), anyString());
         verify(outboxWriter, never()).markUserDataDeletePublished(anyString());
 
-        when(jdbc.queryForObject(contains("COUNT(*)"), eq(Integer.class), eq("missing"))).thenReturn(0);
-        assertThrows(NotFoundException.class, () -> svc.deleteAccount("missing"));
+        when(jdbc.queryForList(contains("SELECT username, phone, password_hash FROM \"user\""), eq("missing")))
+                .thenReturn(List.of());
+        assertThrows(NotFoundException.class, () -> txSvc.deleteAccount("missing"));
     }
 }

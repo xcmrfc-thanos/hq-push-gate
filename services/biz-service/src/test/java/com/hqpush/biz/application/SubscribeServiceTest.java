@@ -10,7 +10,6 @@ import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.outbox.OutboxWriter;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
 import com.hqpush.biz.infrastructure.persistence.SymbolMetaMapper;
-import com.hqpush.biz.infrastructure.persistence.UserVipMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -41,9 +40,9 @@ class SubscribeServiceTest {
         commerce = Mockito.mock(CommerceService.class);
         endpointService = Mockito.mock(WebhookEndpointService.class);
         outboxWriter = Mockito.mock(OutboxWriter.class);
-        RuleValidator validator = new RuleValidator(ruleMapper, Mockito.mock(UserVipMapper.class), endpointService, om);
+        RuleValidator validator = new RuleValidator(ruleMapper, commerce, endpointService, om);
         RuleService ruleService = new RuleService(ruleMapper, validator, outboxWriter);
-        subscribe = new SubscribeService(ruleMapper, symbolMeta, commerce, ruleService, validator);
+        subscribe = new SubscribeService(ruleMapper, symbolMeta, ruleService, validator);
     }
 
     private static UserVip plan(String type, int apiMax, boolean allowSms) {

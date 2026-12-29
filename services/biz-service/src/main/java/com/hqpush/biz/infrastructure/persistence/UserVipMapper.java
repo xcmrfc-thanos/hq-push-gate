@@ -26,9 +26,6 @@ public interface UserVipMapper {
     @Select("SELECT " + COLS + " FROM user_vip WHERE user_id = #{userId} FOR UPDATE")
     UserVip findByUserIdForUpdate(@Param("userId") String userId);
 
-    @Select("SELECT COUNT(*) FROM alert_rule WHERE user_id = #{userId} AND status = 1")
-    int countActiveByUser(@Param("userId") String userId);
-
     /** 套餐发放或降级 UPSERT：保留用户已配置的非空 {@code channel_default}。 */
     @Insert("INSERT INTO user_vip (user_id, plan_type, expire_time, h5_max_sub, api_max_sub, allow_sms, channel_default) "
             + "VALUES (#{userId}, #{planType}, #{expireTime}, #{h5MaxSub}, #{apiMaxSub}, #{allowSms}, "

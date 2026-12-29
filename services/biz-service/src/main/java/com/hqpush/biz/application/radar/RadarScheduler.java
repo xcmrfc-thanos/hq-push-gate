@@ -2,83 +2,102 @@ package com.hqpush.biz.application.radar;
 
 import com.hqpush.biz.domain.StrategyRadar;
 import com.hqpush.biz.infrastructure.persistence.StrategyRadarMapper;
-import com.hqpush.biz.infrastructure.redis.DistributedLockTemplate;
 import com.hqpush.rulecore.calendar.MarketCalendar;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * 策略雷达定时调度器：按 {@code next_run_at} 拉取到期雷达，基于 {@link MarketCalendar} 过滤开市窗口并并发派发。
+ * 策略雷达无锁多副本定时调度器：通过 {@code FOR UPDATE SKIP LOCKED} 原子认领到期雷达，
+ * 满批连续排空，并以 JDK 21 虚拟线程 + 有界信号量并发派发（支撑万级活跃雷达）。
  */
 @Component
 public class RadarScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(RadarScheduler.class);
-    private static final String POLL_LOCK_KEY = "lock:radar:poll";
+    static final int BATCH_LIMIT = 200;
+    static final int DEFAULT_CONCURRENCY = 32;
+    private static final int MAX_DRAIN_BATCHES = 200;
 
     private final StrategyRadarMapper mapper;
     private final RadarExecutionService executionService;
-    private final DistributedLockTemplate lockTemplate;
     private final boolean schedulerEnabled;
-    private final ExecutorService radarPool = Executors.newFixedThreadPool(4, r -> {
-        Thread t = new Thread(r, "radar-eval");
-        t.setDaemon(true);
-        return t;
-    });
+    private final Semaphore concurrencyGate;
+    private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
+
+    @Autowired
+    public RadarScheduler(StrategyRadarMapper mapper,
+                          RadarExecutionService executionService,
+                          @Value("${hq.radar.enabled:true}") boolean schedulerEnabled,
+                          @Value("${hq.radar.concurrency:32}") int maxConcurrency) {
+        this.mapper = mapper;
+        this.executionService = executionService;
+        this.schedulerEnabled = schedulerEnabled;
+        this.concurrencyGate = new Semaphore(Math.max(1, maxConcurrency));
+    }
 
     public RadarScheduler(StrategyRadarMapper mapper,
                           RadarExecutionService executionService,
-                          DistributedLockTemplate lockTemplate,
-                          @Value("${hq.radar.enabled:true}") boolean schedulerEnabled) {
-        this.mapper = mapper;
-        this.executionService = executionService;
-        this.lockTemplate = lockTemplate;
-        this.schedulerEnabled = schedulerEnabled;
+                          boolean schedulerEnabled) {
+        this(mapper, executionService, schedulerEnabled, DEFAULT_CONCURRENCY);
     }
 
-    @Scheduled(fixedDelayString = "${hq.radar.poll-ms:30000}")
+    @Scheduled(fixedDelayString = "${hq.radar.poll-ms:2000}")
     public void pollDueRadars() {
         if (!schedulerEnabled) {
             return;
         }
-        if (lockTemplate != null) {
-            lockTemplate.executeScheduled(POLL_LOCK_KEY, Duration.ofSeconds(50), "radar.pollDueRadars", this::runBatch);
-        } else {
-            runBatch();
+        for (int batchIdx = 0; batchIdx < MAX_DRAIN_BATCHES && !Thread.currentThread().isInterrupted(); batchIdx++) {
+            List<StrategyRadar> claimed;
+            try {
+                claimed = mapper.claimDueActive(BATCH_LIMIT);
+            } catch (Exception e) {
+                log.debug("claimDueActive radars skipped: {}", e.getMessage());
+                return;
+            }
+            if (claimed == null || claimed.isEmpty()) {
+                return;
+            }
+            dispatchBatch(claimed);
+            if (claimed.size() < BATCH_LIMIT) {
+                return;
+            }
         }
     }
 
-    private void runBatch() {
-        List<StrategyRadar> active;
-        try {
-            active = mapper.listDueActive(200);
-        } catch (Exception e) {
-            log.debug("listDueActive radars skipped: {}", e.getMessage());
-            return;
-        }
-        List<Future<?>> tasks = new ArrayList<>();
-        for (StrategyRadar r : active) {
+    private void dispatchBatch(List<StrategyRadar> batch) {
+        List<Future<?>> tasks = new ArrayList<>(batch.size());
+        for (StrategyRadar r : batch) {
             if (r.isTradingHoursOnly() && !MarketCalendar.isTradingHours(r.getMarket())) {
                 continue;
             }
-            tasks.add(radarPool.submit(() -> {
+            tasks.add(virtualExecutor.submit(() -> {
+                boolean acquired = false;
                 try {
+                    concurrencyGate.acquire();
+                    acquired = true;
                     executionService.evaluate(r, false);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
                 } catch (Exception e) {
                     log.warn("evaluate radar {} failed: {}", r.getId(), e.getMessage());
+                } finally {
+                    if (acquired) {
+                        concurrencyGate.release();
+                    }
                 }
             }));
         }
@@ -119,13 +138,13 @@ public class RadarScheduler {
 
     @PreDestroy
     public void shutdown() {
-        radarPool.shutdown();
+        virtualExecutor.shutdown();
         try {
-            if (!radarPool.awaitTermination(10, TimeUnit.SECONDS)) {
-                radarPool.shutdownNow();
+            if (!virtualExecutor.awaitTermination(10, TimeUnit.SECONDS)) {
+                virtualExecutor.shutdownNow();
             }
         } catch (InterruptedException e) {
-            radarPool.shutdownNow();
+            virtualExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         }
     }

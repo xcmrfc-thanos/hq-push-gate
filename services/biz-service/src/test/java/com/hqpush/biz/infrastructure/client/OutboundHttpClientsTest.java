@@ -183,12 +183,13 @@ class OutboundHttpClientsTest {
         assertTrue(elapsedMs < 3_000, "notify proxy read timeout should abort promptly, elapsed=" + elapsedMs + "ms");
 
         ClickHouseConfig cfg = new ClickHouseConfig();
-        RestClient ck = cfg.ckRestClient(baseUrl(), "hqpush", "secret");
+        HttpClient shared = cfg.sharedHttpClient();
+        RestClient ck = cfg.ckRestClient(shared, baseUrl(), "hqpush", "secret");
         assertEquals("{\"status\":\"ok\"}", ck.get().uri("/ok").retrieve().body(String.class));
         assertNotNull(seenAuth.get());
         assertTrue(seenAuth.get().startsWith("Basic "));
 
-        RestClient gw = cfg.gatewayRestClient(baseUrl());
+        RestClient gw = cfg.gatewayRestClient(shared, baseUrl());
         assertEquals("{\"status\":\"ok\"}", gw.get().uri("/ok").retrieve().body(String.class));
     }
 

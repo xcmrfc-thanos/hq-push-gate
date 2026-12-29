@@ -13,10 +13,15 @@ spring:
     url: jdbc:postgresql://${HQ_PG_HOST:127.0.0.1}:${HQ_PG_PORT:23001}/${HQ_PG_DB:hqpush}?stringtype=unspecified
     username: ${HQ_PG_USER:hqpush}
     password: ${HQ_PG_PASSWORD:hqpush}
+    hikari:
+      maximum-pool-size: ${HQ_PG_POOL_MAX:20}
+      connection-timeout: ${HQ_PG_CONN_TIMEOUT_MS:5000}
+      max-lifetime: ${HQ_PG_MAX_LIFETIME_MS:1800000}
   data:
     redis:
       host: ${HQ_REDIS_HOST:127.0.0.1}
       port: ${HQ_REDIS_PORT:23002}
+      timeout: ${HQ_REDIS_TIMEOUT:2s}
 
 mybatis:
   configuration:
@@ -59,7 +64,8 @@ hq:
     url: ${HQ_AI_URL:http://127.0.0.1:23041}
   radar:
     enabled: ${HQ_RADAR_ENABLED:true}
-    poll-ms: ${HQ_RADAR_POLL_MS:30000}
+    poll-ms: ${HQ_RADAR_POLL_MS:2000}
+    concurrency: ${HQ_RADAR_CONCURRENCY:32}
   internal:
     token: ${HQ_INTERNAL_TOKEN:dev-internal-token}
     previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:}

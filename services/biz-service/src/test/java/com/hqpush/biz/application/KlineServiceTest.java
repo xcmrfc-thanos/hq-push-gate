@@ -80,12 +80,24 @@ class KlineServiceTest {
         return URLDecoder.decode(m.group(1), StandardCharsets.UTF_8);
     }
 
+    private static String decodedQuerySql(String rawQuery) {
+        if (rawQuery == null) {
+            return "";
+        }
+        Matcher m = Pattern.compile("(?:^|&)query=([^&]*)").matcher(rawQuery);
+        return m.find() ? URLDecoder.decode(m.group(1), StandardCharsets.UTF_8) : "";
+    }
+
     @Test
-    void latestModeUsesBoundedLookbackWindowAndCaches() throws Exception {
+    void latestModeUsesBoundedLookbackWindowAndGroupByArgMaxWithoutRowNumber() throws Exception {
         when(ops.get(anyString())).thenReturn(null);
         List<Map<String, Object>> bars = service.klines("A_SHARE", "600519", 1, null, null, 1);
         assertEquals(1, bars.size());
         assertEquals(1, queries.size(), "sufficient first window must not expand to full scan");
+        String sql = decodedQuerySql(queries.get(0));
+        assertTrue(sql.contains("GROUP BY begin_ts"), sql);
+        assertTrue(sql.contains("argMax(close, ingest_version)"), sql);
+        assertFalse(sql.contains("row_number()"), sql);
         long lo = Long.parseLong(param(queries.get(0), "lo"));
         long hi = Long.parseLong(param(queries.get(0), "hi"));
         long now = System.currentTimeMillis();
@@ -96,11 +108,28 @@ class KlineServiceTest {
     }
 
     @Test
-    void rollupLatestModeUsesBoundedWindow() throws Exception {
+    void dailyPeriodQueriesStockDailyDirectly() throws Exception {
+        when(ops.get(anyString())).thenReturn(null);
+        List<Map<String, Object>> bars = service.klines("A_SHARE", "600519", 1440, null, null, 30);
+        assertEquals(1, bars.size());
+        assertEquals(1, queries.size());
+        String sql = decodedQuerySql(queries.get(0));
+        assertTrue(sql.contains("FROM stock_daily"), sql);
+        assertTrue(sql.contains("GROUP BY date"), sql);
+        assertTrue(sql.contains("argMax(open, ingest_version)"), sql);
+        assertFalse(sql.contains("kline_local"), sql);
+        assertFalse(sql.contains("row_number()"), sql);
+    }
+
+    @Test
+    void rollupLatestModeUsesBoundedWindowAndNoRowNumber() throws Exception {
         when(ops.get(anyString())).thenReturn(null);
         List<Map<String, Object>> bars = service.klines("A_SHARE", "600519", 15, null, null, 1);
         assertEquals(1, bars.size());
         assertEquals(1, queries.size());
+        String sql = decodedQuerySql(queries.get(0));
+        assertTrue(sql.contains("GROUP BY begin_ts"), sql);
+        assertFalse(sql.contains("row_number()"), sql);
         assertNotNull(param(queries.get(0), "bkt"));
         assertTrue(Long.parseLong(param(queries.get(0), "lo")) > 0);
     }

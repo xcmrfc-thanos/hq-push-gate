@@ -28,6 +28,12 @@ public class TurnstileCaptchaVerifier implements CaptchaVerifier {
     private final ObjectMapper mapper;
 
     public TurnstileCaptchaVerifier(String secret, String verifyUrl, long timeoutMs, ObjectMapper mapper) {
+        this(OutboundHttpClients.newHttpClient(Duration.ofMillis(Math.max(500L, timeoutMs))),
+                secret, verifyUrl, timeoutMs, mapper);
+    }
+
+    public TurnstileCaptchaVerifier(HttpClient httpClient, String secret, String verifyUrl,
+                                    long timeoutMs, ObjectMapper mapper) {
         if (secret == null || secret.isBlank()) {
             throw new IllegalArgumentException("turnstile secret required");
         }
@@ -35,7 +41,7 @@ public class TurnstileCaptchaVerifier implements CaptchaVerifier {
         this.verifyUri = URI.create(
                 verifyUrl == null || verifyUrl.isBlank() ? DEFAULT_VERIFY_URL : verifyUrl.trim());
         this.timeout = Duration.ofMillis(Math.max(500L, timeoutMs));
-        this.http = HttpClient.newBuilder().connectTimeout(this.timeout).build();
+        this.http = Objects.requireNonNull(httpClient, "httpClient");
         this.mapper = Objects.requireNonNull(mapper, "objectMapper");
     }
 

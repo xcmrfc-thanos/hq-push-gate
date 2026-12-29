@@ -1,6 +1,7 @@
 package com.hqpush.biz.infrastructure.redis;
 
 import com.hqpush.biz.domain.StrategyRadar;
+import com.hqpush.biz.infrastructure.persistence.PgArrays;
 import com.hqpush.biz.infrastructure.persistence.StrategyRadarMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -86,7 +87,7 @@ public class RadarCooldownStore {
         }
         try {
             List<String> hit = mapper.recentCoolingSymbols(
-                    radar.getId(), eventType, toPgArray(symbols), radar.getCooldownSec());
+                    radar.getId(), eventType, PgArrays.toTextArray(symbols), radar.getCooldownSec());
             return hit == null ? Set.of() : new LinkedHashSet<>(hit);
         } catch (Exception e) {
             log.debug("PG batch cooldown check failed radar={}: {}", radar.getId(), e.getMessage());
@@ -139,17 +140,5 @@ public class RadarCooldownStore {
             }
         }
         return new ArrayList<>(symbols);
-    }
-
-    static String toPgArray(List<String> values) {
-        StringBuilder sb = new StringBuilder("{");
-        for (int i = 0; i < values.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            String v = values.get(i).replace("\\", "\\\\").replace("\"", "\\\"");
-            sb.append('"').append(v).append('"');
-        }
-        return sb.append('}').toString();
     }
 }

@@ -51,6 +51,5 @@ class SecretBoxTest {
         assertThrows(IllegalStateException.class, () -> new SecretBox("noequals"));
         assertThrows(IllegalStateException.class, () -> new SecretBox("k1=deadbeef"));
         assertEquals(64, SecretBox.sha256Hex("hello".getBytes(StandardCharsets.UTF_8)).length());
-        assertEquals("abc***7890", SecretBox.mask("abcdef1234567890"));
     }
 }

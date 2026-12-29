@@ -3,6 +3,7 @@ package com.hqpush.biz.infrastructure.security;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtParser;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 
@@ -25,6 +26,7 @@ public final class JwtKeyRing {
     public static final String DEFAULT_PREVIOUS_KEY_ID = "k0";
 
     private final Map<String, SecretKey> keys = new LinkedHashMap<>();
+    private final Map<String, JwtParser> parsers = new LinkedHashMap<>();
     private final ObjectMapper objectMapper;
 
     public JwtKeyRing(String keysSpec, String secret, String keyId,
@@ -46,7 +48,9 @@ public final class JwtKeyRing {
                 throw new IllegalStateException(
                         "prod requires strong JWT secret >= 32 bytes (kid=" + kid + ")");
             }
-            keys.put(kid, Keys.hmacShaKeyFor(pad(s.getBytes(StandardCharsets.UTF_8), 32)));
+            SecretKey key = Keys.hmacShaKeyFor(pad(s.getBytes(StandardCharsets.UTF_8), 32));
+            keys.put(kid, key);
+            parsers.put(kid, Jwts.parser().verifyWith(key).build());
         }
     }
 
@@ -95,17 +99,17 @@ public final class JwtKeyRing {
         return keys.values().iterator().next();
     }
 
-    /** 强制按 JWS Header 中的 {@code kid} 精确定位密钥验签；缺失或未知 {@code kid} 直接拒绝。 */
+    /** 强制按 JWS Header 中的 {@code kid} 精确定位预构建 {@link JwtParser} 验签；缺失或未知 {@code kid} 直接拒绝。 */
     public Claims parse(String token) {
         String kid = extractKid(token);
         if (kid == null || kid.isBlank()) {
             throw new IllegalArgumentException("missing jwt kid");
         }
-        SecretKey key = keys.get(kid);
-        if (key == null) {
+        JwtParser parser = parsers.get(kid);
+        if (parser == null) {
             throw new IllegalArgumentException("unknown jwt kid: " + kid);
         }
-        return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
+        return parser.parseSignedClaims(token).getPayload();
     }
 
     private String extractKid(String token) {

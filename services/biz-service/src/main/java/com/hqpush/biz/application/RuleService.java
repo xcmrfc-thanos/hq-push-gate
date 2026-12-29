@@ -2,22 +2,28 @@ package com.hqpush.biz.application;
 
 import com.hqpush.biz.application.exception.BadRequestException;
 import com.hqpush.biz.application.exception.NotFoundException;
+import com.hqpush.biz.application.exception.QuotaExceededException;
 import com.hqpush.biz.domain.AlertRule;
+import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.infrastructure.outbox.OutboxWriter;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
+import com.hqpush.biz.infrastructure.persistence.PgArrays;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 
 /**
  * 预警规则生命周期服务：CRUD、批量启停与事务发件箱（{@link OutboxWriter}）同步写入。
  *
- * <p>条件与配额校验委托 {@link RuleValidator}，即时试算由 {@link RuleDryRunService} 承载。</p>
+ * <p>条件与配额校验委托 {@link RuleValidator}，即时试算由 {@link RuleDryRunService} 承载；
+ * {@link #batchUpdateStatus} 合并为单次用户行锁、单次 VIP/活跃计数加载与批量 SELECT/UPDATE/Outbox INSERT。</p>
  */
 @Service
 public class RuleService {
@@ -51,10 +57,11 @@ public class RuleService {
     @Transactional
     public AlertRule create(String userId, AlertRule in) {
         validator.validateRule(in);
-        validator.checkChannelPermission(userId, in.getChannelPrefer());
+        UserVip vip = validator.effectiveVip(userId);
+        validator.checkChannelPermission(vip, in.getChannelPrefer());
         validator.normalizeEndpoints(userId, in);
         mapper.lockUser(userId);
-        validator.checkQuota(userId, "h5");
+        validator.checkQuota(vip, userId, "h5");
         in.setUserId(userId);
         if (in.getCooldownSec() <= 0) {
             in.setCooldownSec(60);
@@ -142,6 +149,7 @@ public class RuleService {
         return validator.hydrateEndpoints(cur);
     }
 
+    /** 批量启停规则：1 次用户行锁 + 1 次批量查询 + 1 次 VIP/活跃数校验 + 1 次批量更新 + 1 次批量 Outbox 写入。 */
     @Transactional
     public List<AlertRule> batchUpdateStatus(String userId, List<String> ids, int status) {
         if (status != 0 && status != 1) {
@@ -164,9 +172,61 @@ public class RuleService {
             }
             unique.add(trimmed);
         }
-        List<AlertRule> out = new ArrayList<>(unique.size());
-        for (String id : unique) {
-            out.add(updateStatus(userId, id, status));
+        List<String> orderedIds = new ArrayList<>(unique);
+        String pgIds = PgArrays.toTextArray(orderedIds);
+
+        mapper.lockUser(userId);
+        List<AlertRule> found = mapper.findByIdsAndUser(userId, pgIds);
+        List<AlertRule> orderedExisting = reorderOrThrow(orderedIds, found);
+
+        if (status == 1) {
+            boolean needsActivation = false;
+            for (AlertRule cur : orderedExisting) {
+                if (cur.getStatus() == 0) {
+                    needsActivation = true;
+                    break;
+                }
+            }
+            if (needsActivation) {
+                UserVip vip = validator.effectiveVip(userId);
+                int projectedActive = mapper.countActiveByUser(userId);
+                for (AlertRule cur : orderedExisting) {
+                    if (cur.getStatus() == 0) {
+                        String source = (cur.getSource() == null || cur.getSource().isBlank())
+                                ? "h5" : cur.getSource().trim().toLowerCase(Locale.ROOT);
+                        int cap = RuleValidator.quotaCap(vip, source);
+                        if (projectedActive + 1 > cap) {
+                            throw new QuotaExceededException("subscription quota exceeded");
+                        }
+                        projectedActive++;
+                    }
+                }
+            }
+        }
+
+        List<AlertRule> updatedRows = mapper.batchUpdateStatus(userId, pgIds, status);
+        List<AlertRule> orderedUpdated = reorderOrThrow(orderedIds, updatedRows);
+        outboxWriter.writeRuleStatusBatch(orderedUpdated, status == 1);
+        return validator.hydrateEndpoints(orderedUpdated);
+    }
+
+    private static List<AlertRule> reorderOrThrow(List<String> orderedIds, List<AlertRule> rows) {
+        if (rows == null || rows.size() != orderedIds.size()) {
+            throw new NotFoundException("rule not found");
+        }
+        Map<String, AlertRule> byId = new HashMap<>(rows.size() * 2);
+        for (AlertRule r : rows) {
+            if (r != null && r.getId() != null) {
+                byId.put(r.getId(), r);
+            }
+        }
+        List<AlertRule> out = new ArrayList<>(orderedIds.size());
+        for (String id : orderedIds) {
+            AlertRule r = byId.get(id);
+            if (r == null) {
+                throw new NotFoundException("rule not found");
+            }
+            out.add(r);
         }
         return out;
     }

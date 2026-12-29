@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.util.Date;
+import java.util.List;
 
 /**
  * 用户套餐 Redis 缓存（与 ws-gateway 权益复核器共享 {@code user_vip:{uid}} 主键格式）。
@@ -44,31 +45,19 @@ public class VipCache {
         };
     }
 
-    /** 读取主缓存套餐类型；过期自动折算为 {@code free}，缺失或损坏返回 {@code null}。 */
-    public String planType(String userId) {
-        String v = redis.opsForValue().get(PREFIX + userId);
-        if (v == null || v.isEmpty()) {
-            return null;
-        }
-        ParsedPrimary parsed = parsePrimary(v);
-        if (parsed == null) {
-            return null;
-        }
-        return parsed.effectivePlanType();
-    }
-
-    /** 读取完整套餐快照；主键或元数据缺失时返回 {@code null} 以触发回源刷新。 */
+    /** 读取完整套餐快照（单次 {@code MGET} 合并主键与元数据 RTT）；缺失或损坏时返回 {@code null} 触发回源刷新。 */
     public CachedVip get(String userId) {
-        String v = redis.opsForValue().get(PREFIX + userId);
-        if (v == null || v.isEmpty()) {
+        List<String> vals = redis.opsForValue().multiGet(List.of(PREFIX + userId, META_PREFIX + userId));
+        if (vals == null || vals.size() < 2) {
+            return null;
+        }
+        String v = vals.get(0);
+        String meta = vals.get(1);
+        if (v == null || v.isEmpty() || meta == null || meta.isBlank()) {
             return null;
         }
         ParsedPrimary parsed = parsePrimary(v);
         if (parsed == null) {
-            return null;
-        }
-        String meta = redis.opsForValue().get(META_PREFIX + userId);
-        if (meta == null || meta.isBlank()) {
             return null;
         }
         String channel = "email";

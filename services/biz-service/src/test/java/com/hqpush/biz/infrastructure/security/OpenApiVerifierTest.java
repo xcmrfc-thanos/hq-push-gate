@@ -4,6 +4,7 @@ import com.hqpush.biz.application.exception.OpenApiException;
 import com.hqpush.biz.domain.DeveloperConfig;
 import com.hqpush.biz.infrastructure.persistence.DeveloperMapper;
 import com.hqpush.biz.infrastructure.persistence.UsageMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +18,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -32,6 +34,7 @@ class OpenApiVerifierTest {
     private DeveloperMapper devs;
     private StringRedisTemplate redis;
     private ValueOperations<String, String> valueOps;
+    private UsageMapper usageMapper;
     private SecretBox secretBox;
     private OpenApiVerifier verifier;
 
@@ -41,16 +44,24 @@ class OpenApiVerifierTest {
         devs = Mockito.mock(DeveloperMapper.class);
         redis = Mockito.mock(StringRedisTemplate.class);
         valueOps = Mockito.mock(ValueOperations.class);
+        usageMapper = Mockito.mock(UsageMapper.class);
         when(redis.opsForValue()).thenReturn(valueOps);
         when(valueOps.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
         secretBox = new SecretBox("k1=" + TEST_KEY);
-        verifier = new OpenApiVerifier(devs, redis, Mockito.mock(UsageMapper.class), secretBox);
+        verifier = new OpenApiVerifier(devs, redis, usageMapper, secretBox);
 
         DeveloperConfig dev = new DeveloperConfig();
         dev.setUserId("01900000-0000-7000-8000-000000000007");
         dev.setAccessKey(AK);
         dev.setAppSecret(secretBox.encrypt(PLAIN_SECRET));
         when(devs.findByAccessKey(AK)).thenReturn(dev);
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (verifier != null) {
+            verifier.shutdown();
+        }
     }
 
     @Test
@@ -113,6 +124,34 @@ class OpenApiVerifierTest {
         OpenApiException replay = assertThrows(OpenApiException.class, () ->
                 verifier.verify("GET", "/open/v1/developer/config", "", "", AK, ts, "n4", goodSig));
         assertEquals(40106, replay.getCode());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void cachesDeveloperConfigAndFlushesUsageInBatchesOnShutdown() {
+        String ts = String.valueOf(System.currentTimeMillis());
+        String sig1 = hmac(PLAIN_SECRET, OpenApiVerifier.stringToSign(
+                "GET", "/open/v1/developer/config", "", ts, "c1", ""));
+        String sig2 = hmac(PLAIN_SECRET, OpenApiVerifier.stringToSign(
+                "GET", "/open/v1/developer/config", "", ts, "c2", ""));
+        verifier.verify("GET", "/open/v1/developer/config", "", "", AK, ts, "c1", sig1);
+        verifier.verify("GET", "/open/v1/developer/config", "", "", AK, ts, "c2", sig2);
+        verify(devs, times(1)).findByAccessKey(AK);
+
+        verifier.invalidateDeveloperCache(AK);
+        String sig3 = hmac(PLAIN_SECRET, OpenApiVerifier.stringToSign(
+                "GET", "/open/v1/developer/config", "", ts, "c3", ""));
+        verifier.verify("GET", "/open/v1/developer/config", "", "", AK, ts, "c3", sig3);
+        verify(devs, times(2)).findByAccessKey(AK);
+
+        verifier.recordUsage(AK, "/open/v1/a", 200, 12);
+        verifier.recordUsage(AK, "/open/v1/b", 401, 5);
+        verifier.shutdown();
+        ArgumentCaptor<List<UsageMapper.UsageEntry>> cap = ArgumentCaptor.forClass(List.class);
+        verify(usageMapper, atLeastOnce()).insertBatch(cap.capture());
+        int total = cap.getAllValues().stream().mapToInt(List::size).sum();
+        assertEquals(2, total);
+        verify(usageMapper, never()).insert(anyString(), anyString(), anyInt(), anyInt());
     }
 
     private static String hmac(String secret, String data) {

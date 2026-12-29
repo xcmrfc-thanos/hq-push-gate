@@ -36,6 +36,7 @@ class TokenServiceTest {
         ops = Mockito.mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(ops);
         when(redis.hasKey(anyString())).thenReturn(false);
+        when(redis.countExistingKeys(anyCollection())).thenReturn(0L);
         tokens = new TokenService(SECRET, "k1", "", "", "k0", "hqweb-key", "dev", redis, new ObjectMapper());
     }
 
@@ -62,7 +63,6 @@ class TokenServiceTest {
                 .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
                 .compact();
         assertThrows(IllegalArgumentException.class, () -> tokens.rotateRefresh(noFid));
-        assertThrows(IllegalArgumentException.class, () -> tokens.verifyRefresh(noFid));
 
         String oldRefresh = tokens.issueRefresh(UID);
         String payload = new String(Base64.getUrlDecoder().decode(oldRefresh.split("\\.")[1]));
@@ -78,12 +78,16 @@ class TokenServiceTest {
     }
 
     @Test
-    void tombstonesInvalidateAccessAndRefresh() {
+    void tombstonesInvalidateAccessAndRefreshUsingSingleCountExistingKeysRtt() {
         String access = tokens.issueAccess(UID);
         String refresh = tokens.issueRefresh(UID);
         assertEquals(UID, tokens.verify(access, "access"));
+        verify(redis, times(1)).countExistingKeys(argThat(keys -> keys.size() == 3
+                && keys.contains("auth:deleted:" + UID)
+                && keys.contains("auth:disabled:" + UID)));
+        verify(redis, never()).hasKey(anyString());
 
-        when(redis.hasKey("auth:disabled:" + UID)).thenReturn(true);
+        when(redis.countExistingKeys(argThat(keys -> keys.contains("auth:disabled:" + UID)))).thenReturn(1L);
         assertThrows(IllegalArgumentException.class, () -> tokens.verify(access, "access"));
         assertThrows(IllegalArgumentException.class, () -> tokens.rotateRefresh(refresh));
 

@@ -131,4 +131,28 @@ class CommerceServiceTest {
         verify(cache, never()).set(eq("u-renewed"), anyString(), any(), anyString());
         verify(audit, times(1)).insert(eq("scheduler"), eq("expire_downgrade"), eq("user"), eq("u-expired"), anyString());
     }
+
+    @Test
+    void expireOverdueLoopsFullBatchesUntilUnder200() {
+        UserVipMapper vip = Mockito.mock(UserVipMapper.class);
+        VipCache cache = Mockito.mock(VipCache.class);
+        AuditMapper audit = Mockito.mock(AuditMapper.class);
+        List<String> fullBatch = java.util.stream.IntStream.range(0, 200).mapToObj(i -> "u-" + i).toList();
+        List<String> tailBatch = List.of("u-200", "u-201");
+        when(vip.findExpired(any(Date.class))).thenReturn(fullBatch).thenReturn(tailBatch);
+        when(vip.findByUserIdForUpdate(anyString())).thenAnswer(inv -> {
+            UserVip row = new UserVip();
+            row.setUserId(inv.getArgument(0));
+            row.setPlanType("vip1");
+            row.setChannelDefault("email");
+            row.setExpireTime(new Date(System.currentTimeMillis() - 60_000L));
+            return row;
+        });
+
+        CommerceService svc = new CommerceService(
+                vip, Mockito.mock(UserMapper.class), audit, cache, Mockito.mock(RateLimiter.class), null);
+        assertEquals(202, svc.expireOverdue());
+        verify(vip, times(2)).findExpired(any(Date.class));
+        verify(vip, times(202)).upsert(any(UserVip.class));
+    }
 }

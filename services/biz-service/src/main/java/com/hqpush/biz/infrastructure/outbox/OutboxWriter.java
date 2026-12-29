@@ -7,6 +7,9 @@ import com.hqpush.biz.domain.OutboxEvent;
 import com.hqpush.biz.infrastructure.persistence.OutboxMapper;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 强类型事务发件箱写入器（Unit-of-Work 伴随写入），统一承载
  * {@code RULE_UPSERT}、{@code RULE_DELETE} 与 {@code USER_DATA_DELETE} 三类事件。
@@ -38,6 +41,20 @@ public class OutboxWriter {
         return writeRuleEvent(rule, EVENT_RULE_DELETE, "DELETE");
     }
 
+    /** 批量写入规则启停 Outbox 事件（单次批量 INSERT，须在业务事务内调用）。 */
+    public int writeRuleStatusBatch(List<AlertRule> rules, boolean active) {
+        if (rules == null || rules.isEmpty()) {
+            return 0;
+        }
+        String eventType = active ? EVENT_RULE_UPSERT : EVENT_RULE_DELETE;
+        String op = active ? "UPSERT" : "DELETE";
+        List<OutboxEvent> events = new ArrayList<>(rules.size());
+        for (AlertRule rule : rules) {
+            events.add(buildRuleEvent(rule, eventType, op));
+        }
+        return outboxMapper.insertBatch(events);
+    }
+
     /** 写入账号注销跨服务补偿事件（须在本地删除事务内调用）。 */
     public int writeUserDataDelete(String userId) {
         ObjectNode payload = objectMapper.createObjectNode().put("user_id", userId);
@@ -60,6 +77,10 @@ public class OutboxWriter {
     }
 
     private int writeRuleEvent(AlertRule rule, String eventType, String op) {
+        return outboxMapper.insert(buildRuleEvent(rule, eventType, op));
+    }
+
+    private OutboxEvent buildRuleEvent(AlertRule rule, String eventType, String op) {
         ObjectNode payload = objectMapper.createObjectNode()
                 .put("ruleId", rule.getId())
                 .put("version", rule.getVersion())
@@ -78,6 +99,6 @@ public class OutboxWriter {
         event.setEventType(eventType);
         event.setEventKey("rule:" + rule.getId() + ":v" + rule.getVersion());
         event.setPayload(payload.toString());
-        return outboxMapper.insert(event);
+        return event;
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.net.http.HttpClient;
 import java.util.Locale;
 
 /**
@@ -25,6 +26,7 @@ public class CaptchaConfig {
             @Value("${hq.captcha.turnstile-secret:}") String secret,
             @Value("${hq.captcha.verify-url:" + TurnstileCaptchaVerifier.DEFAULT_VERIFY_URL + "}") String verifyUrl,
             @Value("${hq.captcha.timeout-ms:3000}") long timeoutMs,
+            HttpClient sharedHttpClient,
             ObjectMapper objectMapper) {
         String p = provider == null ? "" : provider.trim().toLowerCase(Locale.ROOT);
         boolean prod = "prod".equals(profile);
@@ -38,7 +40,7 @@ public class CaptchaConfig {
             if (secret == null || secret.isBlank() || secret.startsWith("dev-")) {
                 throw new IllegalStateException("turnstile provider requires non-dev HQ_TURNSTILE_SECRET");
             }
-            return new TurnstileCaptchaVerifier(secret, verifyUrl, timeoutMs, objectMapper);
+            return new TurnstileCaptchaVerifier(sharedHttpClient, secret, verifyUrl, timeoutMs, objectMapper);
         }
         throw new IllegalStateException("unsupported captcha provider: " + provider);
     }

@@ -10,8 +10,7 @@ import java.util.Objects;
  * 基于 JDK 21 原生 {@link HttpClient} 的出站 HTTP 工厂。
  *
  * <p>默认启用 HTTP/2（自动协商降级 HTTP/1.1）、连接复用池、禁用出站自动重定向，
- * 并显式配置连接与读取超时；相比 {@code HttpURLConnection} 支持真实线程中断与
- * {@code Future.cancel(true)} 取消，避免慢下游阻塞 {@code radarPool} 等有界线程池。</p>
+ * 并显式配置连接与读取超时；支持全局复用单个共享 {@link HttpClient} Bean 以减少 selector 线程与连接池开销。</p>
  */
 public final class OutboundHttpClients {
 
@@ -28,12 +27,18 @@ public final class OutboundHttpClients {
                 .build();
     }
 
-    /** 构造带显式连接超时与读取超时的 {@link JdkClientHttpRequestFactory}。 */
-    public static JdkClientHttpRequestFactory requestFactory(Duration connectTimeout, Duration readTimeout) {
+    /** 复用共享 {@link HttpClient} 构造带显式读取超时的 {@link JdkClientHttpRequestFactory}。 */
+    public static JdkClientHttpRequestFactory requestFactory(HttpClient sharedClient, Duration readTimeout) {
+        Objects.requireNonNull(sharedClient, "sharedClient");
         validatePositive(readTimeout, "readTimeout");
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(newHttpClient(connectTimeout));
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(sharedClient);
         factory.setReadTimeout(readTimeout);
         return factory;
+    }
+
+    /** 构造带显式连接超时与读取超时的 {@link JdkClientHttpRequestFactory}（供独立单测使用）。 */
+    public static JdkClientHttpRequestFactory requestFactory(Duration connectTimeout, Duration readTimeout) {
+        return requestFactory(newHttpClient(connectTimeout), readTimeout);
     }
 
     private static void validatePositive(Duration duration, String name) {

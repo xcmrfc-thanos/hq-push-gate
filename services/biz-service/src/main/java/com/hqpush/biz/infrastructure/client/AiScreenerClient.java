@@ -6,6 +6,7 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,18 +19,21 @@ import java.util.Map;
 @Component
 public class AiScreenerClient {
 
-    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(10);
 
     private final RestClient client;
 
     @Autowired
-    public AiScreenerClient(@Value("${hq.ai.url:http://127.0.0.1:23041}") String aiUrl) {
-        this(aiUrl, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+    public AiScreenerClient(HttpClient sharedHttpClient,
+                            @Value("${hq.ai.url:http://127.0.0.1:23041}") String aiUrl) {
+        this(aiUrl, OutboundHttpClients.requestFactory(sharedHttpClient, DEFAULT_READ_TIMEOUT));
     }
 
     AiScreenerClient(String aiUrl, Duration connectTimeout, Duration readTimeout) {
-        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
+        this(aiUrl, OutboundHttpClients.requestFactory(connectTimeout, readTimeout));
+    }
+
+    private AiScreenerClient(String aiUrl, JdkClientHttpRequestFactory rf) {
         this.client = RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(aiUrl)

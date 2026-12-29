@@ -42,13 +42,18 @@ public interface StrategyRadarMapper {
     StrategyRadar findById(@Param("id") String id);
 
     /**
-     * 按 {@code next_run_at} 索引优先拉取到期且处于开市窗口的活跃雷达。
+     * 多副本原子认领到期且处于开市窗口的活跃雷达（{@code FOR UPDATE SKIP LOCKED} + 预推 {@code next_run_at}）。
      */
-    @Select("SELECT " + COLS + " FROM strategy_radar "
+    @Select("UPDATE strategy_radar SET next_run_at = NOW() + make_interval(secs => interval_sec) "
+            + "WHERE id IN ("
+            + "SELECT id FROM strategy_radar "
             + "WHERE status = 1 AND (next_run_at IS NULL OR next_run_at <= NOW()) "
             + "AND (" + MarketCalendar.OPEN_MARKET_SQL + ") "
-            + "ORDER BY next_run_at ASC NULLS FIRST, id ASC LIMIT #{limit}")
-    List<StrategyRadar> listDueActive(@Param("limit") int limit);
+            + "ORDER BY next_run_at ASC NULLS FIRST, id ASC "
+            + "FOR UPDATE SKIP LOCKED LIMIT #{limit}"
+            + ") RETURNING " + COLS)
+    @Options(flushCache = Options.FlushCachePolicy.TRUE, useCache = false)
+    List<StrategyRadar> claimDueActive(@Param("limit") int limit);
 
     @Select("SELECT DISTINCT elem->>'symbol' FROM radar_trigger_log l, "
             + "LATERAL jsonb_array_elements(l.symbols_json) AS elem "

@@ -9,6 +9,7 @@ import com.hqpush.biz.application.exception.QuotaExceededException;
 import com.hqpush.biz.application.exception.SecretStorageUnavailableException;
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.client.AlertProxyService;
+import com.hqpush.biz.infrastructure.persistence.PgArrays;
 import com.hqpush.biz.infrastructure.persistence.WebhookEndpointMapper;
 import com.hqpush.biz.infrastructure.security.SafeUrlValidator;
 import com.hqpush.biz.infrastructure.security.SecretBox;
@@ -85,7 +86,7 @@ public class WebhookEndpointService {
         if (wanted.isEmpty()) {
             return List.of();
         }
-        List<WebhookEndpoint> rows = mapper.findOwnedEnabledByIds(userId, toPgArray(wanted));
+        List<WebhookEndpoint> rows = mapper.findOwnedEnabledByIds(userId, PgArrays.toTextArray(wanted));
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
@@ -103,18 +104,6 @@ public class WebhookEndpointService {
             }
         }
         return out;
-    }
-
-    static String toPgArray(List<String> ids) {
-        StringBuilder sb = new StringBuilder("{");
-        for (int i = 0; i < ids.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
-            String id = ids.get(i).replace("\\", "\\\\").replace("\"", "\\\"");
-            sb.append('"').append(id).append('"');
-        }
-        return sb.append('}').toString();
     }
 
     @Transactional

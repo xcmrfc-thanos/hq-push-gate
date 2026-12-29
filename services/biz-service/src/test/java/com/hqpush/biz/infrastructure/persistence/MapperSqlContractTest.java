@@ -29,7 +29,8 @@ class MapperSqlContractTest {
         Class<?>[] mappers = {
                 AlertRuleMapper.class, AuditMapper.class, DeveloperMapper.class,
                 OutboxMapper.class, StrategyRadarMapper.class, SymbolMetaMapper.class,
-                UsageMapper.class, UserMapper.class, UserVipMapper.class, WebhookEndpointMapper.class
+                SymbolScoreMapper.class, UsageMapper.class, UserMapper.class,
+                UserVipMapper.class, WebhookEndpointMapper.class
         };
         for (Class<?> m : mappers) {
             assertTrue(m.isAnnotationPresent(Mapper.class), m.getName() + " must carry @Mapper");
@@ -62,7 +63,8 @@ class MapperSqlContractTest {
         Class<?>[] mappers = {
                 AlertRuleMapper.class, AuditMapper.class, DeveloperMapper.class,
                 OutboxMapper.class, StrategyRadarMapper.class, SymbolMetaMapper.class,
-                UsageMapper.class, UserMapper.class, UserVipMapper.class, WebhookEndpointMapper.class
+                SymbolScoreMapper.class, UsageMapper.class, UserMapper.class,
+                UserVipMapper.class, WebhookEndpointMapper.class
         };
         java.util.regex.Pattern intBool = java.util.regex.Pattern.compile(
                 "(?i)\\b(enabled|allow_sms|trading_hours_only|delivered|is_st|push_subscribe_changed)\\s*=\\s*[01]\\b");
@@ -97,8 +99,16 @@ class MapperSqlContractTest {
     }
 
     @Test
-    void strategyRadarMapperUsesRuleCoreOpenMarketSqlAndMaintainsNextRunAt() throws Exception {
-        String dueSql = sqlOf(StrategyRadarMapper.class.getMethod("listDueActive", int.class));
+    void strategyRadarMapperUsesRuleCoreOpenMarketSqlAndAtomicSkipLockedClaim() throws Exception {
+        Method claim = StrategyRadarMapper.class.getMethod("claimDueActive", int.class);
+        Options opts = claim.getAnnotation(Options.class);
+        assertNotNull(opts);
+        assertEquals(Options.FlushCachePolicy.TRUE, opts.flushCache());
+        assertFalse(opts.useCache());
+        String dueSql = sqlOf(claim);
+        assertTrue(dueSql.contains("UPDATE strategy_radar SET next_run_at = NOW() + make_interval(secs => interval_sec)"), dueSql);
+        assertTrue(dueSql.contains("FOR UPDATE SKIP LOCKED LIMIT #{limit}"), dueSql);
+        assertTrue(dueSql.contains("RETURNING "), dueSql);
         assertTrue(dueSql.contains(MarketCalendar.OPEN_MARKET_SQL), dueSql);
         assertTrue(dueSql.contains("NOT trading_hours_only OR market = 'CRYPTO'"), dueSql);
         assertTrue(dueSql.contains("next_run_at IS NULL OR next_run_at <= NOW()"), dueSql);
@@ -129,6 +139,8 @@ class MapperSqlContractTest {
 
         String expiredSql = sqlOf(UserVipMapper.class.getMethod("findExpired", Date.class));
         assertTrue(expiredSql.contains("LIMIT 200"), expiredSql);
+        assertThrows(NoSuchMethodException.class,
+                () -> UserVipMapper.class.getMethod("countActiveByUser", String.class));
     }
 
     @Test
@@ -155,6 +167,14 @@ class MapperSqlContractTest {
             String sql = sqlOf(m);
             assertTrue(sql.contains("user_id = #{userId}") && sql.contains("RETURNING version"), sql);
         }
+        Method batchUpdate = AlertRuleMapper.class.getMethod(
+                "batchUpdateStatus", String.class, String.class, int.class);
+        Options batchOpts = batchUpdate.getAnnotation(Options.class);
+        assertNotNull(batchOpts);
+        assertEquals(Options.FlushCachePolicy.TRUE, batchOpts.flushCache());
+        assertFalse(batchOpts.useCache());
+        String batchSql = sqlOf(batchUpdate);
+        assertTrue(batchSql.contains("ANY(CAST(#{ids} AS uuid[]))") && batchSql.contains("RETURNING "), batchSql);
     }
 
     private static boolean hasSqlAnnotation(Method m) {

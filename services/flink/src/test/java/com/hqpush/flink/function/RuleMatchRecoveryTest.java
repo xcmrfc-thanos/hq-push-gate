@@ -125,6 +125,9 @@ class RuleMatchRecoveryTest {
     }
 
     private static void assertKlineCumulativeDescriptorsEnable30DayTtl() {
+        assertTrue(org.apache.flink.api.common.typeinfo.TypeInformation.of(KlineWindowFunction.KlineBaselineState.class)
+                        instanceof org.apache.flink.api.java.typeutils.PojoTypeInfo,
+                "KlineBaselineState 必须走 Flink PojoSerializer 零 Kryo 回退");
         Map<String, ValueStateDescriptor<?>> captured = new ConcurrentHashMap<>();
         KlineWindowFunction fn = new KlineWindowFunction(true);
         ClassLoader cl = RuleMatchRecoveryTest.class.getClassLoader();
@@ -136,14 +139,14 @@ class RuleMatchRecoveryTest {
                         : "getMetricGroup".equals(m.getName()) ? mg : null);
         fn.setRuntimeContext(rc);
         fn.open(new OpenContext() {});
-        for (String name : List.of("kline-last-trading-date", "kline-last-cum-ts",
-                "kline-last-cum-vol", "kline-last-cum-amt")) {
-            StateTtlConfig ttl = assertDoesNotThrow(() -> captured.get(name).getTtlConfig());
-            assertTrue(ttl.isEnabled(), name + " must enable StateTTL");
-            assertEquals(Duration.ofDays(30), ttl.getTimeToLive());
-            assertEquals(StateTtlConfig.UpdateType.OnCreateAndWrite, ttl.getUpdateType());
-            assertEquals(StateTtlConfig.StateVisibility.NeverReturnExpired, ttl.getStateVisibility());
-        }
+        assertEquals(1, captured.size(), "累计基线必须合并为单个 ValueState");
+        ValueStateDescriptor<?> desc = captured.get(KlineWindowFunction.BASELINE_STATE_NAME);
+        assertNotNull(desc, "must register kline-baseline ValueState");
+        StateTtlConfig ttl = assertDoesNotThrow(desc::getTtlConfig);
+        assertTrue(ttl.isEnabled(), "kline-baseline must enable StateTTL");
+        assertEquals(Duration.ofDays(30), ttl.getTimeToLive());
+        assertEquals(StateTtlConfig.UpdateType.OnCreateAndWrite, ttl.getUpdateType());
+        assertEquals(StateTtlConfig.StateVisibility.NeverReturnExpired, ttl.getStateVisibility());
     }
 
     private static Object record(Map<String, ValueStateDescriptor<?>> map, ValueStateDescriptor<?> desc) {

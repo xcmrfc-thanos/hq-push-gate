@@ -9,27 +9,22 @@ import com.hqpush.biz.domain.RadarTriggerLog;
 import com.hqpush.biz.domain.StrategyRadar;
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.persistence.StrategyRadarMapper;
-import com.hqpush.biz.infrastructure.redis.DistributedLockTemplate;
 import com.hqpush.biz.infrastructure.redis.RadarCooldownStore;
 import com.hqpush.biz.infrastructure.redis.RateLimiter;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * 策略雷达执行引擎单测（拆分 2/3）：差集推送、基线建立、runNow 绕过冷却与限流、replayLog 拒绝禁用端点。
+ * 策略雷达执行引擎单测：差集推送、基线建立、5s 选股去重缓存、单次端点加载、runNow 绕过冷却与 replayLog 拒绝禁用端点。
  */
 class RadarExecutionServiceTest {
 
@@ -55,20 +50,30 @@ class RadarExecutionServiceTest {
                                                WebhookEndpointService epSvc,
                                                RadarExecutionService.ScreenClient screen,
                                                RadarDispatcher.HookPusher pusher,
-                                               DistributedLockTemplate lock,
                                                RadarCooldownStore cooldowns,
                                                RateLimiter rateLimiter) {
         StrategyRadarService radarSvc = new StrategyRadarService(mapper, epSvc, radarJson);
         RadarDispatcher dispatcher = new RadarDispatcher(mapper, epSvc, pusher, radarJson, Clock.systemUTC());
-        return new RadarExecutionService(mapper, radarSvc, epSvc, screen, lock, cooldowns, dispatcher, radarJson, rateLimiter);
+        return new RadarExecutionService(mapper, radarSvc, epSvc, screen, cooldowns, dispatcher, radarJson, rateLimiter);
     }
 
     @Test
-    void evaluatePushesEnterAndExitDiffAndPersistsHits() {
+    void evaluatePushesEnterAndExitDiffLoadsEndpointsOnceAndPersistsHits() {
         StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        WebhookEndpointService epSvc = mock(WebhookEndpointService.class);
+        WebhookEndpoint ep = new WebhookEndpoint();
+        ep.setId("ep-1");
+        ep.setName("飞书");
+        ep.setEndpointType("feishu");
+        ep.setUrl("https://open.feishu.cn/hook/a");
+        ep.setEnabled(true);
+        ep.setHealthStatus("healthy");
+        when(epSvc.resolveOwnedEnabled(anyString(), eq(List.of("ep-1")))).thenReturn(List.of(ep));
+        when(epSvc.decryptSecret(any())).thenReturn("");
+
         RadarCooldownStore cooldowns = new RadarCooldownStore(mapper, null);
         List<Map<String, Object>> payloads = new ArrayList<>();
-        RadarExecutionService svc = buildService(mapper, null,
+        RadarExecutionService svc = buildService(mapper, epSvc,
                 (mkt, cond, filters, sort, lim) -> List.of(
                         Map.of("symbol", "600519", "last", 1500.0, "pct", 3.5),
                         Map.of("symbol", "000858", "last", 140.0, "pct", 2.8)),
@@ -76,16 +81,45 @@ class RadarExecutionServiceTest {
                     payloads.add(payload);
                     return Map.of("code", 0, "data", Map.of("delivered", true, "status_code", 200, "latency_ms", 20));
                 },
-                null, cooldowns, mock(RateLimiter.class));
+                cooldowns, mock(RateLimiter.class));
 
-        RadarExecutionService.RunOutcome out = svc.evaluate(sampleRadar("[\"600519\",\"000001\"]"), false);
+        StrategyRadar radar = sampleRadar("[\"600519\",\"000001\"]");
+        radar.setEndpointIdsJson("[\"ep-1\"]");
+        RadarExecutionService.RunOutcome out = svc.evaluate(radar, false);
         assertEquals(2, out.hitCount());
         assertEquals(1, out.enteredCount());
         assertEquals(1, out.exitedCount());
         assertTrue(out.delivered());
         assertEquals(2, payloads.size());
+        verify(epSvc, times(1)).resolveOwnedEnabled(radar.getUserId(), List.of("ep-1"));
         verify(mapper, times(2)).insertLog(argThat(RadarTriggerLog::isDelivered));
         verify(mapper).updateRunState(eq("01900000-0000-7000-8000-000000000010"), eq(2), contains("000858"));
+    }
+
+    @Test
+    void evaluateDeduplicatesIdenticalScreenCallsWithinShortCacheWindow() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        RadarCooldownStore cooldowns = new RadarCooldownStore(mapper, null);
+        AtomicInteger screenCalls = new AtomicInteger();
+        RadarExecutionService svc = buildService(mapper, null,
+                (mkt, cond, filters, sort, lim) -> {
+                    screenCalls.incrementAndGet();
+                    return List.of(Map.of("symbol", "600519"));
+                },
+                payload -> Map.of("code", 0, "data", Map.of("delivered", true, "status_code", 200)),
+                cooldowns, mock(RateLimiter.class));
+
+        StrategyRadar r1 = sampleRadar("[\"600519\"]");
+        StrategyRadar r2 = sampleRadar("[\"600519\"]");
+        r2.setId("01900000-0000-7000-8000-000000000011");
+
+        svc.evaluate(r1, false);
+        svc.evaluate(r2, false);
+        assertEquals(1, screenCalls.get(), "identical (market, condition, filters, sortBy) within 5s must hit cache");
+
+        // forceNotify=true（手动 runNow）绕过短缓存拉取最新结果
+        svc.evaluate(r1, true);
+        assertEquals(2, screenCalls.get());
     }
 
     @Test
@@ -95,7 +129,7 @@ class RadarExecutionServiceTest {
         RadarExecutionService svc = buildService(mapper, null,
                 (mkt, cond, filters, sort, lim) -> List.of(Map.of("symbol", "600519")),
                 payload -> Map.of("code", 50312, "msg", "down"),
-                null, cooldowns, mock(RateLimiter.class));
+                cooldowns, mock(RateLimiter.class));
 
         RadarExecutionService.RunOutcome baseline = svc.evaluate(sampleRadar(null), false);
         assertFalse(baseline.pushed());
@@ -122,7 +156,7 @@ class RadarExecutionServiceTest {
                     pushCalls.incrementAndGet();
                     return Map.of("code", 0, "data", Map.of("delivered", true, "status_code", 200));
                 },
-                null, cooldowns, rl);
+                cooldowns, rl);
 
         RadarExecutionService.RunOutcome out = svc.runNow(r.getUserId(), r.getId());
         assertTrue(out.pushed());
@@ -164,29 +198,9 @@ class RadarExecutionServiceTest {
                     fail("must not push to disabled endpoint");
                     return Map.of();
                 },
-                null, mock(RadarCooldownStore.class), rl);
+                mock(RadarCooldownStore.class), rl);
 
         assertThrows(BadRequestException.class, () -> svc.replayLog(r.getUserId(), r.getId(), "log-1"));
         verify(rl).checkAccountAction(r.getUserId());
-    }
-
-    @Test
-    @SuppressWarnings("unchecked")
-    void evaluateUsesDistributedLockTemplateAndSkipsWhenBusy() {
-        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
-        DistributedLockTemplate lock = mock(DistributedLockTemplate.class);
-        when(lock.executeWithLock(anyString(), any(Duration.class), any(Supplier.class))).thenReturn(Optional.empty());
-        RadarExecutionService svc = buildService(mapper, null,
-                (mkt, cond, filters, sort, lim) -> List.of(),
-                payload -> Map.of("code", 0),
-                lock, mock(RadarCooldownStore.class), mock(RateLimiter.class));
-
-        RadarExecutionService.RunOutcome busy = svc.evaluate(sampleRadar("[]"), false);
-        assertEquals("radar lock busy", busy.errorMsg());
-        verify(mapper, never()).updateRunState(anyString(), anyInt(), anyString());
-
-        ArgumentCaptor<String> keyCap = ArgumentCaptor.forClass(String.class);
-        verify(lock).executeWithLock(keyCap.capture(), eq(Duration.ofSeconds(60)), any(Supplier.class));
-        assertTrue(keyCap.getValue().startsWith("lock:radar:"));
     }
 }

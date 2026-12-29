@@ -8,11 +8,12 @@ import org.springframework.data.redis.core.ValueOperations;
 
 import java.time.Duration;
 import java.util.Date;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-/** VipCache 套餐快照读写、过期折算与墓碑驱逐单测。 */
+/** VipCache 套餐快照单次 multiGet 读写、过期折算与墓碑驱逐单测。 */
 class VipCacheTest {
 
     private StringRedisTemplate redis;
@@ -29,18 +30,23 @@ class VipCacheTest {
     }
 
     @Test
-    void parsesPlanTypeAndHandlesExpiryAndMalformedValues() {
+    void getUsesSingleMultiGetAndHandlesExpiryAndMalformedValues() {
         long future = (System.currentTimeMillis() + 3_600_000) / 1000;
         long past = (System.currentTimeMillis() - 60_000) / 1000;
-        when(valueOps.get("user_vip:u1")).thenReturn("vip1|" + future);
-        when(valueOps.get("user_vip:u2")).thenReturn("vip3|" + past);
-        when(valueOps.get("user_vip:u3")).thenReturn("|123");
-        when(valueOps.get("user_vip:u4")).thenReturn("vip1|abc");
+        when(valueOps.multiGet(List.of("user_vip:u1", "user_vip:meta:u1")))
+                .thenReturn(List.of("vip1|" + future, "email|" + (future * 1000)));
+        when(valueOps.multiGet(List.of("user_vip:u2", "user_vip:meta:u2")))
+                .thenReturn(List.of("vip3|" + past, "dd|" + (past * 1000)));
+        when(valueOps.multiGet(List.of("user_vip:u3", "user_vip:meta:u3")))
+                .thenReturn(List.of("|123", "email|"));
+        when(valueOps.multiGet(List.of("user_vip:u4", "user_vip:meta:u4")))
+                .thenReturn(List.of("vip1|abc", "email|"));
 
-        assertEquals("vip1", cache.planType("u1"));
-        assertEquals("free", cache.planType("u2"));
-        assertNull(cache.planType("u3"));
-        assertNull(cache.planType("u4"));
+        assertEquals("vip1", cache.get("u1").planType());
+        assertEquals("free", cache.get("u2").planType());
+        assertNull(cache.get("u3"));
+        assertNull(cache.get("u4"));
+        verify(valueOps, never()).get(anyString());
     }
 
     @Test
@@ -50,8 +56,8 @@ class VipCacheTest {
         verify(valueOps).set("user_vip:u1", "vip2|" + (expireMs / 1000), Duration.ofHours(24));
         verify(valueOps).set("user_vip:meta:u1", "feishu|" + expireMs, Duration.ofHours(24));
 
-        when(valueOps.get("user_vip:u1")).thenReturn("vip2|" + (expireMs / 1000));
-        when(valueOps.get("user_vip:meta:u1")).thenReturn("feishu|" + expireMs);
+        when(valueOps.multiGet(List.of("user_vip:u1", "user_vip:meta:u1")))
+                .thenReturn(List.of("vip2|" + (expireMs / 1000), "feishu|" + expireMs));
         VipCache.CachedVip snap = cache.get("u1");
         assertNotNull(snap);
         assertEquals("vip2", snap.planType());

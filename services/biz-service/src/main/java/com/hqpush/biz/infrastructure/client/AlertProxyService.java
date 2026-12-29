@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,21 +25,25 @@ import java.util.Objects;
 @Component
 public class AlertProxyService {
 
-    private static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(3);
     private static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(8);
 
     private final RestClient notify;
 
     @Autowired
-    public AlertProxyService(@Value("${hq.notify.url:http://127.0.0.1:23023}") String notifyUrl,
+    public AlertProxyService(HttpClient sharedHttpClient,
+                             @Value("${hq.notify.url:http://127.0.0.1:23023}") String notifyUrl,
                              InternalTokenService internalTokens) {
-        this(notifyUrl, internalTokens, DEFAULT_CONNECT_TIMEOUT, DEFAULT_READ_TIMEOUT);
+        this(notifyUrl, internalTokens, OutboundHttpClients.requestFactory(sharedHttpClient, DEFAULT_READ_TIMEOUT));
     }
 
     AlertProxyService(String notifyUrl, InternalTokenService internalTokens,
                       Duration connectTimeout, Duration readTimeout) {
+        this(notifyUrl, internalTokens, OutboundHttpClients.requestFactory(connectTimeout, readTimeout));
+    }
+
+    private AlertProxyService(String notifyUrl, InternalTokenService internalTokens,
+                              JdkClientHttpRequestFactory rf) {
         Objects.requireNonNull(internalTokens, "internalTokens");
-        JdkClientHttpRequestFactory rf = OutboundHttpClients.requestFactory(connectTimeout, readTimeout);
         this.notify = RestClient.builder()
                 .requestFactory(rf)
                 .baseUrl(notifyUrl)

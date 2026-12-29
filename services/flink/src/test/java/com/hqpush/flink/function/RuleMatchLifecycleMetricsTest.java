@@ -197,16 +197,54 @@ class RuleMatchLifecycleMetricsTest {
                 ctx, h.collector);
         h.fn.processElement1(tick(BASE_TS, 10.0, 10.0), null, h.collector);
 
-        FlinkRuleTestHarness.InMemoryMapState spikeState = h.keyedStates.get("spikeWindow");
+        FlinkRuleTestHarness.InMemoryValueState<Object> spikeState = h.valueStates.get("spikeWindow");
         assertNotNull(spikeState);
-        assertTrue(spikeState.contains("r-sp-del"));
-        assertTrue(spikeState.contains("r-sp-exp"));
+        assertNotNull(spikeState.value(), "同标的共享 ValueState<SpikeSlidingWindow> 应在脉冲 tick 后建立");
 
         h.fn.processElement2(rule("r-sp-del", 2, "DELETE", RuleType.PCT_CHANGE,
                 "{\"threshold\":5,\"direction\":\"up\",\"window_sec\":30}", 0), ctx, h.collector);
-        assertFalse(spikeState.contains("r-sp-del"), "DELETE 必须清理对应 SPIKE 滑动窗口状态");
+        assertNotNull(spikeState.value(), "尚有 r-sp-exp 存活时共享滑动窗不得提前清空");
 
         h.fn.onTimer(expireAt, null, h.collector);
-        assertFalse(spikeState.contains("r-sp-exp"), "onTimer 过期清理必须释放对应 SPIKE 滑动窗口状态");
+        assertEquals(null, spikeState.value(), "最后一条脉冲规则过期后必须清空共享滑动窗状态");
+    }
+
+    @Test
+    void hotPathSkipsUnusedStateReadsAndSharesSpikeWindowAcrossRules() throws Exception {
+        FlinkRuleTestHarness.DirectHarness h = new FlinkRuleTestHarness.DirectHarness();
+        h.initAndOpen(false);
+        KeyedCoProcessFunction<String, Tick, RuleMsg, AlertEvent>.Context ctx = h.context("A_SHARE:600519");
+
+        // 非 once 标准规则未命中时不得读取 onceFired 或 lastTrigger
+        h.fn.processElement2(rule("r-std", 1, "UPSERT", RuleType.PRICE_ABOVE, "{\"threshold\":100}", 60),
+                ctx, h.collector);
+        h.fn.processElement1(tick(BASE_TS, 10.0, 10.0), null, h.collector);
+        assertEquals(0L, h.keyedStates.get("onceFired").getCalls.get(), "非 once 规则不得读 onceFired");
+        assertEquals(0L, h.keyedStates.get("lastTrigger").getCalls.get(), "未命中标准规则不得读 lastTrigger");
+
+        // once 规则存储 ruleId -> version，删除时 O(1) 移除不扫描 onceFired.keys()
+        h.fn.processElement2(rule("r-once", 3, "UPSERT", RuleType.PRICE_ABOVE,
+                "{\"threshold\":5,\"once\":true}", 0), ctx, h.collector);
+        h.fn.processElement1(tick(BASE_TS + 1_000L, 10.0, 10.0), null, h.collector);
+        assertEquals(3L, h.keyedStates.get("onceFired").get("r-once"));
+        h.fn.processElement2(rule("r-once", 4, "DELETE", RuleType.PRICE_ABOVE,
+                "{\"threshold\":5,\"once\":true}", 0), ctx, h.collector);
+        assertFalse(h.keyedStates.get("onceFired").contains("r-once"));
+        assertEquals(0L, h.keyedStates.get("onceFired").keysCalls.get(), "clearRuleState 禁止扫描 onceFired.keys()");
+
+        // 同标的两条不同 window_sec/threshold 的脉冲规则共享单窗互不干扰，且触发后平盘不重复误报
+        h.collected.clear();
+        h.fn.processElement2(rule("r-sp-2pct", 1, "UPSERT", RuleType.PCT_CHANGE,
+                "{\"threshold\":2,\"direction\":\"up\",\"window_sec\":30}", 0), ctx, h.collector);
+        h.fn.processElement2(rule("r-sp-5pct", 1, "UPSERT", RuleType.PCT_CHANGE,
+                "{\"threshold\":5,\"direction\":\"up\",\"window_sec\":60}", 0), ctx, h.collector);
+        h.fn.processElement1(tick(BASE_TS + 10_000L, 10.0, 10.0), null, h.collector);
+        h.fn.processElement1(tick(BASE_TS + 20_000L, 10.25, 10.0), null, h.collector); // +2.5% -> 命中 2%
+        assertEquals(1, h.collected.size());
+        assertEquals("r-sp-2pct", h.collected.get(0).getRuleId());
+        h.fn.processElement1(tick(BASE_TS + 21_000L, 10.25, 10.0), null, h.collector); // 平盘不重复触发
+        assertEquals(1, h.collected.size());
+        h.fn.processElement1(tick(BASE_TS + 50_000L, 10.6, 10.0), null, h.collector); // 相对 t=10s 40s 内 +6% -> 命中 5% 和 2%
+        assertTrue(h.collected.stream().anyMatch(e -> "r-sp-5pct".equals(e.getRuleId())));
     }
 }

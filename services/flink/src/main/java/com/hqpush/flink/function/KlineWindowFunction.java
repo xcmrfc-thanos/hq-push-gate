@@ -18,7 +18,6 @@ import org.slf4j.MDC;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.ZoneId;
 
 /**
@@ -32,13 +31,15 @@ import java.time.ZoneId;
  *   <li>累计量/额差值在 {@code onTimer} 闭窗阶段计算，确保跨分钟乱序 Tick 的成交量正确归属
  *       对应分钟桶，不发生跨桶错配或同日回落暴增；</li>
  *   <li>迟到数据（watermark 已越过桶末尾）安全丢弃并递增 {@code klineLateDropped} 指标；</li>
- *   <li>累计基线状态配置 30 天 RocksDB TTL，默认开启冷启动首笔基线（{@code baselineOnFirstTick=true}）。</li>
+ *   <li>累计基线合并为单个纯 POJO {@link KlineBaselineState}（{@code PojoSerializer} 零 Kryo 回退），
+ *       配置 30 天 RocksDB TTL，默认开启冷启动首笔基线（{@code baselineOnFirstTick=true}）。</li>
  * </ul>
  */
 public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Kline> {
 
     private static final long serialVersionUID = 1L;
     public static final long WINDOW_MS = 60_000L;
+    public static final String BASELINE_STATE_NAME = "kline-baseline";
 
     private static final Logger LOG = LoggerFactory.getLogger(KlineWindowFunction.class);
     private static final ZoneId CST = ZoneId.of("Asia/Shanghai");
@@ -53,14 +54,30 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
             .cleanupInRocksdbCompactFilter(1000)
             .build();
 
+    /** 累计成交量/额基线纯 POJO（原生 {@code PojoSerializer} 序列化，无 {@code LocalDate} Kryo 回退）。 */
+    public static class KlineBaselineState {
+        public long lastTradingEpochDay;
+        public long lastCumTs;
+        public double lastCumVol;
+        public double lastCumAmt;
+
+        public KlineBaselineState() {
+        }
+
+        public KlineBaselineState(long lastTradingEpochDay, long lastCumTs,
+                                  double lastCumVol, double lastCumAmt) {
+            this.lastTradingEpochDay = lastTradingEpochDay;
+            this.lastCumTs = lastCumTs;
+            this.lastCumVol = lastCumVol;
+            this.lastCumAmt = lastCumAmt;
+        }
+    }
+
     /** 冷启动首笔是否当作累计基线（默认 true，防盘中重启将历史累计量灌入首根 K 线）。 */
     private final boolean baselineOnFirstTick;
 
     private transient MapState<Long, KlineAggregate.Acc> windowsState;
-    private transient ValueState<LocalDate> lastTradingDate;
-    private transient ValueState<Long> lastCumTs;
-    private transient ValueState<Double> lastCumVol;
-    private transient ValueState<Double> lastCumAmt;
+    private transient ValueState<KlineBaselineState> baselineState;
     private transient Counter lateDroppedCounter;
 
     public KlineWindowFunction() {
@@ -71,23 +88,14 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
         this.baselineOnFirstTick = baselineOnFirstTick;
     }
 
-    private static <T> ValueStateDescriptor<T> withTtl(ValueStateDescriptor<T> desc) {
-        desc.enableTimeToLive(CUMULATIVE_STATE_TTL);
-        return desc;
-    }
-
     @Override
     public void open(OpenContext openContext) {
         windowsState = getRuntimeContext().getMapState(
                 new MapStateDescriptor<>("kline-windows", Long.class, KlineAggregate.Acc.class));
-        lastTradingDate = getRuntimeContext().getState(
-                withTtl(new ValueStateDescriptor<>("kline-last-trading-date", LocalDate.class)));
-        lastCumTs = getRuntimeContext().getState(
-                withTtl(new ValueStateDescriptor<>("kline-last-cum-ts", Long.class)));
-        lastCumVol = getRuntimeContext().getState(
-                withTtl(new ValueStateDescriptor<>("kline-last-cum-vol", Double.class)));
-        lastCumAmt = getRuntimeContext().getState(
-                withTtl(new ValueStateDescriptor<>("kline-last-cum-amt", Double.class)));
+        ValueStateDescriptor<KlineBaselineState> baselineDesc =
+                new ValueStateDescriptor<>(BASELINE_STATE_NAME, KlineBaselineState.class);
+        baselineDesc.enableTimeToLive(CUMULATIVE_STATE_TTL);
+        baselineState = getRuntimeContext().getState(baselineDesc);
         lateDroppedCounter = getRuntimeContext().getMetricGroup().counter("klineLateDropped");
     }
 
@@ -156,20 +164,14 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
 
     /**
      * 在闭窗阶段（按事件时间顺序）计算当前分钟桶的成交量与成交额增量。
-     *
-     * <p>由于 Watermark 保证窗口严格按时间先后闭合，此处计算可彻底消除跨分钟乱序 Tick
-     * 导致的成交量错配；同日累计值回落时增量记 0 且不回退基线。</p>
      */
     private double[] cumulativeDelta(KlineAggregate.Acc acc) throws Exception {
-        LocalDate curDate = toTradingDate(acc.market, acc.closeTs);
-        LocalDate lastDate = lastTradingDate.value();
-        Double lastVol = lastCumVol.value();
-        Double lastAmt = lastCumAmt.value();
-        Long lastTs = lastCumTs.value();
+        long curEpochDay = toTradingEpochDay(acc.market, acc.closeTs);
+        KlineBaselineState base = baselineState.value();
 
         double deltaV;
         double deltaA;
-        if (lastVol == null) {
+        if (base == null) {
             if (baselineOnFirstTick) {
                 deltaV = Math.max(0.0, acc.maxCumVol - acc.minCumVol);
                 deltaA = Math.max(0.0, acc.maxCumAmt - acc.minCumAmt);
@@ -177,17 +179,24 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
                 deltaV = Math.max(0.0, acc.maxCumVol);
                 deltaA = Math.max(0.0, acc.maxCumAmt);
             }
-            updateBaseline(curDate, acc.closeTs, acc.maxCumVol, acc.maxCumAmt);
-        } else if (lastDate == null || curDate.isAfter(lastDate)) {
+            baselineState.update(new KlineBaselineState(curEpochDay, acc.closeTs, acc.maxCumVol, acc.maxCumAmt));
+        } else if (curEpochDay > base.lastTradingEpochDay) {
             deltaV = Math.max(0.0, acc.maxCumVol);
             deltaA = Math.max(0.0, acc.maxCumAmt);
-            updateBaseline(curDate, acc.closeTs, acc.maxCumVol, acc.maxCumAmt);
-        } else if (curDate.equals(lastDate)
-                && (lastTs == null || acc.closeTs >= lastTs)
-                && acc.maxCumVol >= lastVol) {
-            deltaV = acc.maxCumVol - lastVol;
-            deltaA = Math.max(0.0, acc.maxCumAmt - (lastAmt == null ? 0.0 : lastAmt));
-            updateBaseline(curDate, acc.closeTs, acc.maxCumVol, acc.maxCumAmt);
+            base.lastTradingEpochDay = curEpochDay;
+            base.lastCumTs = acc.closeTs;
+            base.lastCumVol = acc.maxCumVol;
+            base.lastCumAmt = acc.maxCumAmt;
+            baselineState.update(base);
+        } else if (curEpochDay == base.lastTradingEpochDay
+                && acc.closeTs >= base.lastCumTs
+                && acc.maxCumVol >= base.lastCumVol) {
+            deltaV = acc.maxCumVol - base.lastCumVol;
+            deltaA = Math.max(0.0, acc.maxCumAmt - base.lastCumAmt);
+            base.lastCumTs = acc.closeTs;
+            base.lastCumVol = acc.maxCumVol;
+            base.lastCumAmt = acc.maxCumAmt;
+            baselineState.update(base);
         } else {
             deltaV = 0.0;
             deltaA = 0.0;
@@ -195,14 +204,7 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
         return new double[]{deltaV, deltaA};
     }
 
-    private void updateBaseline(LocalDate date, long ts, double cumVol, double cumAmt) throws Exception {
-        lastTradingDate.update(date);
-        lastCumTs.update(ts);
-        lastCumVol.update(cumVol);
-        lastCumAmt.update(cumAmt);
-    }
-
-    private static LocalDate toTradingDate(int market, long ts) {
+    private static long toTradingEpochDay(int market, long ts) {
         Market m = Market.forNumber(market);
         ZoneId zone;
         if (m == Market.HK) {
@@ -214,7 +216,7 @@ public class KlineWindowFunction extends KeyedProcessFunction<String, Tick, Klin
         } else {
             zone = CST;
         }
-        return Instant.ofEpochMilli(ts).atZone(zone).toLocalDate();
+        return Instant.ofEpochMilli(ts).atZone(zone).toLocalDate().toEpochDay();
     }
 
     @Override

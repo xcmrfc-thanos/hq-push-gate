@@ -16,6 +16,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -114,15 +115,62 @@ class RadarDispatcherAndSchedulerTest {
             closed.setTradingHoursOnly(true);
             batch.add(closed);
         }
-        when(mapper.listDueActive(200)).thenReturn(batch);
+        when(mapper.claimDueActive(200)).thenReturn(batch);
 
-        RadarScheduler scheduler = new RadarScheduler(mapper, execSvc, null, true);
+        RadarScheduler scheduler = new RadarScheduler(mapper, execSvc, true, 4);
         try {
             scheduler.pollDueRadars();
             verify(execSvc).evaluate(crypto, false);
             if (closedMarket != null) {
                 verify(execSvc, never()).evaluate(argThat(r -> "r-closed".equals(r.getId())), anyBoolean());
             }
+        } finally {
+            scheduler.shutdown();
+        }
+    }
+
+    @Test
+    void schedulerDrainsFullBatchesAndBoundsConcurrencyWithVirtualThreads() {
+        StrategyRadarMapper mapper = mock(StrategyRadarMapper.class);
+        RadarExecutionService execSvc = mock(RadarExecutionService.class);
+        List<StrategyRadar> fullBatch = new ArrayList<>();
+        for (int i = 0; i < RadarScheduler.BATCH_LIMIT; i++) {
+            StrategyRadar r = radar();
+            r.setId("r-full-" + i);
+            r.setMarket("CRYPTO");
+            r.setTradingHoursOnly(false);
+            fullBatch.add(r);
+        }
+        StrategyRadar tail = radar();
+        tail.setId("r-tail");
+        tail.setMarket("CRYPTO");
+        tail.setTradingHoursOnly(false);
+        when(mapper.claimDueActive(RadarScheduler.BATCH_LIMIT))
+                .thenReturn(fullBatch)
+                .thenReturn(List.of(tail));
+
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger maxInFlight = new AtomicInteger();
+        AtomicInteger evaluated = new AtomicInteger();
+        when(execSvc.evaluate(any(StrategyRadar.class), eq(false))).thenAnswer(inv -> {
+            assertTrue(Thread.currentThread().isVirtual(), "radar evaluation must run on virtual thread");
+            int cur = inFlight.incrementAndGet();
+            maxInFlight.accumulateAndGet(cur, Math::max);
+            evaluated.incrementAndGet();
+            try {
+                Thread.sleep(2);
+            } finally {
+                inFlight.decrementAndGet();
+            }
+            return null;
+        });
+
+        RadarScheduler scheduler = new RadarScheduler(mapper, execSvc, true, 4);
+        try {
+            scheduler.pollDueRadars();
+            assertEquals(RadarScheduler.BATCH_LIMIT + 1, evaluated.get());
+            assertTrue(maxInFlight.get() <= 4, "semaphore must bound concurrency <= 4, saw " + maxInFlight.get());
+            verify(mapper, times(2)).claimDueActive(RadarScheduler.BATCH_LIMIT);
         } finally {
             scheduler.shutdown();
         }

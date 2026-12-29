@@ -70,21 +70,34 @@ public class SpikeSlidingWindow {
      * {@code down} 取窗口最高价，{@code both} 取相对 {@code lastPrice} 波动幅度更大的一侧极值）。
      */
     public double selectBaseline(String direction, double lastPrice) {
+        return selectBaselineSince(direction, lastPrice, Long.MIN_VALUE);
+    }
+
+    /**
+     * 仅在事件时间 {@code >= minTsInclusive} 的子窗口内选取精确基准价（供单标的共享滑动窗服务多窗口长度规则）。
+     */
+    public double selectBaselineSince(String direction, double lastPrice, long minTsInclusive) {
         if (size == 0 || !Double.isFinite(lastPrice) || lastPrice <= 0.0) {
             return Double.NaN;
         }
         double minPrice = Double.POSITIVE_INFINITY;
         double maxPrice = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < size; i++) {
-            double p = prices[slot(i)];
+        boolean found = false;
+        for (int i = size - 1; i >= 0; i--) {
+            int idx = slot(i);
+            if (timestamps[idx] < minTsInclusive) {
+                break;
+            }
+            double p = prices[idx];
             if (p < minPrice) {
                 minPrice = p;
             }
             if (p > maxPrice) {
                 maxPrice = p;
             }
+            found = true;
         }
-        if (!Double.isFinite(minPrice) || minPrice <= 0.0 || !Double.isFinite(maxPrice) || maxPrice <= 0.0) {
+        if (!found || !Double.isFinite(minPrice) || minPrice <= 0.0 || !Double.isFinite(maxPrice) || maxPrice <= 0.0) {
             return Double.NaN;
         }
         if ("up".equals(direction)) {

@@ -17,9 +17,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.time.Instant;
@@ -55,13 +54,14 @@ public class PrivacyService {
     private final OutboxWriter outboxWriter;
     private final boolean notifyRequired;
     private final StringRedisTemplate redis;
+    private final TransactionTemplate txTemplate;
     private final Executor asyncExecutor;
     private final ExecutorService managedPool;
 
     @Autowired
     public PrivacyService(DataSource dataSource, TokenService tokens, VipCache vipCache,
                           AlertProxyService notifyClient, OutboxWriter outboxWriter,
-                          StringRedisTemplate redis,
+                          StringRedisTemplate redis, PlatformTransactionManager txManager,
                           @Value("${hq.profile:dev}") String profile,
                           @Value("${hq.privacy.notify-required:}") String notifyRequiredOverride) {
         this.jdbc = new JdbcTemplate(dataSource);
@@ -71,6 +71,7 @@ public class PrivacyService {
         this.outboxWriter = outboxWriter;
         this.notifyRequired = resolveNotifyRequired(profile, notifyRequiredOverride);
         this.redis = redis;
+        this.txTemplate = txManager == null ? null : new TransactionTemplate(txManager);
         this.managedPool = new ThreadPoolExecutor(
                 2, 4, 60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64),
                 r -> { Thread t = new Thread(r, "privacy-notify-compensation"); t.setDaemon(true); return t; },
@@ -82,6 +83,13 @@ public class PrivacyService {
     PrivacyService(JdbcTemplate jdbc, TokenService tokens, VipCache vipCache,
                    AlertProxyService notifyClient, OutboxWriter outboxWriter,
                    boolean notifyRequired, StringRedisTemplate redis, Executor asyncExecutor) {
+        this(jdbc, tokens, vipCache, notifyClient, outboxWriter, notifyRequired, redis, null, asyncExecutor);
+    }
+
+    PrivacyService(JdbcTemplate jdbc, TokenService tokens, VipCache vipCache,
+                   AlertProxyService notifyClient, OutboxWriter outboxWriter,
+                   boolean notifyRequired, StringRedisTemplate redis,
+                   PlatformTransactionManager txManager, Executor asyncExecutor) {
         this.jdbc = jdbc;
         this.tokens = tokens;
         this.vipCache = vipCache;
@@ -89,6 +97,7 @@ public class PrivacyService {
         this.outboxWriter = outboxWriter;
         this.notifyRequired = notifyRequired;
         this.redis = redis;
+        this.txTemplate = txManager == null ? null : new TransactionTemplate(txManager);
         this.managedPool = null;
         this.asyncExecutor = asyncExecutor;
     }
@@ -161,51 +170,49 @@ public class PrivacyService {
         return out;
     }
 
-    /** 校验当前密码后执行账号注销。 */
-    @Transactional
+    /** 校验当前密码后执行账号注销（单次查 "user"，BCrypt 在事务外完成以防长事务占用连接池）。 */
     public Map<String, Object> deleteAccount(String userId, String currentPassword) {
-        verifyCurrentPassword(userId, currentPassword);
-        return doDeleteAccount(userId);
-    }
-
-    /** 内部账号清理入口（无口令复核，供管理/合规流程调用）。 */
-    @Transactional
-    public Map<String, Object> deleteAccount(String userId) {
-        return doDeleteAccount(userId);
-    }
-
-    private void verifyCurrentPassword(String userId, String currentPassword) {
         if (currentPassword == null || currentPassword.isBlank()) {
             throw new BadRequestException("current password required");
         }
-        List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT password_hash FROM \"user\" WHERE id = ? LIMIT 1", userId);
-        if (rows == null || rows.isEmpty()) {
-            throw new NotFoundException("account not found");
-        }
-        Object hash = rows.get(0).get("password_hash");
-        if (hash == null || !BCryptHash.verify(currentPassword, String.valueOf(hash))) {
+        AccountSnapshot account = loadAccountOrThrow(userId);
+        if (account.passwordHash() == null || !BCryptHash.verify(currentPassword, account.passwordHash())) {
             throw new UnauthorizedException("invalid current password");
         }
+        return runDeleteInTx(userId, account.username(), account.phone());
     }
 
-    private Map<String, Object> doDeleteAccount(String userId) {
-        Integer exists = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM \"user\" WHERE id = ?", Integer.class, userId);
-        if (exists == null || exists == 0) {
+    /** 内部账号清理入口（无口令复核，供管理/合规流程调用）。 */
+    public Map<String, Object> deleteAccount(String userId) {
+        AccountSnapshot account = loadAccountOrThrow(userId);
+        return runDeleteInTx(userId, account.username(), account.phone());
+    }
+
+    private record AccountSnapshot(String username, String phone, String passwordHash) {
+    }
+
+    private AccountSnapshot loadAccountOrThrow(String userId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT username, phone, password_hash FROM \"user\" WHERE id = ? LIMIT 1", userId);
+        if (rows == null || rows.isEmpty() || rows.get(0) == null) {
             throw new NotFoundException("account not found");
         }
-        Map<String, Object> deleted = new LinkedHashMap<>();
+        Map<String, Object> row = rows.get(0);
+        return new AccountSnapshot(
+                row.get("username") == null ? null : String.valueOf(row.get("username")),
+                row.get("phone") == null ? null : String.valueOf(row.get("phone")),
+                row.get("password_hash") == null ? null : String.valueOf(row.get("password_hash")));
+    }
 
-        String username = null;
-        String phone = null;
-        List<Map<String, Object>> accountRows = jdbc.queryForList(
-                "SELECT username, phone FROM \"user\" WHERE id = ? LIMIT 1", userId);
-        if (accountRows != null && !accountRows.isEmpty() && accountRows.get(0) != null) {
-            Map<String, Object> row = accountRows.get(0);
-            username = row.get("username") == null ? null : String.valueOf(row.get("username"));
-            phone = row.get("phone") == null ? null : String.valueOf(row.get("phone"));
+    private Map<String, Object> runDeleteInTx(String userId, String username, String phone) {
+        if (txTemplate != null) {
+            return txTemplate.execute(status -> doDeleteAccount(userId, username, phone));
         }
+        return doDeleteAccount(userId, username, phone);
+    }
+
+    private Map<String, Object> doDeleteAccount(String userId, String username, String phone) {
+        Map<String, Object> deleted = new LinkedHashMap<>();
 
         List<Map<String, Object>> devs = jdbc.queryForList(
                 "SELECT access_key FROM api_developer_config WHERE user_id = ?", userId);
@@ -229,16 +236,18 @@ public class PrivacyService {
         deleted.put("user_webhook_endpoint", jdbc.update("DELETE FROM user_webhook_endpoint WHERE user_id = ?", userId));
         deleted.put("api_developer_config", jdbc.update("DELETE FROM api_developer_config WHERE user_id = ?", userId));
         deleted.put("user_vip", jdbc.update("DELETE FROM user_vip WHERE user_id = ?", userId));
-        deleted.put("user", jdbc.update("DELETE FROM \"user\" WHERE id = ?", userId));
+        int deletedUsers = jdbc.update("DELETE FROM \"user\" WHERE id = ?", userId);
+        if (deletedUsers == 0) {
+            throw new NotFoundException("account not found");
+        }
+        deleted.put("user", deletedUsers);
         deleted.put("notify", "scheduled_after_commit");
 
-        final String cleanupUsername = username;
-        final String cleanupPhone = phone;
-        afterCommit(() -> {
+        TransactionHooks.afterCommit(() -> {
             scheduleAsync(() -> compensateNotifyDelete(userId));
             safeRun(() -> tokens.revokeAllForUser(userId), "revoke tokens", userId);
             safeRun(() -> vipCache.evict(userId), "evict vip cache", userId);
-            cleanupRedisResidualKeys(cleanupUsername, cleanupPhone);
+            cleanupRedisResidualKeys(username, phone);
         });
         return deleted;
     }
@@ -331,17 +340,6 @@ public class PrivacyService {
 
     private static boolean resolveNotifyRequired(String profile, String override) {
         return (override != null && !override.isBlank()) ? Boolean.parseBoolean(override.trim()) : "prod".equals(profile);
-    }
-
-    private static void afterCommit(Runnable action) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() { action.run(); }
-            });
-        } else {
-            action.run();
-        }
     }
 
     private static Object first(List<Map<String, Object>> rows) {

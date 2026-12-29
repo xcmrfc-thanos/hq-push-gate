@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hqpush.biz.application.exception.NotFoundException;
 import com.hqpush.biz.domain.AlertRule;
 import com.hqpush.biz.domain.User;
+import com.hqpush.biz.infrastructure.client.ClickHouseQueries;
 import com.hqpush.biz.infrastructure.outbox.OutboxWriter;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
 import com.hqpush.biz.infrastructure.persistence.UserMapper;
@@ -16,9 +17,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
 
 import javax.sql.DataSource;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -175,21 +173,11 @@ public class AdminService {
     }
 
     private long ckCount(String sql, Map<String, Object> params) {
-        StringBuilder qs = new StringBuilder("query=").append(encode(sql));
-        params.forEach((k, v) -> qs.append("&param_").append(k).append("=").append(v));
         try {
-            String body = ck.get()
-                    .uri(URI.create("/?" + qs))
-                    .retrieve()
-                    .body(String.class);
-            var root = objectMapper.readTree(body == null ? "[]" : body);
-            return root.path("data").path(0).path("c").asLong(0);
+            return ClickHouseQueries.queryData(ck, objectMapper, sql, params)
+                    .path(0).path("c").asLong(0);
         } catch (Exception e) {
             return 0L;
         }
-    }
-
-    private static String encode(String s) {
-        return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 }

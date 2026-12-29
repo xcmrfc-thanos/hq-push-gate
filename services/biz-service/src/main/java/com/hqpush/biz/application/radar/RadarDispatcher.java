@@ -44,6 +44,10 @@ public class RadarDispatcher {
                                   Long latencyMs, String errorMsg) {
     }
 
+    /** 单次雷达评估预解析后的端点快照，避免 ENTER/EXIT 两次派发重复查库。 */
+    public record ResolvedEndpoints(List<String> boundIds, List<WebhookEndpoint> targets) {
+    }
+
     private final StrategyRadarMapper mapper;
     private final WebhookEndpointService endpointService;
     private final HookPusher hookPusher;
@@ -70,10 +74,26 @@ public class RadarDispatcher {
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
+    public ResolvedEndpoints resolveEndpoints(StrategyRadar radar) {
+        List<String> boundIds = radarJson.parseStringList(radar.getEndpointIdsJson());
+        if (endpointService == null || boundIds.isEmpty()) {
+            return new ResolvedEndpoints(boundIds, List.of());
+        }
+        List<WebhookEndpoint> rows = endpointService.resolveOwnedEnabled(radar.getUserId(), boundIds);
+        return new ResolvedEndpoints(boundIds, rows == null ? List.of() : rows);
+    }
+
     public DispatchSummary dispatchGroup(StrategyRadar radar, List<Map<String, Object>> symbols,
                                          String eventType, boolean forceNotify) {
-        List<WebhookEndpoint> targets = resolveEndpoints(radar);
-        List<String> boundIds = radarJson.parseStringList(radar.getEndpointIdsJson());
+        return dispatchGroup(radar, symbols, eventType, forceNotify, resolveEndpoints(radar));
+    }
+
+    public DispatchSummary dispatchGroup(StrategyRadar radar, List<Map<String, Object>> symbols,
+                                         String eventType, boolean forceNotify,
+                                         ResolvedEndpoints resolved) {
+        ResolvedEndpoints epState = resolved == null ? resolveEndpoints(radar) : resolved;
+        List<WebhookEndpoint> targets = epState.targets();
+        List<String> boundIds = epState.boundIds();
         if (!boundIds.isEmpty() && targets.isEmpty()) {
             String error = "bound endpoints disabled or deleted";
             log.warn("radar {} bound endpoints disabled or deleted count={}", radar.getId(), boundIds.size());
@@ -231,18 +251,5 @@ public class RadarDispatcher {
         entry.setLatencyMs(latencyMs);
         entry.setErrorMsg(errorMsg);
         mapper.insertLog(entry);
-    }
-
-    private List<WebhookEndpoint> resolveEndpoints(StrategyRadar radar) {
-        if (endpointService == null || radar.getEndpointIdsJson() == null
-                || radar.getEndpointIdsJson().isBlank()) {
-            return List.of();
-        }
-        List<String> ids = radarJson.parseStringList(radar.getEndpointIdsJson());
-        if (ids.isEmpty()) {
-            return List.of();
-        }
-        List<WebhookEndpoint> rows = endpointService.resolveOwnedEnabled(radar.getUserId(), ids);
-        return rows == null ? List.of() : rows;
     }
 }

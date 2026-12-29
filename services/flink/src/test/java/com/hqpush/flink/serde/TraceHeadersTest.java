@@ -61,7 +61,10 @@ class TraceHeadersTest {
                 "00-00000000000000000000000000000000-0123456789abcdef-01",
                 "00-" + VALID_TRACE + "-0000000000000000-01",
                 "ff-" + VALID_TRACE + "-0123456789abcdef-01",
-                "00-" + VALID_TRACE + "-0123456789abcdef-zz"
+                "FF-" + VALID_TRACE + "-0123456789abcdef-01",
+                "00-" + VALID_TRACE + "-0123456789abcdef-zz",
+                "00_" + VALID_TRACE + "-0123456789abcdef-01",
+                "00-" + VALID_TRACE + "-0123456789abcdef-01-extra"
         );
         for (String raw : invalid) {
             RecordHeaders h = new RecordHeaders();

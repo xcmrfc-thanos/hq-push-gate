@@ -11,7 +11,6 @@ import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.outbox.OutboxWriter;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
-import com.hqpush.biz.infrastructure.persistence.UserVipMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -33,7 +32,7 @@ class RuleServiceTest {
     private final ObjectMapper om = new ObjectMapper();
 
     private AlertRuleMapper mapper;
-    private UserVipMapper vip;
+    private CommerceService commerce;
     private WebhookEndpointService endpointService;
     private OutboxWriter outboxWriter;
     private RuleService svc;
@@ -41,10 +40,10 @@ class RuleServiceTest {
     @BeforeEach
     void setup() {
         mapper = Mockito.mock(AlertRuleMapper.class);
-        vip = Mockito.mock(UserVipMapper.class);
+        commerce = Mockito.mock(CommerceService.class);
         endpointService = Mockito.mock(WebhookEndpointService.class);
         outboxWriter = Mockito.mock(OutboxWriter.class);
-        RuleValidator validator = new RuleValidator(mapper, vip, endpointService, om);
+        RuleValidator validator = new RuleValidator(mapper, commerce, endpointService, om);
         svc = new RuleService(mapper, validator, outboxWriter);
     }
 
@@ -78,7 +77,7 @@ class RuleServiceTest {
     void createValidatesEnforcesAllowSmsNormalizesEndpointsAndWritesOutbox() throws Exception {
         when(mapper.lockUser(UID)).thenReturn(UID);
         when(mapper.countActiveByUser(UID)).thenReturn(0);
-        when(vip.findByUserId(UID)).thenReturn(vip("free", 5, 20, false, null));
+        when(commerce.planOf(UID)).thenReturn(vip("free", 5, 20, false, null));
         when(endpointService.resolveOwnedEnabled(UID, List.of("ep-1"))).thenReturn(List.of(new WebhookEndpoint()));
         doAnswer(inv -> {
             inv.<AlertRule>getArgument(0).setId(RID);
@@ -154,7 +153,7 @@ class RuleServiceTest {
 
         // 0 -> 1 激活 API 规则时按 api_max_sub(20) 而非 h5_max_sub(5) 校验
         when(mapper.findById(RID)).thenReturn(rule(3, 0, "api"));
-        when(vip.findByUserId(UID)).thenReturn(vip("free", 5, 20, false, null));
+        when(commerce.planOf(UID)).thenReturn(vip("free", 5, 20, false, null));
         when(mapper.countActiveByUser(UID)).thenReturn(10);
         when(mapper.updateStatus(RID, UID, 1)).thenReturn(4L);
         AlertRule apiEnabled = svc.updateStatus(UID, RID, 1);
@@ -180,5 +179,38 @@ class RuleServiceTest {
 
         assertThrows(BadRequestException.class, () -> svc.batchUpdateStatus(UID, List.of(), 0));
         assertThrows(BadRequestException.class, () -> svc.batchUpdateStatus(UID, List.of(RID), 2));
+    }
+
+    @Test
+    void batchUpdateStatusUsesSingleLockSingleVipLoadAndBatchSql() {
+        AlertRule r1 = rule(1, 0, "h5");
+        r1.setId("r-1");
+        AlertRule r2 = rule(2, 0, "h5");
+        r2.setId("r-2");
+        AlertRule u1 = rule(2, 1, "h5");
+        u1.setId("r-1");
+        AlertRule u2 = rule(3, 1, "h5");
+        u2.setId("r-2");
+
+        when(mapper.lockUser(UID)).thenReturn(UID);
+        when(mapper.findByIdsAndUser(UID, "{\"r-1\",\"r-2\"}")).thenReturn(List.of(r2, r1));
+        when(commerce.planOf(UID)).thenReturn(vip("free", 5, 20, false, null));
+        when(mapper.countActiveByUser(UID)).thenReturn(3);
+        when(mapper.batchUpdateStatus(UID, "{\"r-1\",\"r-2\"}", 1)).thenReturn(List.of(u2, u1));
+
+        List<AlertRule> out = svc.batchUpdateStatus(UID, List.of("r-1", "r-2", "r-1"), 1);
+        assertEquals(List.of("r-1", "r-2"), out.stream().map(AlertRule::getId).toList());
+        verify(mapper, times(1)).lockUser(UID);
+        verify(commerce, times(1)).planOf(UID);
+        verify(mapper, times(1)).countActiveByUser(UID);
+        verify(mapper, times(1)).findByIdsAndUser(UID, "{\"r-1\",\"r-2\"}");
+        verify(mapper, times(1)).batchUpdateStatus(UID, "{\"r-1\",\"r-2\"}", 1);
+        verify(outboxWriter, times(1)).writeRuleStatusBatch(out, true);
+        verify(mapper, never()).findById(anyString());
+        verify(mapper, never()).updateStatus(anyString(), anyString(), anyInt());
+
+        // 超过配额时拒绝批量激活且不执行 batchUpdateStatus
+        when(mapper.countActiveByUser(UID)).thenReturn(4);
+        assertThrows(QuotaExceededException.class, () -> svc.batchUpdateStatus(UID, List.of("r-1", "r-2"), 1));
     }
 }

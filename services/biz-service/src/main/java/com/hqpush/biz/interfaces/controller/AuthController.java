@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 用户身份认证接口（注册、登录、会话轮换、登出与一次性 WebSocket 票据签发）。
@@ -31,6 +32,9 @@ import java.util.Map;
 public class AuthController {
 
     private static final SecureRandom RNG = new SecureRandom();
+    private static final Pattern IPV4_PATTERN = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
+    private static final Pattern IPV6_PATTERN = Pattern.compile("[0-9a-fA-F:.]+");
+    private static final Pattern DOT_PATTERN = Pattern.compile("\\.");
 
     public static final String DEFAULT_TRUSTED_PROXIES =
             "127.0.0.1,::1,0:0:0:0:0:0:0:1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7";
@@ -161,15 +165,15 @@ public class AuthController {
     }
 
     private static boolean isIpLiteral(String s) {
-        if (s.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
-            for (String part : s.split("\\.")) {
+        if (IPV4_PATTERN.matcher(s).matches()) {
+            for (String part : DOT_PATTERN.split(s)) {
                 if (Integer.parseInt(part) > 255) {
                     return false;
                 }
             }
             return true;
         }
-        return s.contains(":") && s.matches("[0-9a-fA-F:.]+");
+        return s.contains(":") && IPV6_PATTERN.matcher(s).matches();
     }
 
     private static boolean isTrustedProxy(String ip, String proxySpec) {

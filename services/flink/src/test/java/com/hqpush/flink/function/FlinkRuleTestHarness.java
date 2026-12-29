@@ -15,6 +15,8 @@ import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.state.MapState;
 import org.apache.flink.api.common.state.MapStateDescriptor;
 import org.apache.flink.api.common.state.OperatorStateStore;
+import org.apache.flink.api.common.state.ValueState;
+import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.Gauge;
@@ -116,6 +118,8 @@ final class FlinkRuleTestHarness {
     static final class InMemoryMapState implements MapState<Object, Object> {
         private final Map<Object, Object> map = new LinkedHashMap<>();
         private final AtomicBoolean keyAvailable;
+        final AtomicLong getCalls = new AtomicLong();
+        final AtomicLong keysCalls = new AtomicLong();
 
         InMemoryMapState(AtomicBoolean keyAvailable) { this.keyAvailable = keyAvailable; }
 
@@ -125,17 +129,34 @@ final class FlinkRuleTestHarness {
             }
         }
 
-        @Override public Object get(Object k) { requireKey(); return map.get(k); }
+        @Override public Object get(Object k) { requireKey(); getCalls.incrementAndGet(); return map.get(k); }
         @Override public void put(Object k, Object v) { requireKey(); map.put(k, v); }
         @Override public void putAll(Map<Object, Object> e) { requireKey(); map.putAll(e); }
         @Override public void remove(Object k) { requireKey(); map.remove(k); }
         @Override public boolean contains(Object k) { requireKey(); return map.containsKey(k); }
         @Override public Iterable<Map.Entry<Object, Object>> entries() { requireKey(); return map.entrySet(); }
-        @Override public Iterable<Object> keys() { requireKey(); return map.keySet(); }
+        @Override public Iterable<Object> keys() { requireKey(); keysCalls.incrementAndGet(); return map.keySet(); }
         @Override public Iterable<Object> values() { requireKey(); return map.values(); }
         @Override public Iterator<Map.Entry<Object, Object>> iterator() { requireKey(); return map.entrySet().iterator(); }
         @Override public boolean isEmpty() { requireKey(); return map.isEmpty(); }
         @Override public void clear() { requireKey(); map.clear(); }
+    }
+
+    static final class InMemoryValueState<T> implements ValueState<T> {
+        private T val;
+        private final AtomicBoolean keyAvailable;
+
+        InMemoryValueState(AtomicBoolean keyAvailable) { this.keyAvailable = keyAvailable; }
+
+        private void requireKey() {
+            if (!keyAvailable.get()) {
+                throw new NullPointerException("no current key set in keyed state backend");
+            }
+        }
+
+        @Override public T value() { requireKey(); return val; }
+        @Override public void update(T value) { requireKey(); this.val = value; }
+        @Override public void clear() { requireKey(); this.val = null; }
     }
 
     static final class InMemoryListState<T> implements ListState<T> {
@@ -163,6 +184,7 @@ final class FlinkRuleTestHarness {
         final RuleMatchFunction fn = new RuleMatchFunction();
         final AtomicBoolean keyAvailable = new AtomicBoolean(false);
         final Map<String, InMemoryMapState> keyedStates = new ConcurrentHashMap<>();
+        final Map<String, InMemoryValueState<Object>> valueStates = new ConcurrentHashMap<>();
         final Map<String, InMemoryListState<?>> operatorStates = new ConcurrentHashMap<>();
         final Map<String, Counter> counters = new ConcurrentHashMap<>();
         final Map<String, Gauge<?>> gauges = new ConcurrentHashMap<>();
@@ -209,6 +231,9 @@ final class FlinkRuleTestHarness {
                         case "getMapState" -> keyedStates.computeIfAbsent(
                                 ((MapStateDescriptor<?, ?>) a[0]).getName(),
                                 k -> new InMemoryMapState(keyAvailable));
+                        case "getState" -> valueStates.computeIfAbsent(
+                                ((ValueStateDescriptor<?>) a[0]).getName(),
+                                k -> new InMemoryValueState<>(keyAvailable));
                         case "getMetricGroup" -> mg;
                         case "toString" -> "fake-runtime-context";
                         case "hashCode" -> System.identityHashCode(p);

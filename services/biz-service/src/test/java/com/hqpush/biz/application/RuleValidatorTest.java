@@ -7,7 +7,6 @@ import com.hqpush.biz.application.exception.ForbiddenException;
 import com.hqpush.biz.domain.AlertRule;
 import com.hqpush.biz.domain.UserVip;
 import com.hqpush.biz.infrastructure.persistence.AlertRuleMapper;
-import com.hqpush.biz.infrastructure.persistence.UserVipMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -28,16 +27,16 @@ class RuleValidatorTest {
 
     private final ObjectMapper om = new ObjectMapper();
     private AlertRuleMapper ruleMapper;
-    private UserVipMapper vipMapper;
+    private CommerceService commerce;
     private WebhookEndpointService endpointService;
     private RuleValidator validator;
 
     @BeforeEach
     void setup() {
         ruleMapper = Mockito.mock(AlertRuleMapper.class);
-        vipMapper = Mockito.mock(UserVipMapper.class);
+        commerce = Mockito.mock(CommerceService.class);
         endpointService = Mockito.mock(WebhookEndpointService.class);
-        validator = new RuleValidator(ruleMapper, vipMapper, endpointService, om);
+        validator = new RuleValidator(ruleMapper, commerce, endpointService, om);
     }
 
     @Test
@@ -66,12 +65,11 @@ class RuleValidatorTest {
     }
 
     @Test
-    void checkChannelPermissionEnforcesAllowSmsAndExpiry() {
-        UserVip expiredVip = new UserVip();
-        expiredVip.setPlanType("vip2");
-        expiredVip.setAllowSms(true);
-        expiredVip.setExpireTime(new Date(System.currentTimeMillis() - 60_000));
-        when(vipMapper.findByUserId("uid-expired")).thenReturn(expiredVip);
+    void checkChannelPermissionEnforcesAllowSmsViaCommerceService() {
+        UserVip freeVip = new UserVip();
+        freeVip.setPlanType("free");
+        freeVip.setAllowSms(false);
+        when(commerce.planOf("uid-expired")).thenReturn(freeVip);
 
         assertThrows(ForbiddenException.class, () -> validator.checkChannelPermission("uid-expired", "sms"));
         assertDoesNotThrow(() -> validator.checkChannelPermission("uid-expired", "email"));
@@ -80,7 +78,7 @@ class RuleValidatorTest {
         activeVip.setPlanType("vip1");
         activeVip.setAllowSms(true);
         activeVip.setExpireTime(new Date(System.currentTimeMillis() + 60_000));
-        when(vipMapper.findByUserId("uid-vip")).thenReturn(activeVip);
+        when(commerce.planOf("uid-vip")).thenReturn(activeVip);
         assertDoesNotThrow(() -> validator.checkChannelPermission("uid-vip", "sms"));
     }
 

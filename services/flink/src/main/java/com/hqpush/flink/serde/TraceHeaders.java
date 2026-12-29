@@ -7,22 +7,26 @@ import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.util.Locale;
+import java.util.HexFormat;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Kafka 链路追踪头编解码器：严格遵循 W3C {@code traceparent} 规范（参见
  * {@code docs/architecture/07-adr.md} 与 {@code docs/ops/observability/logging-json.md}）。
  *
- * <p>拒绝非法格式、非十六进制字符以及全零 trace-id / parent-id，不输出也不回退旧式自定义头。</p>
+ * <p>热路径零正则/零 {@code split} 固定偏移解析、缓存 Protobuf {@code trace_id} 字段描述符、
+ * 使用 {@link ThreadLocalRandom} 与 {@link HexFormat} 生成无锁 span-id。</p>
  */
 public final class TraceHeaders {
 
     public static final String TRACEPARENT = "traceparent";
 
-    private static final String ZERO_TRACE_ID = "00000000000000000000000000000000";
-    private static final String ZERO_SPAN_ID = "0000000000000000";
-    private static final SecureRandom RNG = new SecureRandom();
+    private static final int TRACEPARENT_LEN = 55; // 2 + 1 + 32 + 1 + 16 + 1 + 2
+    private static final HexFormat HEX = HexFormat.of();
+    private static final ConcurrentHashMap<Descriptors.Descriptor, Optional<Descriptors.FieldDescriptor>>
+            TRACE_FIELD_CACHE = new ConcurrentHashMap<>();
 
     private TraceHeaders() {
     }
@@ -45,7 +49,7 @@ public final class TraceHeaders {
 
     /** 读取 Protobuf 消息的 {@code trace_id} 字段（字段不存在或为空时返回空串）。 */
     public static String messageTraceId(Message msg) {
-        Descriptors.FieldDescriptor fd = msg.getDescriptorForType().findFieldByName("trace_id");
+        Descriptors.FieldDescriptor fd = traceField(msg);
         if (fd == null) {
             return "";
         }
@@ -60,7 +64,7 @@ public final class TraceHeaders {
         if (sanitized.isEmpty()) {
             return msg;
         }
-        Descriptors.FieldDescriptor fd = msg.getDescriptorForType().findFieldByName("trace_id");
+        Descriptors.FieldDescriptor fd = traceField(msg);
         if (fd == null) {
             return msg;
         }
@@ -103,87 +107,113 @@ public final class TraceHeaders {
         if (len > 32) {
             return "";
         }
-        StringBuilder hex = new StringBuilder(32);
+        char[] out = new char[32];
+        int pad = 32 - len;
+        for (int i = 0; i < pad; i++) {
+            out[i] = '0';
+        }
         boolean nonZero = false;
         for (int i = 0; i < len; i++) {
             char c = trimmed.charAt(i);
-            int d = Character.digit(c, 16);
+            int d = hexDigit(c);
             if (d < 0) {
                 return "";
             }
             if (d != 0) {
                 nonZero = true;
             }
-            hex.append(Character.toLowerCase(c));
+            out[pad + i] = toLowerAscii(c);
         }
-        if (!nonZero) {
-            return "";
-        }
-        if (hex.length() < 32) {
-            return "0".repeat(32 - hex.length()) + hex;
-        }
-        return hex.toString();
+        return nonZero ? new String(out) : "";
     }
 
+    /** 固定偏移解析 W3C {@code traceparent}（格式 {@code vv-32hex-16hex-ff}，总长 55，零 {@code split}）。 */
     private static String parseTraceparent(String raw) {
-        if (raw == null || raw.isBlank()) {
+        if (raw == null) {
             return "";
         }
-        String[] parts = raw.trim().split("-");
-        if (parts.length != 4) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && raw.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && raw.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        if (end - start != TRACEPARENT_LEN) {
             return "";
         }
-        if (!isHexOfLength(parts[0], 2) || "ff".equalsIgnoreCase(parts[0])) {
+        if (raw.charAt(start + 2) != '-' || raw.charAt(start + 35) != '-' || raw.charAt(start + 52) != '-') {
             return "";
         }
-        if (!isHexOfLength(parts[1], 32)) {
+        int v0 = hexDigit(raw.charAt(start));
+        int v1 = hexDigit(raw.charAt(start + 1));
+        if (v0 < 0 || v1 < 0 || (v0 == 15 && v1 == 15)) {
             return "";
         }
-        String traceId = parts[1].toLowerCase(Locale.ROOT);
-        if (ZERO_TRACE_ID.equals(traceId)) {
+        char[] traceChars = new char[32];
+        boolean traceNonZero = false;
+        for (int i = 0; i < 32; i++) {
+            char c = raw.charAt(start + 3 + i);
+            int d = hexDigit(c);
+            if (d < 0) {
+                return "";
+            }
+            if (d != 0) {
+                traceNonZero = true;
+            }
+            traceChars[i] = toLowerAscii(c);
+        }
+        if (!traceNonZero) {
             return "";
         }
-        if (!isHexOfLength(parts[2], 16)) {
-            return "";
-        }
-        if (ZERO_SPAN_ID.equals(parts[2].toLowerCase(Locale.ROOT))) {
-            return "";
-        }
-        if (!isHexOfLength(parts[3], 2)) {
-            return "";
-        }
-        return traceId;
-    }
-
-    private static boolean isHexOfLength(String s, int expectedLen) {
-        if (s == null || s.length() != expectedLen) {
-            return false;
-        }
-        for (int i = 0; i < expectedLen; i++) {
-            if (Character.digit(s.charAt(i), 16) < 0) {
-                return false;
+        boolean spanNonZero = false;
+        for (int i = 0; i < 16; i++) {
+            int d = hexDigit(raw.charAt(start + 36 + i));
+            if (d < 0) {
+                return "";
+            }
+            if (d != 0) {
+                spanNonZero = true;
             }
         }
-        return true;
+        if (!spanNonZero) {
+            return "";
+        }
+        if (hexDigit(raw.charAt(start + 53)) < 0 || hexDigit(raw.charAt(start + 54)) < 0) {
+            return "";
+        }
+        return new String(traceChars);
+    }
+
+    private static Descriptors.FieldDescriptor traceField(Message msg) {
+        Descriptors.Descriptor descriptor = msg.getDescriptorForType();
+        return TRACE_FIELD_CACHE.computeIfAbsent(descriptor,
+                d -> Optional.ofNullable(d.findFieldByName("trace_id"))).orElse(null);
+    }
+
+    private static int hexDigit(char c) {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
+    }
+
+    private static char toLowerAscii(char c) {
+        return (c >= 'A' && c <= 'F') ? (char) (c + 32) : c;
     }
 
     private static String randomSpanId() {
-        byte[] span = new byte[8];
-        RNG.nextBytes(span);
-        boolean allZero = true;
-        for (byte b : span) {
-            if (b != 0) {
-                allZero = false;
-                break;
-            }
+        long span = ThreadLocalRandom.current().nextLong();
+        if (span == 0L) {
+            span = 1L;
         }
-        if (allZero) {
-            span[7] = 1;
-        }
-        StringBuilder hex = new StringBuilder(16);
-        for (byte b : span) {
-            hex.append(String.format("%02x", b));
-        }
-        return hex.toString();
+        return HEX.toHexDigits(span);
     }
 }

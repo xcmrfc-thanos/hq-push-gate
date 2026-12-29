@@ -5,7 +5,9 @@ import com.hqpush.biz.application.exception.ConflictException;
 import com.hqpush.biz.application.exception.NotFoundException;
 import com.hqpush.biz.domain.DeveloperConfig;
 import com.hqpush.biz.infrastructure.persistence.DeveloperMapper;
+import com.hqpush.biz.infrastructure.security.OpenApiVerifier;
 import com.hqpush.biz.infrastructure.security.SecretBox;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,7 +19,7 @@ import java.util.HexFormat;
  * 开放平台开发者接入配置服务（AK/SK 签发、密钥轮换与推送模式切换）。
  *
  * <p>{@code app_secret} 强制经 {@link SecretBox} 加密为 {@code v1:} 密文落库（fail-closed），
- * 明文仅在创建或轮换响应中返回一次。</p>
+ * 明文仅在创建或轮换响应中返回一次；轮换与推送模式变更提交后主动失效 {@link OpenApiVerifier} 缓存。</p>
  */
 @Service
 public class DeveloperService {
@@ -26,10 +28,17 @@ public class DeveloperService {
 
     private final DeveloperMapper devs;
     private final SecretBox secretBox;
+    private final OpenApiVerifier openApiVerifier;
 
-    public DeveloperService(DeveloperMapper devs, SecretBox secretBox) {
+    @Autowired
+    public DeveloperService(DeveloperMapper devs, SecretBox secretBox, OpenApiVerifier openApiVerifier) {
         this.devs = devs;
         this.secretBox = secretBox;
+        this.openApiVerifier = openApiVerifier;
+    }
+
+    public DeveloperService(DeveloperMapper devs, SecretBox secretBox) {
+        this(devs, secretBox, null);
     }
 
     public record Issued(DeveloperConfig cfg, String plainSecret) {
@@ -37,10 +46,6 @@ public class DeveloperService {
 
     public DeveloperConfig getByUser(String userId) {
         return devs.findByUser(userId);
-    }
-
-    public DeveloperConfig getByAccessKey(String accessKey) {
-        return devs.findByAccessKey(accessKey);
     }
 
     @Transactional
@@ -73,6 +78,7 @@ public class DeveloperService {
         String plain = newAppSecret();
         cur.setAppSecret(secretBox.encrypt(plain));
         devs.updateSecret(userId, cur.getAppSecret());
+        invalidateCacheAfterCommit(cur.getAccessKey());
         return new Issued(cur, plain);
     }
 
@@ -84,6 +90,13 @@ public class DeveloperService {
         }
         String mode = normalizePushMode(pushMode, false);
         devs.updatePushMode(userId, mode);
+        invalidateCacheAfterCommit(cur.getAccessKey());
+    }
+
+    private void invalidateCacheAfterCommit(String accessKey) {
+        if (openApiVerifier != null) {
+            TransactionHooks.afterCommit(() -> openApiVerifier.invalidateDeveloperCache(accessKey));
+        }
     }
 
     private static String normalizePushMode(String pushMode, boolean allowDefault) {

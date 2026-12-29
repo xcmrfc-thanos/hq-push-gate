@@ -9,15 +9,11 @@ import com.hqpush.biz.domain.StrategyRadar;
 import com.hqpush.biz.domain.WebhookEndpoint;
 import com.hqpush.biz.infrastructure.client.AiScreenerClient;
 import com.hqpush.biz.infrastructure.persistence.StrategyRadarMapper;
-import com.hqpush.biz.infrastructure.redis.DistributedLockTemplate;
 import com.hqpush.biz.infrastructure.redis.RadarCooldownStore;
 import com.hqpush.biz.infrastructure.redis.RateLimiter;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,17 +21,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 策略雷达执行引擎：单雷达互斥锁扫描、入池/离池差集计算、手动触发与日志重放。
+ * 策略雷达执行引擎：5 秒同条件选股结果进程内单飞去重、入池/离池差集计算、单次端点加载与日志重放。
  *
- * <p>{@code runNow} 与 {@code replayLog} 均受账号限流保护；{@code runNow} 显式绕过冷却，
- * {@code replayLog} 拒绝已禁用或已删除端点。</p>
+ * <p>多副本互斥改由 {@link StrategyRadarMapper#claimDueActive(int)} 数据库原子认领保证，
+ * 取消单雷达 Redis 分布式锁热路径 RTT；{@code runNow} 与 {@code replayLog} 均受账号限流保护。</p>
  */
 @Service
 public class RadarExecutionService {
 
-    private static final Logger log = LoggerFactory.getLogger(RadarExecutionService.class);
+    private static final long SCREEN_CACHE_TTL_NS = TimeUnit.SECONDS.toNanos(5);
+    private static final int MAX_SCREEN_CACHE_ENTRIES = 512;
 
     @FunctionalInterface
     public interface ScreenClient {
@@ -56,35 +57,43 @@ public class RadarExecutionService {
     ) {
     }
 
+    private record ScreenCacheKey(String market, Map<String, Object> condition,
+                                  Map<String, Object> filters, String sortBy, int limit) {
+    }
+
+    private record CachedScreen(long expiresAtNs, CompletableFuture<List<Map<String, Object>>> future) {
+        boolean isValid(long nowNs) {
+            return nowNs < expiresAtNs && !future.isCompletedExceptionally();
+        }
+    }
+
     private final StrategyRadarMapper mapper;
     private final StrategyRadarService radarService;
     private final WebhookEndpointService endpointService;
     private final ScreenClient screenClient;
-    private final DistributedLockTemplate lockTemplate;
     private final RadarCooldownStore cooldowns;
     private final RadarDispatcher dispatcher;
     private final RadarJson radarJson;
     private final RateLimiter rateLimiter;
+    private final ConcurrentHashMap<ScreenCacheKey, CachedScreen> screenCache = new ConcurrentHashMap<>();
 
     @Autowired
     public RadarExecutionService(StrategyRadarMapper mapper,
                                  StrategyRadarService radarService,
                                  WebhookEndpointService endpointService,
                                  AiScreenerClient aiScreenerClient,
-                                 DistributedLockTemplate lockTemplate,
                                  RadarCooldownStore cooldowns,
                                  RadarDispatcher dispatcher,
                                  RadarJson radarJson,
                                  RateLimiter rateLimiter) {
         this(mapper, radarService, endpointService, aiScreenerClient::screen,
-                lockTemplate, cooldowns, dispatcher, radarJson, rateLimiter);
+                cooldowns, dispatcher, radarJson, rateLimiter);
     }
 
     public RadarExecutionService(StrategyRadarMapper mapper,
                                  StrategyRadarService radarService,
                                  WebhookEndpointService endpointService,
                                  ScreenClient screenClient,
-                                 DistributedLockTemplate lockTemplate,
                                  RadarCooldownStore cooldowns,
                                  RadarDispatcher dispatcher,
                                  RadarJson radarJson,
@@ -93,14 +102,13 @@ public class RadarExecutionService {
         this.radarService = radarService;
         this.endpointService = endpointService;
         this.screenClient = screenClient;
-        this.lockTemplate = lockTemplate;
         this.cooldowns = cooldowns;
         this.dispatcher = dispatcher;
         this.radarJson = radarJson;
         this.rateLimiter = rateLimiter;
     }
 
-    /** 手动立即执行（限流 + 绕过冷却过滤与静默/熔断门控）。 */
+    /** 手动立即执行（限流 + 绕过冷却过滤、选股短缓存与静默/熔断门控）。 */
     public RunOutcome runNow(String userId, String radarId) {
         rateLimiter.checkAccountAction(userId);
         StrategyRadar radar = radarService.getOwned(userId, radarId);
@@ -141,33 +149,14 @@ public class RadarExecutionService {
         return out;
     }
 
-    /** 执行单条雷达扫描（单雷达细粒度互斥锁串行）。 */
+    /** 执行单条雷达扫描（无每雷达分布式锁，定时调度使用 5s 同条件选股去重缓存）。 */
     public RunOutcome evaluate(StrategyRadar radar, boolean forceNotify) {
-        String lockKey = "lock:radar:" + radar.getId();
-        Duration ttl = Duration.ofSeconds(Math.max(30, radar.getIntervalSec()));
-        if (lockTemplate == null) {
-            return evaluateLocked(radar, forceNotify);
-        }
-        try {
-            return lockTemplate.executeWithLock(lockKey, ttl, () -> evaluateLocked(radar, forceNotify))
-                    .orElseGet(() -> {
-                        log.info("radar {} already running on another instance, skip", radar.getId());
-                        return new RunOutcome(radar.getLastHitCount(), 0, 0, false, false,
-                                null, null, "radar lock busy", List.of());
-                    });
-        } catch (Exception e) {
-            log.warn("acquire radar lock failed radar={}: {}", radar.getId(), e.getMessage());
-            return new RunOutcome(radar.getLastHitCount(), 0, 0, false, false,
-                    null, null, "radar lock unavailable", List.of());
-        }
-    }
-
-    private RunOutcome evaluateLocked(StrategyRadar radar, boolean forceNotify) {
         Map<String, Object> cond = radarJson.parseMap(radar.getConditionJson());
         Map<String, Object> filters = radar.getFiltersJson() == null
                 ? Map.of() : radarJson.parseMap(radar.getFiltersJson());
-        List<Map<String, Object>> currentRows = screenClient.screen(
-                radar.getMarket(), cond, filters, radar.getSortBy(), 100);
+        List<Map<String, Object>> currentRows = forceNotify
+                ? screenClient.screen(radar.getMarket(), cond, filters, radar.getSortBy(), 100)
+                : screenCached(radar.getMarket(), cond, filters, radar.getSortBy(), 100);
 
         boolean firstBaseline = radar.getLastHitsJson() == null;
         Set<String> prevSet = radarJson.parseStringSet(radar.getLastHitsJson());
@@ -201,7 +190,6 @@ public class RadarExecutionService {
         List<Map<String, Object>> toPushEnter = !entered.isEmpty()
                 ? entered
                 : (forceNotify && !currentRows.isEmpty() ? currentRows : List.of());
-        // 手动 runNow 显式绕过冷却，定时扫描按冷却去重
         if (!forceNotify) {
             toPushEnter = cooldowns.filter(radar, toPushEnter, RadarCooldownStore.EVENT_ENTER);
         }
@@ -212,18 +200,23 @@ public class RadarExecutionService {
         Summary summary = new Summary();
         RadarDispatcher.DispatchSummary enterDs = null;
         RadarDispatcher.DispatchSummary exitDs = null;
-        if (!toPushEnter.isEmpty()) {
-            enterDs = dispatcher.dispatchGroup(radar, toPushEnter, RadarCooldownStore.EVENT_ENTER, forceNotify);
-            summary.merge(enterDs);
-            if (enterDs.delivered()) {
-                cooldowns.mark(radar, toPushEnter, RadarCooldownStore.EVENT_ENTER);
+        if (!toPushEnter.isEmpty() || !toPushExit.isEmpty()) {
+            RadarDispatcher.ResolvedEndpoints endpoints = dispatcher.resolveEndpoints(radar);
+            if (!toPushEnter.isEmpty()) {
+                enterDs = dispatcher.dispatchGroup(
+                        radar, toPushEnter, RadarCooldownStore.EVENT_ENTER, forceNotify, endpoints);
+                summary.merge(enterDs);
+                if (enterDs.delivered()) {
+                    cooldowns.mark(radar, toPushEnter, RadarCooldownStore.EVENT_ENTER);
+                }
             }
-        }
-        if (!toPushExit.isEmpty()) {
-            exitDs = dispatcher.dispatchGroup(radar, toPushExit, RadarCooldownStore.EVENT_EXIT, forceNotify);
-            summary.merge(exitDs);
-            if (exitDs.delivered()) {
-                cooldowns.mark(radar, toPushExit, RadarCooldownStore.EVENT_EXIT);
+            if (!toPushExit.isEmpty()) {
+                exitDs = dispatcher.dispatchGroup(
+                        radar, toPushExit, RadarCooldownStore.EVENT_EXIT, forceNotify, endpoints);
+                summary.merge(exitDs);
+                if (exitDs.delivered()) {
+                    cooldowns.mark(radar, toPushExit, RadarCooldownStore.EVENT_EXIT);
+                }
             }
         }
 
@@ -231,6 +224,53 @@ public class RadarExecutionService {
         return new RunOutcome(currentSyms.size(), entered.size(), exitedRows.size(),
                 summary.pushed, summary.delivered, summary.statusCode, summary.latencyMs,
                 summary.errorMsg, entered);
+    }
+
+    private List<Map<String, Object>> screenCached(String market, Map<String, Object> cond,
+                                                   Map<String, Object> filters, String sortBy, int limit) {
+        ScreenCacheKey key = new ScreenCacheKey(market, cond, filters, sortBy, limit);
+        long nowNs = System.nanoTime();
+        CachedScreen existing = screenCache.get(key);
+        if (existing != null && existing.isValid(nowNs)) {
+            return joinScreen(existing.future());
+        }
+        if (screenCache.size() > MAX_SCREEN_CACHE_ENTRIES) {
+            screenCache.entrySet().removeIf(e -> !e.getValue().isValid(nowNs));
+            if (screenCache.size() > MAX_SCREEN_CACHE_ENTRIES) {
+                screenCache.clear();
+            }
+        }
+        CompletableFuture<List<Map<String, Object>>> created = new CompletableFuture<>();
+        CachedScreen candidate = new CachedScreen(nowNs + SCREEN_CACHE_TTL_NS, created);
+        CachedScreen winner = screenCache.compute(key, (k, cur) ->
+                (cur != null && cur.isValid(nowNs)) ? cur : candidate);
+        if (winner == candidate) {
+            try {
+                List<Map<String, Object>> rows = screenClient.screen(market, cond, filters, sortBy, limit);
+                List<Map<String, Object>> safe = rows == null ? List.of() : List.copyOf(rows);
+                created.complete(safe);
+                return safe;
+            } catch (Throwable t) {
+                screenCache.remove(key, candidate);
+                created.completeExceptionally(t);
+                if (t instanceof RuntimeException re) {
+                    throw re;
+                }
+                throw new IllegalStateException("radar screen failed", t);
+            }
+        }
+        return joinScreen(winner.future());
+    }
+
+    private static List<Map<String, Object>> joinScreen(CompletableFuture<List<Map<String, Object>>> future) {
+        try {
+            return future.join();
+        } catch (CompletionException ce) {
+            if (ce.getCause() instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException("radar screen failed", ce.getCause());
+        }
     }
 
     private void persistNextHits(StrategyRadar radar, Set<String> prevSet, List<String> currentSyms,

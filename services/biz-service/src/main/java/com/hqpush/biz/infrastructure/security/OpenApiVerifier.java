@@ -5,6 +5,9 @@ import com.hqpush.biz.domain.DeveloperConfig;
 import com.hqpush.biz.infrastructure.persistence.DeveloperMapper;
 import com.hqpush.biz.infrastructure.persistence.UsageMapper;
 import com.hqpush.biz.infrastructure.redis.RedisAtomicCounter;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
@@ -14,25 +17,46 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 开放平台 AK/SK 请求鉴权器（时间窗 ±300s、RFC3986 规范化查询串、HMAC-SHA256 恒时比签与 Nonce 防重放）。
  *
- * <p>严格 fail-closed：仅接受 {@link SecretBox} 加密后的 {@code v1:} 形态 {@code app_secret}。</p>
+ * <p>严格 fail-closed：仅接受 {@link SecretBox} 加密后的 {@code v1:} 形态 {@code app_secret}；
+ * 开发者配置使用 30 秒进程内缓存（轮换/改推送模式时失效），调用计量经有界队列异步批量落库并在停机时排空。</p>
  */
 @Component
 public class OpenApiVerifier {
 
+    private static final Logger log = LoggerFactory.getLogger(OpenApiVerifier.class);
+
     public static final long TS_WINDOW_MS = 300_000;
     public static final long NONCE_TTL_SECONDS = 600;
+    private static final long DEV_CACHE_TTL_NS = TimeUnit.SECONDS.toNanos(30);
+    private static final int MAX_DEV_CACHE_SIZE = 2048;
+    private static final int USAGE_QUEUE_CAPACITY = 4096;
+    private static final int USAGE_BATCH_SIZE = 100;
+
+    private record CachedDev(DeveloperConfig config, long expiresAtNs) {
+    }
 
     private final DeveloperMapper devs;
     private final StringRedisTemplate redis;
     private final UsageMapper usage;
     private final SecretBox secretBox;
     private final long rateLimitPerMin;
+    private final ConcurrentHashMap<String, CachedDev> devCache = new ConcurrentHashMap<>();
+    private final ArrayBlockingQueue<UsageMapper.UsageEntry> usageQueue =
+            new ArrayBlockingQueue<>(USAGE_QUEUE_CAPACITY);
+    private final ScheduledExecutorService usageFlusher;
 
     public OpenApiVerifier(DeveloperMapper devs, StringRedisTemplate redis,
                            UsageMapper usage, SecretBox secretBox) {
@@ -41,6 +65,12 @@ public class OpenApiVerifier {
         this.usage = usage;
         this.secretBox = secretBox;
         this.rateLimitPerMin = parseRateLimit();
+        this.usageFlusher = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "open-usage-flusher");
+            t.setDaemon(true);
+            return t;
+        });
+        this.usageFlusher.scheduleWithFixedDelay(this::flushUsageQueue, 1, 1, TimeUnit.SECONDS);
     }
 
     private static long parseRateLimit() {
@@ -85,6 +115,13 @@ public class OpenApiVerifier {
                 .orElse("");
     }
 
+    /** 失效指定 AccessKey 的开发者配置缓存（密钥轮换或推送模式变更后调用）。 */
+    public void invalidateDeveloperCache(String accessKey) {
+        if (accessKey != null && !accessKey.isBlank()) {
+            devCache.remove(accessKey.trim());
+        }
+    }
+
     /** 完整校验入口；通过返回开发者配置，失败抛出带业务码与 HTTP 状态码的 {@link OpenApiException}。 */
     public DeveloperConfig verify(String method, String path, String rawQuery, String body,
                                   String accessKey, String ts, String nonce, String signature) {
@@ -99,7 +136,7 @@ public class OpenApiVerifier {
                 || tsTrim.isEmpty() || tsTrim.length() > 32 || sigTrim.isEmpty() || sigTrim.length() > 256) {
             throw new OpenApiException(40104, 401, "invalid auth parameters");
         }
-        DeveloperConfig dev = devs.findByAccessKey(ak);
+        DeveloperConfig dev = loadDeveloper(ak);
         if (dev == null) {
             throw new OpenApiException(40104, 401, "unknown access key");
         }
@@ -138,6 +175,27 @@ public class OpenApiVerifier {
         return dev;
     }
 
+    private DeveloperConfig loadDeveloper(String ak) {
+        long nowNs = System.nanoTime();
+        CachedDev cached = devCache.get(ak);
+        if (cached != null && nowNs < cached.expiresAtNs()) {
+            return cached.config();
+        }
+        DeveloperConfig dev = devs.findByAccessKey(ak);
+        if (dev == null) {
+            devCache.remove(ak);
+            return null;
+        }
+        if (devCache.size() > MAX_DEV_CACHE_SIZE) {
+            devCache.entrySet().removeIf(e -> nowNs >= e.getValue().expiresAtNs());
+            if (devCache.size() > MAX_DEV_CACHE_SIZE) {
+                devCache.clear();
+            }
+        }
+        devCache.put(ak, new CachedDev(dev, nowNs + DEV_CACHE_TTL_NS));
+        return dev;
+    }
+
     private void rateLimit(String accessKey) {
         String window = String.valueOf(System.currentTimeMillis() / 60_000);
         String key = "open:rl:" + accessKey + ":" + window;
@@ -147,12 +205,47 @@ public class OpenApiVerifier {
         }
     }
 
+    /** 异步入队调用计量（满队时非阻塞丢弃，不拖慢开放接口响应）。 */
     public void recordUsage(String accessKey, String path, int statusCode, long latencyMs) {
-        try {
-            usage.insert(accessKey, path, statusCode, (int) Math.min(latencyMs, Integer.MAX_VALUE));
-        } catch (Exception ignored) {
-            // 计量失败不阻塞主请求
+        UsageMapper.UsageEntry entry = new UsageMapper.UsageEntry(
+                accessKey, path, statusCode, (int) Math.min(Math.max(latencyMs, 0L), Integer.MAX_VALUE));
+        if (!usageQueue.offer(entry)) {
+            log.debug("open usage queue full, dropping usage record ak={} path={}", accessKey, path);
+        } else if (usageQueue.size() >= USAGE_BATCH_SIZE && !usageFlusher.isShutdown()) {
+            usageFlusher.execute(this::flushUsageQueue);
         }
+    }
+
+    /** 将有界队列中积压的调用计量按批次刷写至 {@code open_usage_log}。 */
+    public void flushUsageQueue() {
+        if (usage == null || usageQueue.isEmpty()) {
+            return;
+        }
+        while (!usageQueue.isEmpty()) {
+            List<UsageMapper.UsageEntry> batch = new ArrayList<>(USAGE_BATCH_SIZE);
+            if (usageQueue.drainTo(batch, USAGE_BATCH_SIZE) == 0) {
+                break;
+            }
+            try {
+                usage.insertBatch(batch);
+            } catch (Exception e) {
+                log.debug("flush open_usage_log batch failed size={}: {}", batch.size(), e.getMessage());
+            }
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        usageFlusher.shutdown();
+        try {
+            if (!usageFlusher.awaitTermination(3, TimeUnit.SECONDS)) {
+                usageFlusher.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            usageFlusher.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+        flushUsageQueue();
     }
 
     private static String decodeQueryComponent(String s) {
