@@ -61,5 +61,5 @@ func (s *PGStore) Close() error { return s.db.Close() }
 func (s *PGStore) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *PGStore) do(ctx context.Context, fn func(context.Context) error) error {
-	return s.exec.Do(ctx, fn)
+	return s.exec.DoSync(ctx, fn)
 }

@@ -56,9 +56,6 @@ type kafkaPublisher struct {
 	exec *resilience.Executor
 }
 
-// NewKafkaPublisher 创建无熔断保护的 ws_push 发布适配器。
-func NewKafkaPublisher(w *kafkax.Writer) application.Publisher { return &kafkaPublisher{w: w} }
-
 // NewKafkaPublisherWithBreaker 创建带韧性执行器熔断保护的 ws_push 发布适配器。
 func NewKafkaPublisherWithBreaker(w *kafkax.Writer, b *resilience.Breaker) application.Publisher {
 	var exec *resilience.Executor
@@ -75,31 +72,7 @@ func (p *kafkaPublisher) PublishAlert(ctx context.Context, gatewayID string, slo
 		TraceId:     d.GetTraceId(),
 		Payload:     &hqv1.WsPushMsg_Alert{Alert: d},
 	}
-	return p.exec.Do(ctx, func(cctx context.Context) error {
+	return p.exec.DoSync(ctx, func(cctx context.Context) error {
 		return p.w.PublishProto(cctx, contract.TopicWsPush, formatSlot(slot), msg)
-	})
-}
-
-// RuleBcastPublisher 面向 rule_bcast 的规则撤销事件发布适配器。
-type RuleBcastPublisher struct {
-	w    *kafkax.Writer
-	exec *resilience.Executor
-}
-
-// NewRuleBcastPublisher 创建 rule_bcast 发布适配器。
-func NewRuleBcastPublisher(w *kafkax.Writer) *RuleBcastPublisher { return &RuleBcastPublisher{w: w} }
-
-// WithBreaker 注入 Kafka 熔断器并封装为 resilience.Executor。
-func (p *RuleBcastPublisher) WithBreaker(b *resilience.Breaker) *RuleBcastPublisher {
-	if b != nil {
-		p.exec = resilience.NewExecutor(0, b)
-	}
-	return p
-}
-
-// PublishRuleDelete 发布单条规则删除事件至 rule_bcast。
-func (p *RuleBcastPublisher) PublishRuleDelete(ctx context.Context, msg *hqv1.RuleMsg) error {
-	return p.exec.Do(ctx, func(cctx context.Context) error {
-		return p.w.PublishProto(cctx, contract.TopicRuleBcast, msg.RuleId, msg)
 	})
 }

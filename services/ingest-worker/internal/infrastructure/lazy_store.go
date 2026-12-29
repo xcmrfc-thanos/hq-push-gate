@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-sql-driver/mysql"
@@ -27,6 +28,9 @@ type LazyStore[T io.Closer] struct {
 	dsn            string
 	store          T
 	connected      bool
+	connecting     bool
+	connectDone    chan struct{}
+	ready          atomic.Bool
 	log            *slog.Logger
 	lastErr        time.Time
 	retryInterval  time.Duration
@@ -49,7 +53,9 @@ func NewLazyStore[T io.Closer](
 		retryInterval:  defaultRetryInterval,
 		connectTimeout: defaultConnectTimeout,
 	}
-	if dsn != "" {
+	if dsn == "" {
+		h.ready.Store(true)
+	} else {
 		_, _ = h.Get(ctx)
 	}
 	return h
@@ -65,45 +71,76 @@ func (h *LazyStore[T]) WithRetryInterval(d time.Duration) *LazyStore[T] {
 	return h
 }
 
-// Get 返回已建立的底层存储；未连接且超出重连冷却期时自动尝试重连。
+// Get 返回已建立的底层存储；未连接且超出重连冷却期时自动尝试重连（连接建链在锁外执行）。
 func (h *LazyStore[T]) Get(ctx context.Context) (T, bool) {
 	var zero T
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.connected {
-		return h.store, true
-	}
-	if h.dsn == "" || h.connect == nil {
-		return zero, false
-	}
-	interval := h.retryInterval
-	if interval <= 0 {
-		interval = defaultRetryInterval
-	}
-	if !h.lastErr.IsZero() && time.Since(h.lastErr) < interval {
-		return zero, false
-	}
-	timeout := h.connectTimeout
-	if timeout <= 0 {
-		timeout = defaultConnectTimeout
-	}
-	cctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	store, err := h.connect(cctx, h.dsn)
-	if err != nil {
-		h.lastErr = time.Now()
-		if h.log != nil {
-			h.log.Warn(h.name+" connect failed", "dsn", SanitizeDSN(h.dsn), "err", err)
+	for {
+		h.mu.Lock()
+		if h.connected {
+			s := h.store
+			h.mu.Unlock()
+			return s, true
 		}
-		return zero, false
+		if h.dsn == "" || h.connect == nil {
+			h.mu.Unlock()
+			return zero, false
+		}
+		if h.connecting {
+			waitCh := h.connectDone
+			h.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return zero, false
+			case <-waitCh:
+				continue
+			}
+		}
+		interval := h.retryInterval
+		if interval <= 0 {
+			interval = defaultRetryInterval
+		}
+		if !h.lastErr.IsZero() && time.Since(h.lastErr) < interval {
+			h.mu.Unlock()
+			return zero, false
+		}
+		h.connecting = true
+		done := make(chan struct{})
+		h.connectDone = done
+		dsn := h.dsn
+		connectFn := h.connect
+		timeout := h.connectTimeout
+		if timeout <= 0 {
+			timeout = defaultConnectTimeout
+		}
+		h.mu.Unlock()
+
+		cctx, cancel := context.WithTimeout(ctx, timeout)
+		store, err := connectFn(cctx, dsn)
+		cancel()
+
+		h.mu.Lock()
+		h.connecting = false
+		h.connectDone = nil
+		if err != nil {
+			h.lastErr = time.Now()
+			h.mu.Unlock()
+			close(done)
+			if h.log != nil {
+				h.log.Warn(h.name+" connect failed", "dsn", SanitizeDSN(dsn), "err", err)
+			}
+			return zero, false
+		}
+		h.lastErr = time.Time{}
+		h.store = store
+		h.connected = true
+		h.ready.Store(true)
+		h.mu.Unlock()
+		close(done)
+		if h.log != nil {
+			h.log.Info(h.name + " connected")
+		}
+		return store, true
 	}
-	h.lastErr = time.Time{}
-	h.store = store
-	h.connected = true
-	if h.log != nil {
-		h.log.Info(h.name + " connected")
-	}
-	return h.store, true
 }
 
 // Enabled 返回是否配置了非空 DSN。
@@ -113,11 +150,9 @@ func (h *LazyStore[T]) Enabled() bool {
 	return h.dsn != ""
 }
 
-// Ready 返回存储是否就绪（已连接或未配置 DSN 视为就绪）。
+// Ready 无锁返回存储是否就绪（已连接或未配置 DSN 视为就绪）。
 func (h *LazyStore[T]) Ready() bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.connected || h.dsn == ""
+	return h.ready.Load()
 }
 
 // Close 关闭底层存储并重置就绪状态。
@@ -129,6 +164,7 @@ func (h *LazyStore[T]) Close() {
 		var zero T
 		h.store = zero
 		h.connected = false
+		h.ready.Store(h.dsn == "")
 	}
 }
 

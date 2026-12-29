@@ -4,6 +4,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -46,7 +47,7 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 //   - 超时 PROCESSING（updated_at < NOW()-60s）回收时递增 retry_count；
 //   - 返回认领后的 updated_at 作为乐观锁令牌，后续状态回写必须匹配。
 func (s *Store) ClaimPending(ctx context.Context, limit, maxRetry int) ([]*domain.OutboxRow, error) {
-	return resilience.DoValue(ctx, s.exec, func(cctx context.Context) ([]*domain.OutboxRow, error) {
+	return resilience.DoValueSync(ctx, s.exec, func(cctx context.Context) ([]*domain.OutboxRow, error) {
 		rows, err := s.db.QueryContext(cctx,
 			`WITH expired_ids AS (
 			   SELECT o.id
@@ -123,6 +124,38 @@ func (s *Store) MarkPublished(ctx context.Context, id string, expected time.Time
 		 WHERE id=$1 AND status='PROCESSING' AND updated_at=$2`, id, expected)
 }
 
+// MarkPublishedBatch 批量标记事件已发布；仅当仍持有效 PROCESSING 租约且 updated_at 匹配时生效。
+func (s *Store) MarkPublishedBatch(ctx context.Context, ids []string, expected []time.Time) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if len(ids) != len(expected) {
+		return 0, errors.New("mark published batch: mismatched ids and expected lengths")
+	}
+	if len(ids) == 1 {
+		ok, err := s.MarkPublished(ctx, ids[0], expected[0])
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			return 1, nil
+		}
+		return 0, nil
+	}
+	return resilience.DoValueSync(ctx, s.exec, func(cctx context.Context) (int64, error) {
+		res, err := s.db.ExecContext(cctx,
+			`UPDATE outbox_event o
+			 SET status='PUBLISHED', published_at=NOW()
+			 FROM unnest($1::uuid[], $2::timestamptz[]) AS v(id, expected_updated_at)
+			 WHERE o.id = v.id AND o.status='PROCESSING' AND o.updated_at = v.expected_updated_at`,
+			ids, expected)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	})
+}
+
 // MarkFailed 标记可重试失败并递增 retry_count；仅当仍持有效租约时生效。
 func (s *Store) MarkFailed(ctx context.Context, id string, expected time.Time, reason string, next time.Time) (bool, error) {
 	return s.execLeaseUpdate(ctx,
@@ -151,7 +184,7 @@ func (s *Store) MarkDead(ctx context.Context, id string, expected time.Time, rea
 
 // CleanupBefore 批量删除超过保留期的 PUBLISHED 事件（见 docs/architecture/03-data-and-contracts.md）。
 func (s *Store) CleanupBefore(ctx context.Context, before time.Time, limit int) (int64, error) {
-	return resilience.DoValue(ctx, s.exec, func(cctx context.Context) (int64, error) {
+	return resilience.DoValueSync(ctx, s.exec, func(cctx context.Context) (int64, error) {
 		res, err := s.db.ExecContext(cctx,
 			`DELETE FROM outbox_event
 			 WHERE id IN (
@@ -169,7 +202,7 @@ func (s *Store) CleanupBefore(ctx context.Context, before time.Time, limit int) 
 }
 
 func (s *Store) execLeaseUpdate(ctx context.Context, query string, args ...any) (bool, error) {
-	return resilience.DoValue(ctx, s.exec, func(cctx context.Context) (bool, error) {
+	return resilience.DoValueSync(ctx, s.exec, func(cctx context.Context) (bool, error) {
 		res, err := s.db.ExecContext(cctx, query, args...)
 		if err != nil {
 			return false, err

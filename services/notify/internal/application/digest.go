@@ -16,6 +16,8 @@ import (
 const (
 	digestMaxItems     = 50
 	digestFlushTimeout = 15 * time.Second
+	digestWorkerCount  = 8
+	digestQueueSize    = 256
 )
 
 // DigestItem 短窗口聚合摘要中的单条告警记录。
@@ -40,13 +42,18 @@ type digestBucket struct {
 	timer      *time.Timer
 }
 
-// DigestManager 按 (user_id, endpoint_id) 维护短窗口聚合桶，支持到期、满 50 条或停机 Drain 刷出。
+// DigestManager 按 (user_id, endpoint_id) 维护短窗口聚合桶，通过有界 worker 池执行到期刷出，
+// 支持满 50 条即时刷出与停机 Drain 零丢弃。
 type DigestManager struct {
-	mu      sync.Mutex
-	buckets map[string]*digestBucket
-	max     int
-	flush   func(*digestBucket)
-	wg      sync.WaitGroup
+	mu          sync.Mutex
+	buckets     map[string]*digestBucket
+	max         int
+	flush       func(*digestBucket)
+	jobs        chan *digestBucket
+	workersOnce sync.Once
+	workersWG   sync.WaitGroup
+	wg          sync.WaitGroup
+	stopped     bool
 }
 
 func newDigestManager(flush func(*digestBucket)) *DigestManager {
@@ -54,7 +61,23 @@ func newDigestManager(flush func(*digestBucket)) *DigestManager {
 		buckets: make(map[string]*digestBucket),
 		max:     digestMaxItems,
 		flush:   flush,
+		jobs:    make(chan *digestBucket, digestQueueSize),
 	}
+}
+
+func (m *DigestManager) ensureWorkers() {
+	m.workersOnce.Do(func() {
+		for i := 0; i < digestWorkerCount; i++ {
+			m.workersWG.Add(1)
+			go func() {
+				defer m.workersWG.Done()
+				for b := range m.jobs {
+					m.flush(b)
+					m.wg.Done()
+				}
+			}()
+		}
+	})
 }
 
 func digestKey(userID, endpointID string) string {
@@ -104,20 +127,24 @@ func (m *DigestManager) Add(userID, endpointID string, ep *WebhookEndpointRow, e
 
 func (m *DigestManager) flushKey(key string) {
 	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
 	b := m.buckets[key]
 	if b != nil {
 		delete(m.buckets, key)
 		m.wg.Add(1)
+		m.ensureWorkers()
 	}
 	m.mu.Unlock()
 	if b == nil {
 		return
 	}
-	defer m.wg.Done()
-	m.flush(b)
+	m.jobs <- b
 }
 
-// FlushAll 强制刷出全部待发送聚合桶（供优雅停机 Drain 调用，零丢弃）。
+// FlushAll 强制刷出全部待发送聚合桶并等待在途 worker 完成（供优雅停机 Drain 调用，零丢弃）。
 func (m *DigestManager) FlushAll() {
 	if m == nil {
 		return
@@ -150,6 +177,23 @@ func (m *DigestManager) FlushAll() {
 		m.wg.Done()
 	}
 	m.wg.Wait()
+}
+
+// Stop 刷出全部残留聚合桶并关闭后台 worker 池（仅在进程停机 Wait 阶段调用）。
+func (m *DigestManager) Stop() {
+	if m == nil {
+		return
+	}
+	m.FlushAll()
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	m.stopped = true
+	close(m.jobs)
+	m.mu.Unlock()
+	m.workersWG.Wait()
 }
 
 func (d *Dispatcher) flushDigestBucket(b *digestBucket) {

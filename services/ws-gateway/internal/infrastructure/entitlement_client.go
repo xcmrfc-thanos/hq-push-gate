@@ -102,7 +102,7 @@ func (f *HTTPEntitlementFetcher) Fetch(ctx context.Context, uid string) (Entitle
 	target := f.baseURL + "/internal/v1/entitlement/" + url.PathEscape(uid)
 	var res EntitlementResult
 	var found bool
-	err := f.exec.Do(ctx, func(cctx context.Context) error {
+	err := f.exec.DoSync(ctx, func(cctx context.Context) error {
 		req, err := http.NewRequestWithContext(cctx, http.MethodGet, target, nil)
 		if err != nil {
 			return err

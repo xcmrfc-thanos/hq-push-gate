@@ -156,6 +156,20 @@ func (s *PGStore) DeveloperByUser(ctx context.Context, userID string) (*applicat
 	return d, nil
 }
 
+// ContactOfUser 单次查询同时返回用户邮箱与手机号，避免投递路径产生两次用户表查询。
+func (s *PGStore) ContactOfUser(ctx context.Context, userID string) (email, phone string, err error) {
+	err = s.do(ctx, func(cctx context.Context) error {
+		e := s.db.QueryRowContext(cctx,
+			`SELECT COALESCE(email, ''), COALESCE(phone, '') FROM "user" WHERE id = $1`, userID).
+			Scan(&email, &phone)
+		if e != nil && !errors.Is(e, sql.ErrNoRows) {
+			return e
+		}
+		return nil
+	})
+	return email, phone, err
+}
+
 // EmailOfUser 查询用户邮箱地址。
 func (s *PGStore) EmailOfUser(ctx context.Context, userID string) (string, error) {
 	var email string

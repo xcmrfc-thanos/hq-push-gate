@@ -239,7 +239,17 @@ func (d *Dispatcher) FlushDigest() {
 // Wait 等待异步 worker 全部退出并刷出残留聚合摘要。
 func (d *Dispatcher) Wait() {
 	d.wg.Wait()
-	d.FlushDigest()
+	if d.digest != nil {
+		d.digest.Stop()
+	}
+}
+
+// DeliverDirect 同步复用 Dispatcher 共享投递管线（配额、审计、重试），供策略雷达等外部同步推送复用。
+func (d *Dispatcher) DeliverDirect(ctx context.Context, req *DeliveryRequest) (DeliveryResult, error) {
+	if req == nil {
+		return DeliveryResult{}, nil
+	}
+	return d.pipeline.Deliver(ctx, req)
 }
 
 // Dispatch 对单用户单条告警执行渠道偏好决策与外部投递；失败仅记录审计日志，不阻塞主链路。
@@ -262,23 +272,72 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 			"user_id", delivery.UserId, "event_id", delivery.EventId, "scope", "user")
 		return
 	}
-	to, err := d.store.EmailOfUser(ctx, delivery.UserId)
-	if err != nil {
-		d.log.Error("dispatch query email failed", "user_id", delivery.UserId, "err", err)
-		return
+
+	var (
+		contactLoaded bool
+		emailLoaded   bool
+		phoneLoaded   bool
+		cachedEmail   string
+		cachedPhone   string
+		contactErr    error
+	)
+	loadContact := func() error {
+		if contactLoaded {
+			return contactErr
+		}
+		contactLoaded = true
+		if cs, ok := d.store.(ContactStore); ok {
+			cachedEmail, cachedPhone, contactErr = cs.ContactOfUser(ctx, delivery.UserId)
+			emailLoaded = true
+			phoneLoaded = true
+		}
+		return contactErr
+	}
+	getEmail := func() (string, error) {
+		if err := loadContact(); err != nil {
+			return "", err
+		}
+		if !emailLoaded {
+			emailLoaded = true
+			var eerr error
+			cachedEmail, eerr = d.store.EmailOfUser(ctx, delivery.UserId)
+			if eerr != nil {
+				return "", eerr
+			}
+		}
+		return cachedEmail, nil
+	}
+	getPhone := func() (string, error) {
+		if err := loadContact(); err != nil {
+			return "", err
+		}
+		if !phoneLoaded {
+			phoneLoaded = true
+			var perr error
+			cachedPhone, perr = d.store.PhoneOfUser(ctx, delivery.UserId)
+			if perr != nil {
+				return "", perr
+			}
+		}
+		return cachedPhone, nil
 	}
 
-	mailMsg := channel.OutboundMessage{
-		UserID:  delivery.UserId,
-		EventID: delivery.EventId,
-		RuleID:  ruleID,
-		Subject: fmt.Sprintf("【行情告警】%s %s", delivery.Market.String(), delivery.Symbol),
-		Body: fmt.Sprintf("触发时间：%s\n标题：%s\n详情：%s\n",
-			time.UnixMilli(delivery.TriggerTs).Format("2006-01-02 15:04:05"),
-			delivery.Title, delivery.DetailJson),
-		Recipient: to,
-	}
 	sendMail := func() {
+		to, err := getEmail()
+		if err != nil {
+			d.log.Error("dispatch query email failed", "user_id", delivery.UserId, "err", err)
+			return
+		}
+		mailMsg := channel.OutboundMessage{
+			UserID:  delivery.UserId,
+			EventID: delivery.EventId,
+			RuleID:  ruleID,
+			Subject: fmt.Sprintf("【行情告警】%s %s", delivery.Market.String(), delivery.Symbol),
+			Body: fmt.Sprintf("触发时间：%s\n标题：%s\n详情：%s\n",
+				time.UnixMilli(delivery.TriggerTs).Format("2006-01-02 15:04:05"),
+				delivery.Title, delivery.DetailJson),
+			Recipient: to,
+		}
 		_, _ = d.pipeline.Deliver(ctx, &DeliveryRequest{
 			Channel: "mail", CountQuota: true, Vip: vip, Message: mailMsg,
 		})
@@ -288,7 +347,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 			d.degrad.WithLabelValues("plan_denied").Inc()
 			return
 		}
-		phone, perr := d.store.PhoneOfUser(ctx, delivery.UserId)
+		phone, perr := getPhone()
 		if perr != nil || phone == "" {
 			d.degrad.WithLabelValues("sms_no_phone").Inc()
 			return
@@ -306,17 +365,12 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 
 	switch prefer {
 	case "sms":
-		if vip.AllowSMS && d.breaker.Allow(ctx, "sms", delivery.UserId) {
+		if vip.AllowSMS {
 			sendSMS()
-			sendMail()
 		} else {
-			reason := "sms_quota"
-			if !vip.AllowSMS {
-				reason = "plan_denied"
-			}
-			d.degrad.WithLabelValues(reason).Inc()
-			sendMail()
+			d.degrad.WithLabelValues("plan_denied").Inc()
 		}
+		sendMail()
 	case "webhook", "wecom":
 		if endpointPushed || endpointQuietSkipped {
 			return
@@ -340,7 +394,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, delivery *hqv1.AlertDelivery,
 		sendMail()
 	default:
 		sendMail()
-		if majorRate(delivery.DetailJson) >= d.cfg.MajorPct && vip.AllowSMS && d.breaker.Allow(ctx, "sms", delivery.UserId) {
+		if majorRate(delivery.DetailJson) >= d.cfg.MajorPct && vip.AllowSMS {
 			sendSMS()
 		}
 	}

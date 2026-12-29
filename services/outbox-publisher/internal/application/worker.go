@@ -68,9 +68,7 @@ func (w *Worker) runPollLoop(ctx context.Context) {
 				}
 				continue
 			}
-			for _, row := range rows {
-				w.processor.Process(ctx, row)
-			}
+			w.processor.ProcessBatch(ctx, rows)
 		}
 	}
 }

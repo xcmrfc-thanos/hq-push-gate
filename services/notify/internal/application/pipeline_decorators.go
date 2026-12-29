@@ -65,7 +65,7 @@ func DigestBatcher(digest *DigestManager) DeliveryMiddleware {
 	}
 }
 
-// RetryPolicy 装饰器：对非 ErrChannelUnavailable 且未取消的临时失败执行最多 3 次退避重试。
+// RetryPolicy 装饰器：对可重试的临时失败（排除 ErrChannelUnavailable 与非 429 的 4xx 错误）执行最多 3 次退避重试。
 func RetryPolicy(retries *prometheus.CounterVec) DeliveryMiddleware {
 	return func(next DeliveryHandler) DeliveryHandler {
 		return DeliveryHandlerFunc(func(ctx context.Context, req *DeliveryRequest) (DeliveryResult, error) {
@@ -78,7 +78,7 @@ func RetryPolicy(retries *prometheus.CounterVec) DeliveryMiddleware {
 				if err == nil {
 					return res, nil
 				}
-				if errors.Is(err, channel.ErrChannelUnavailable) || ctx.Err() != nil || attempt == defaultMaxRetryAttempts {
+				if !isRetryableDeliveryErr(err) || ctx.Err() != nil || attempt == defaultMaxRetryAttempts {
 					return res, err
 				}
 				if retries != nil {
@@ -95,6 +95,20 @@ func RetryPolicy(retries *prometheus.CounterVec) DeliveryMiddleware {
 			return res, err
 		})
 	}
+}
+
+func isRetryableDeliveryErr(err error) bool {
+	if err == nil || errors.Is(err, channel.ErrChannelUnavailable) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "http 429") {
+		return true
+	}
+	if strings.Contains(lower, "http 4") {
+		return false
+	}
+	return true
 }
 
 // HealthTracker 装饰器：基于 PostgreSQL 原子自增追踪外部端点连续失败并触发降级与自愈，
@@ -146,7 +160,7 @@ func HealthTracker(store DispatchStore, degraded *prometheus.CounterVec, log *sl
 }
 
 // SendAuditDecorator 装饰器：记录 notify_send_log 审计日志并上报渠道发送成功/失败指标。
-func SendAuditDecorator(store DispatchStore, registry *channel.SenderRegistry, sent, failed *prometheus.CounterVec, log *slog.Logger) DeliveryMiddleware {
+func SendAuditDecorator(store SendLogWriter, registry *channel.SenderRegistry, sent, failed *prometheus.CounterVec, log *slog.Logger) DeliveryMiddleware {
 	return func(next DeliveryHandler) DeliveryHandler {
 		return DeliveryHandlerFunc(func(ctx context.Context, req *DeliveryRequest) (DeliveryResult, error) {
 			res, err := next.Deliver(ctx, req)

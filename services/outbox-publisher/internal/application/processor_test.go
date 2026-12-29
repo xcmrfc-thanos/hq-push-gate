@@ -271,3 +271,83 @@ func TestProcessUserDataDeletePoisonAndTimeout(t *testing.T) {
 		t.Fatalf("expected timeout failure, got %+v", store.failed)
 	}
 }
+
+type batchRecordingStore struct {
+	recordingStore
+	batchCalls int
+	batchIDs   [][]string
+}
+
+func (s *batchRecordingStore) MarkPublishedBatch(_ context.Context, ids []string, _ []time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batchCalls++
+	cp := append([]string(nil), ids...)
+	s.batchIDs = append(s.batchIDs, cp)
+	s.published = append(s.published, ids...)
+	return int64(len(ids)), nil
+}
+
+type batchRulePub struct {
+	singleCalls int
+	batchCalls  int
+	batches     [][]*hqv1.RuleMsg
+}
+
+func (p *batchRulePub) PublishRule(_ context.Context, msg *hqv1.RuleMsg) error {
+	p.singleCalls++
+	p.batches = append(p.batches, []*hqv1.RuleMsg{msg})
+	return nil
+}
+
+func (p *batchRulePub) PublishRules(_ context.Context, msgs []*hqv1.RuleMsg) error {
+	p.batchCalls++
+	cp := append([]*hqv1.RuleMsg(nil), msgs...)
+	p.batches = append(p.batches, cp)
+	return nil
+}
+
+func TestProcessBatchCombinesConsecutiveRuleEvents(t *testing.T) {
+	store := &batchRecordingStore{}
+	pub := &batchRulePub{}
+	handlers := DefaultHandlers(
+		pub,
+		resilience.NewBreaker("test_kafka_batch", resilience.DefaultConfig(), nil),
+		httpnotify.NewClient("", "", nil),
+		resilience.NewBreaker("test_notify_batch", resilience.DefaultConfig(), nil),
+	)
+	p := NewEventProcessor(store, nil, handlers, 100*time.Millisecond, Hooks{})
+	now := time.Now()
+	rows := []*domain.OutboxRow{
+		{
+			ID: "r-1", EventType: domain.EventTypeRuleUpsert, UpdatedAt: now,
+			Payload: `{"ruleId":"1","version":1,"op":"UPSERT","market":"A_SHARE","symbol":"600519","ruleType":"PRICE_ABOVE","condition":"{}","cooldownSec":60}`,
+		},
+		{
+			ID: "r-2", EventType: domain.EventTypeRuleDelete, UpdatedAt: now,
+			Payload: `{"ruleId":"2","version":2,"op":"DELETE","market":"A_SHARE","symbol":"000001","ruleType":"PRICE_ABOVE"}`,
+		},
+		{
+			ID: "r-poison", EventType: domain.EventTypeRuleUpsert, UpdatedAt: now,
+			Payload: `{bad-json`,
+		},
+		{
+			ID: "r-3", EventType: domain.EventTypeRuleUpsert, UpdatedAt: now,
+			Payload: `{"ruleId":"3","version":1,"op":"UPSERT","market":"A_SHARE","symbol":"300750","ruleType":"PRICE_ABOVE","condition":"{}","cooldownSec":60}`,
+		},
+	}
+	p.ProcessBatch(context.Background(), rows)
+
+	if pub.batchCalls != 1 || pub.singleCalls != 0 {
+		t.Fatalf("publish calls batch=%d single=%d, want 1/0", pub.batchCalls, pub.singleCalls)
+	}
+	if len(pub.batches) != 1 || len(pub.batches[0]) != 3 {
+		t.Fatalf("published batch len=%d, want 3", len(pub.batches[0]))
+	}
+	if store.batchCalls != 1 || len(store.published) != 3 {
+		t.Fatalf("MarkPublishedBatch calls=%d published=%v, want 1 / 3 rows", store.batchCalls, store.published)
+	}
+	if len(store.dead) != 1 || store.dead[0].id != "r-poison" {
+		t.Fatalf("poison row must be marked dead, got %+v", store.dead)
+	}
+}

@@ -421,3 +421,51 @@ func TestBuildMarketSourceSupportsFailoverAndSingle(t *testing.T) {
 		t.Fatalf("single source got src=%v failover=%v", src, failover)
 	}
 }
+
+type idleAwareSource struct {
+	stubMarketSource
+	idle atomic.Bool
+}
+
+func (s *idleAwareSource) IsIdle() bool { return s.idle.Load() }
+
+func TestFailoverSourceSkipsStaleSwitchWhenSessionIdle(t *testing.T) {
+	primary := &idleAwareSource{
+		stubMarketSource: stubMarketSource{
+			name: "eastmoney",
+			runFn: func(ctx context.Context) error {
+				<-ctx.Done()
+				return nil
+			},
+		},
+	}
+	primary.idle.Store(true)
+	backup := &stubMarketSource{
+		name: "sim",
+		runFn: func(ctx context.Context) error {
+			<-ctx.Done()
+			return nil
+		},
+	}
+	fs := NewFailoverSource([]domain.MarketSource{primary, backup}, FailoverConfig{
+		StaleTimeout:     30 * time.Millisecond,
+		RecoveryInterval: 20 * time.Millisecond,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- fs.Run(ctx) }()
+
+	time.Sleep(80 * time.Millisecond)
+	if fs.ActiveName() != "eastmoney" || fs.Degraded() {
+		t.Fatalf("idle primary must not failover: active=%s degraded=%v", fs.ActiveName(), fs.Degraded())
+	}
+
+	// 退出休眠且持续静默后应正常触发切换。
+	primary.idle.Store(false)
+	waitUntil(t, 2*time.Second, func() bool {
+		return fs.ActiveName() == "sim" && fs.Degraded()
+	}, "stale failover after leaving idle")
+
+	cancel()
+	<-done
+}

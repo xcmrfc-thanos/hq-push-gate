@@ -102,8 +102,8 @@ func main() {
 
 	mux := transport.NewInternalMux(application.NewPullService(pgStore, contract.AlertWindowSec*time.Second), pgStore, cfg.InternalToken, metrics, pgStore.Ping)
 	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
-	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken, transport.RadarHookDeps{Breaker: breaker, Registry: registry, Log: log})
-	transport.RegisterHooks(mux, pgStore, repository.NewRuleBcastPublisher(writer).WithBreaker(kafkaBreaker), cfg.HookSecret, log, transport.WithHookRedis(rdb))
+	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken, transport.RadarHookDeps{Breaker: breaker, Registry: registry, Dispatcher: dispatcher, Log: log})
+	transport.RegisterHooks(mux, pgStore, cfg.HookSecret, log, transport.WithHookRedis(rdb))
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken})
 	transport.RegisterUserData(mux, pgStore, cfg.InternalToken)
 

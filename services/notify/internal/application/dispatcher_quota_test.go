@@ -46,6 +46,14 @@ func fakeRedisCounter(t *testing.T, value int64) *redis.Client {
 					case "GET":
 						v := strconv.FormatInt(value, 10)
 						fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(v), v)
+					case "MGET":
+						v := strconv.FormatInt(value, 10)
+						var sb strings.Builder
+						fmt.Fprintf(&sb, "*%d\r\n", len(args)-1)
+						for range args[1:] {
+							fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(v), v)
+						}
+						_, _ = conn.Write([]byte(sb.String()))
 					case "PING":
 						_, _ = conn.Write([]byte("+PONG\r\n"))
 					default:

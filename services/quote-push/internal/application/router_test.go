@@ -174,3 +174,46 @@ func TestRouterResolveReturnsPartialTargetsWithError(t *testing.T) {
 		t.Fatalf("expect partial target ws-a, got %+v", targets["HK:00700"])
 	}
 }
+
+type batchSlotIndex struct {
+	fakeIndex
+	batchCalls int
+	lastGWs    []string
+}
+
+func (b *batchSlotIndex) GatewaySlotsBatch(_ context.Context, gatewayIDs []string) (map[string][]uint32, error) {
+	b.batchCalls++
+	b.lastGWs = append([]string(nil), gatewayIDs...)
+	out := make(map[string][]uint32, len(gatewayIDs))
+	for _, gw := range gatewayIDs {
+		out[gw] = b.gwSlots[gw]
+	}
+	return out, nil
+}
+
+func TestRouterResolveBatchesUniqueUncachedGateways(t *testing.T) {
+	idx := &batchSlotIndex{
+		fakeIndex: fakeIndex{
+			symGWs: map[string][]string{
+				"A_SHARE:600000": {"ws-a", "ws-b"},
+				"A_SHARE:000001": {"ws-a", "ws-c"},
+			},
+			gwSlots: map[string][]uint32{
+				"ws-a": {1},
+				"ws-b": {2},
+				"ws-c": {3},
+			},
+		},
+	}
+	r := NewRouter(idx, time.Minute)
+	targets, err := r.Resolve(context.Background(), []string{"A_SHARE:600000", "A_SHARE:000001"})
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if idx.batchCalls != 1 || len(idx.lastGWs) != 3 {
+		t.Fatalf("expected 1 batch call for 3 unique gateways, got calls=%d gws=%v", idx.batchCalls, idx.lastGWs)
+	}
+	if len(targets["A_SHARE:600000"]) != 2 || len(targets["A_SHARE:000001"]) != 2 {
+		t.Fatalf("unexpected targets: %+v", targets)
+	}
+}

@@ -25,6 +25,11 @@ const (
 	maxStaleCheckInterval       = time.Second
 )
 
+// SessionAware 由支持交易时段休眠的行情源可选实现，非交易时段返回 true 以跳过静默容灾切换。
+type SessionAware interface {
+	IsIdle() bool
+}
+
 // FailoverConfig 定义 FailoverSource 装饰器的容灾切换与主源恢复探测参数。
 type FailoverConfig struct {
 	MaxConsecutiveErrors int                             // 触发切换的连续错误阈值（默认 3）
@@ -135,11 +140,6 @@ func (f *FailoverSource) RecordTick() {
 	f.healthy = true
 	f.mu.Unlock()
 	f.setHealthyMetric(true)
-}
-
-// WrapIngest 返回包装后的 Ingest 端口：每次成功接入至少 1 条有效 tick 时自动触发 RecordTick。
-func (f *FailoverSource) WrapIngest(next source.Ingest) source.Ingest {
-	return &observedIngest{next: next, onTick: f.RecordTick}
 }
 
 type observedIngest struct {
@@ -293,6 +293,13 @@ func (f *FailoverSource) runActive(ctx context.Context, idx int, activeSrc domai
 			return actionContinue, f.handleSourceError(idx, activeSrc, err)
 
 		case <-staleC:
+			if sa, ok := activeSrc.(SessionAware); ok && sa.IsIdle() {
+				now := f.now()
+				f.mu.Lock()
+				f.lastTickAt = now
+				f.mu.Unlock()
+				continue
+			}
 			f.mu.Lock()
 			idleFor := f.now().Sub(f.lastTickAt)
 			f.mu.Unlock()

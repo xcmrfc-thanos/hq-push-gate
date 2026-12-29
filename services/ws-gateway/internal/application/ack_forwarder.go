@@ -148,14 +148,16 @@ func (f *AckForwarder) post(ctx context.Context, it ackItem) {
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
+			timer := time.NewTimer(time.Duration(attempt) * 500 * time.Millisecond)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+			case <-timer.C:
 			}
 		}
 		var status int
-		err := f.exec.Do(ctx, func(cctx context.Context) error {
+		err := f.exec.DoSync(ctx, func(cctx context.Context) error {
 			req, rerr := http.NewRequestWithContext(cctx, http.MethodPost, f.url, bytes.NewReader(body))
 			if rerr != nil {
 				return rerr

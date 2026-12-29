@@ -10,10 +10,34 @@ import (
 	"github.com/hqpush/gate/services/notify/internal/application"
 )
 
-// InsertSendLogs 批量写入外部渠道发送审计日志（写入前强制剥离敏感附加段）。
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func insertOneSendLog(ctx context.Context, exec sqlExecer, l *application.SendLogRow) error {
+	ruleID := l.RuleID
+	if ruleID == "" {
+		ruleID = contract.ZeroUUID
+	}
+	_, err := exec.ExecContext(ctx,
+		`INSERT INTO notify_send_log
+		 (user_id, rule_id, event_id, channel, provider, recipient, provider_msg_id, status, error)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		l.UserID, ruleID, l.EventID, l.Channel, l.Provider,
+		application.SanitizeSendLogRecipient(l.Recipient),
+		l.ProviderMsgID, l.Status, l.Error)
+	return err
+}
+
+// InsertSendLogs 批量写入外部渠道发送审计日志（单行免显式事务，写入前强制剥离敏感附加段）。
 func (s *PGStore) InsertSendLogs(ctx context.Context, logs []*application.SendLogRow) error {
 	if len(logs) == 0 {
 		return nil
+	}
+	if len(logs) == 1 {
+		return s.do(ctx, func(cctx context.Context) error {
+			return insertOneSendLog(cctx, s.db, logs[0])
+		})
 	}
 	return s.do(ctx, func(cctx context.Context) error {
 		tx, err := s.db.BeginTx(cctx, nil)
@@ -22,17 +46,7 @@ func (s *PGStore) InsertSendLogs(ctx context.Context, logs []*application.SendLo
 		}
 		defer func() { _ = tx.Rollback() }()
 		for _, l := range logs {
-			ruleID := l.RuleID
-			if ruleID == "" {
-				ruleID = contract.ZeroUUID
-			}
-			if _, err := tx.ExecContext(cctx,
-				`INSERT INTO notify_send_log
-				 (user_id, rule_id, event_id, channel, provider, recipient, provider_msg_id, status, error)
-				 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-				l.UserID, ruleID, l.EventID, l.Channel, l.Provider,
-				application.SanitizeSendLogRecipient(l.Recipient),
-				l.ProviderMsgID, l.Status, l.Error); err != nil {
+			if err := insertOneSendLog(cctx, tx, l); err != nil {
 				return err
 			}
 		}

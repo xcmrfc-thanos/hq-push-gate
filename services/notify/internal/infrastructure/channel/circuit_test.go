@@ -76,6 +76,21 @@ func startMiniRedis(t *testing.T) (*redis.Client, *miniRedis) {
 							s := strconv.FormatInt(v, 10)
 							fmt.Fprintf(conn, "$%d\r\n%s\r\n", len(s), s)
 						}
+					case "MGET":
+						keys := args[1:]
+						var sb strings.Builder
+						fmt.Fprintf(&sb, "*%d\r\n", len(keys))
+						for _, k := range keys {
+							v, ok := mr.counts[k]
+							if !ok {
+								sb.WriteString("$-1\r\n")
+							} else {
+								s := strconv.FormatInt(v, 10)
+								fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(s), s)
+							}
+						}
+						mr.mu.Unlock()
+						_, _ = conn.Write([]byte(sb.String()))
 					case "EXPIRE":
 						mr.mu.Unlock()
 						_, _ = conn.Write([]byte(":1\r\n"))
@@ -145,4 +160,23 @@ func TestCircuitBreakerConfirmPipelineAndUserDailyLimit(t *testing.T) {
 		t.Fatalf("user daily quota mismatch: ok=(%v,%v,%v) err=(%v,%v,%v)", ok1, ok2, ok3, err, err2, err3)
 	}
 	cb.ReleaseUserDaily(context.Background(), "u-1")
+}
+
+func TestCircuitBreakerAllowUsesSingleMGet(t *testing.T) {
+	rdb, mr := startMiniRedis(t)
+	cb := NewCircuitBreaker(rdb, Limits{MailDaily: 10, MailUserDaily: 2})
+	if !cb.Allow(context.Background(), "mail", "u-1") {
+		t.Fatal("initial Allow should succeed")
+	}
+	mr.mu.Lock()
+	cmds := append([]string(nil), mr.commands...)
+	mr.mu.Unlock()
+	if len(cmds) != 1 || cmds[0] != "MGET" {
+		t.Fatalf("Allow commands = %v, want single [MGET]", cmds)
+	}
+	cb.Confirm(context.Background(), "mail", "u-1")
+	cb.Confirm(context.Background(), "mail", "u-1")
+	if cb.Allow(context.Background(), "mail", "u-1") {
+		t.Fatal("Allow should reject when MailUserDaily reached")
+	}
 }

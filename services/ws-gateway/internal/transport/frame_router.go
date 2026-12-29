@@ -91,6 +91,12 @@ func (s *WSServer) handlePing(fc *FrameContext) {
 	enqueueControl(fc.Client, application.OutFrame{Type: wsproto.TypePong})
 }
 
+type stripeSymBatch struct {
+	stripeIdx int
+	ver       uint64
+	syms      []string
+}
+
 func (s *WSServer) handleSub(fc *FrameContext) {
 	c := fc.Client
 	added := make([]string, 0, len(fc.Msg.Symbols))
@@ -109,17 +115,28 @@ func (s *WSServer) handleSub(fc *FrameContext) {
 		added = append(added, sym)
 	}
 	if len(added) > 0 {
+		var batches []stripeSymBatch
 		s.subLocks.ForEachStripe(added, func(group []string) {
 			newly := s.hub.LinkSym(c, group...)
 			if len(newly) > 0 {
-				sctx, cancel := context.WithTimeout(fc.Ctx, subRPCTimeout)
-				err := s.subs.Subscribe(sctx, newly...)
-				cancel()
-				if err != nil && s.log != nil {
-					s.log.Warn("subscribe index failed", "user_id", c.UserID, "err", err)
-				}
+				idx := StripeIndex(group[0])
+				s.symStripeVer[idx]++
+				batches = append(batches, stripeSymBatch{
+					stripeIdx: idx,
+					ver:       s.symStripeVer[idx],
+					syms:      newly,
+				})
 			}
 		})
+		for _, b := range batches {
+			sctx, cancel := context.WithTimeout(fc.Ctx, subRPCTimeout)
+			err := s.subs.Subscribe(sctx, b.syms...)
+			cancel()
+			if err != nil && s.log != nil {
+				s.log.Warn("subscribe index failed", "user_id", c.UserID, "err", err)
+			}
+			s.reconcileSymsAfterSub(fc.Ctx, b)
+		}
 		if s.log != nil {
 			s.log.Info("sub registered", "user_id", c.UserID, "syms", added)
 		}
@@ -153,18 +170,29 @@ func (s *WSServer) handleUnsub(fc *FrameContext) {
 		}
 	}
 	if len(valid) > 0 {
+		var batches []stripeSymBatch
 		s.subLocks.ForEachStripe(valid, func(group []string) {
 			c.Subs.Remove(group...)
 			removed := s.hub.UnlinkSym(c, group...)
 			if len(removed) > 0 {
-				uctx, cancel := context.WithTimeout(fc.Ctx, subRPCTimeout)
-				err := s.subs.Unsubscribe(uctx, removed...)
-				cancel()
-				if err != nil && s.log != nil {
-					s.log.Warn("unsubscribe index failed", "user_id", c.UserID, "err", err)
-				}
+				idx := StripeIndex(group[0])
+				s.symStripeVer[idx]++
+				batches = append(batches, stripeSymBatch{
+					stripeIdx: idx,
+					ver:       s.symStripeVer[idx],
+					syms:      removed,
+				})
 			}
 		})
+		for _, b := range batches {
+			uctx, cancel := context.WithTimeout(fc.Ctx, subRPCTimeout)
+			err := s.subs.Unsubscribe(uctx, b.syms...)
+			cancel()
+			if err != nil && s.log != nil {
+				s.log.Warn("unsubscribe index failed", "user_id", c.UserID, "err", err)
+			}
+			s.reconcileSymsAfterUnsub(fc.Ctx, b)
+		}
 	}
 	for _, ch := range fc.Msg.Channel {
 		if p := klinePeriodOf(ch); p != "" {
@@ -175,6 +203,46 @@ func (s *WSServer) handleUnsub(fc *FrameContext) {
 		Type: typeSubAck,
 		Data: application.SubAck{Action: "unsubscribe", Count: c.Subs.Len()},
 	})
+}
+
+func (s *WSServer) reconcileSymsAfterSub(ctx context.Context, b stripeSymBatch) {
+	s.subLocks.stripes[b.stripeIdx].Lock()
+	var stale []string
+	if s.symStripeVer[b.stripeIdx] != b.ver {
+		for _, sym := range b.syms {
+			if !s.hub.HasSym(sym) {
+				stale = append(stale, sym)
+			}
+		}
+	}
+	s.subLocks.stripes[b.stripeIdx].Unlock()
+	if len(stale) > 0 {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subRPCTimeout)
+		if err := s.subs.Unsubscribe(uctx, stale...); err != nil && s.log != nil {
+			s.log.Warn("reconcile unsubscribe index failed", "syms", stale, "err", err)
+		}
+		cancel()
+	}
+}
+
+func (s *WSServer) reconcileSymsAfterUnsub(ctx context.Context, b stripeSymBatch) {
+	s.subLocks.stripes[b.stripeIdx].Lock()
+	var active []string
+	if s.symStripeVer[b.stripeIdx] != b.ver {
+		for _, sym := range b.syms {
+			if s.hub.HasSym(sym) {
+				active = append(active, sym)
+			}
+		}
+	}
+	s.subLocks.stripes[b.stripeIdx].Unlock()
+	if len(active) > 0 {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subRPCTimeout)
+		if err := s.subs.Subscribe(sctx, active...); err != nil && s.log != nil {
+			s.log.Warn("reconcile subscribe index failed", "syms", active, "err", err)
+		}
+		cancel()
+	}
 }
 
 func (s *WSServer) handleAck(fc *FrameContext) {

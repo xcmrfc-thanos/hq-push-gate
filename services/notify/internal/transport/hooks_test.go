@@ -17,7 +17,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/services/notify/internal/infrastructure/repository"
 )
 
@@ -40,18 +39,6 @@ func (f *fakeHookStore) RecordDeliveryReceipt(_ context.Context, email, status s
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.receipts = append(f.receipts, email+":"+status)
-	return nil
-}
-
-type fakeRuleBcast struct {
-	mu   sync.Mutex
-	msgs []*hqv1.RuleMsg
-}
-
-func (f *fakeRuleBcast) PublishRuleDelete(_ context.Context, msg *hqv1.RuleMsg) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.msgs = append(f.msgs, msg)
 	return nil
 }
 
@@ -105,7 +92,7 @@ func TestHooksBindTimestampNonceInSignatureAndRejectTampering(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	now := time.Now().Truncate(time.Second)
 	r := gin.New()
-	RegisterHooks(r, &fakeHookStore{}, &fakeRuleBcast{}, "hook-secret", slog.Default(),
+	RegisterHooks(r, &fakeHookStore{}, "hook-secret", slog.Default(),
 		WithHookClock(func() time.Time { return now }))
 
 	body := `{"type":"noop"}`
@@ -190,24 +177,23 @@ func TestHooksReplayStoreAndUnsubscribe(t *testing.T) {
 			Status: 0, Version: 8, RuleType: "PRICE_ABOVE", Condition: `{"price":10}`, CooldownSec: 60,
 		}},
 	}}
-	bcast := &fakeRuleBcast{}
 	r := gin.New()
-	RegisterHooks(r, store, bcast, "secret", slog.Default(),
+	RegisterHooks(r, store, "secret", slog.Default(),
 		WithHookClock(func() time.Time { return now }), WithHookReplayStore(replay), WithHookRedis(nil))
 
 	body := `{"type":"dm:Feedback:Unsubscribe","data":{"toAddress":"u@example.com"}}`
 	req := signedHookRequest("/internal/hooks/dmail", body, "secret", now, "n-unsub")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK || store.unsubCalls != 1 || len(bcast.msgs) != 1 || bcast.msgs[0].Version != 8 {
-		t.Fatalf("unsubscribe mismatch: code=%d calls=%d msgs=%+v", w.Code, store.unsubCalls, bcast.msgs)
+	if w.Code != http.StatusOK || store.unsubCalls != 1 {
+		t.Fatalf("unsubscribe mismatch: code=%d calls=%d", w.Code, store.unsubCalls)
 	}
 	if len(replay.ttls) != 1 || replay.ttls[0] != 10*time.Minute {
 		t.Fatalf("nonce ttl = %v, want 10m", replay.ttls)
 	}
 
 	r2 := gin.New()
-	RegisterHooks(r2, &fakeHookStore{}, &fakeRuleBcast{}, "secret", slog.Default(),
+	RegisterHooks(r2, &fakeHookStore{}, "secret", slog.Default(),
 		WithHookClock(func() time.Time { return now }), WithHookReplayStore(&fakeHookReplay{err: errors.New("redis down")}))
 	req = signedHookRequest("/internal/hooks/dmail", `{"type":"noop"}`, "secret", now, "n-err")
 	w = httptest.NewRecorder()

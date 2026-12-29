@@ -143,73 +143,21 @@ func (p *BatchPipeline[T]) Run(ctx context.Context) {
 			current: func() kafka.Message { return poisonMsg },
 		}
 	}
-	if reader != nil {
-		builder := kafkax.NewConsumerBuilder(reader, p.cfg.Log)
-		if p.cfg.BackoffInitial > 0 || p.cfg.BackoffMax > 0 {
-			builder.WithBackoff(p.cfg.BackoffInitial, p.cfg.BackoffMax)
-		}
-		if dlqWriter != nil {
-			builder.WithDLQ(dlqWriter)
-		}
-		builder.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
-			return p.handleMessage(msgCtx, m, batcher, commit, &poisonMsg)
-		})
-	} else {
-		p.consumeInjected(ctx, consumer, batcher, commit, dlqWriter, &poisonMsg)
+	builder := kafkax.NewConsumerBuilder(reader, p.cfg.Log).WithMessageReader(consumer)
+	if p.cfg.BackoffInitial > 0 || p.cfg.BackoffMax > 0 {
+		builder.WithBackoff(p.cfg.BackoffInitial, p.cfg.BackoffMax)
 	}
+	if dlqWriter != nil {
+		builder.WithDLQ(dlqWriter)
+	}
+	builder.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
+		return p.handleMessage(msgCtx, m, batcher, commit, &poisonMsg)
+	})
 
 	wg.Wait()
 	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	batcher.Flush(finalCtx, commit)
 	cancel()
-}
-
-func (p *BatchPipeline[T]) consumeInjected(
-	ctx context.Context,
-	consumer MessageConsumer,
-	batcher *Batcher[T],
-	commit func([]kafka.Message),
-	dlqWriter kafkax.DLQWriter,
-	poisonMsg *kafka.Message,
-) {
-	base, maxB := p.backoffBounds()
-	fetchBackoff := base
-	for {
-		m, err := consumer.FetchMessage(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			if !sleepBackoff(ctx, fetchBackoff) {
-				return
-			}
-			fetchBackoff = min(fetchBackoff*2, maxB)
-			continue
-		}
-		fetchBackoff = base
-
-		msgCtx := kafkax.ContextWithTrace(ctx, m)
-		herr := p.handleMessage(msgCtx, m, batcher, commit, poisonMsg)
-		if herr == nil {
-			continue
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if dlqWriter == nil {
-			continue
-		}
-		dlqBackoff := base
-		for {
-			if derr := dlqWriter.DeadLetterWithErr(msgCtx, m.Topic, m.Key, m.Value, herr.Error()); derr == nil {
-				break
-			}
-			if ctx.Err() != nil || !sleepBackoff(ctx, dlqBackoff) {
-				return
-			}
-			dlqBackoff = min(dlqBackoff*2, maxB)
-		}
-	}
 }
 
 func (p *BatchPipeline[T]) backoffBounds() (time.Duration, time.Duration) {
@@ -225,20 +173,6 @@ func (p *BatchPipeline[T]) backoffBounds() (time.Duration, time.Duration) {
 		maxB = base
 	}
 	return base, maxB
-}
-
-func sleepBackoff(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
 }
 
 func (p *BatchPipeline[T]) newBatcher() *Batcher[T] {

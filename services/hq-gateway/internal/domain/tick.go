@@ -25,22 +25,6 @@ const (
 	MarketCrypto Market = 3
 )
 
-var marketByName = map[string]Market{
-	"A_SHARE": MarketAShare,
-	"HK":      MarketHK,
-	"US":      MarketUS,
-	"CRYPTO":  MarketCrypto,
-}
-
-// ParseMarket 由市场名称字符串解析对应的 Market 枚举。
-func ParseMarket(s string) (Market, error) {
-	m, ok := marketByName[strings.ToUpper(strings.TrimSpace(s))]
-	if !ok {
-		return 0, fmt.Errorf("unknown market %q", s)
-	}
-	return m, nil
-}
-
 // String 返回市场枚举的标准大写名称（O(1) 分支映射）。
 func (m Market) String() string {
 	switch m {

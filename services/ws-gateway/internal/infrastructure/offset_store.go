@@ -69,7 +69,7 @@ func offsetKey(slot uint32) string {
 // GetSlotOffset 读取指定槽位已提交的消费 offset。
 func (s *OffsetStore) GetSlotOffset(ctx context.Context, slot uint32) (int64, bool, error) {
 	var v string
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		var e error
 		v, e = s.r.Get(cctx, offsetKey(slot)).Result()
 		if e == redis.Nil {
@@ -90,7 +90,7 @@ func (s *OffsetStore) GetSlotOffset(ctx context.Context, slot uint32) (int64, bo
 
 // SetSlotOffset 直接写入指定槽位 offset（无 fencing 校验，仅限管理/测试用途）。
 func (s *OffsetStore) SetSlotOffset(ctx context.Context, slot uint32, offset int64) error {
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return s.r.Set(cctx, offsetKey(slot), offset, offsetTTL).Err()
 	})
 }
@@ -99,7 +99,7 @@ func (s *OffsetStore) SetSlotOffset(ctx context.Context, slot uint32, offset int
 func (s *OffsetStore) SetSlotOffsetFenced(ctx context.Context, slot uint32, gatewayID string, fencing int64, offset int64) error {
 	leaseKey := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
 	var res int
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		var e error
 		res, e = setOffsetFencedScript.Run(cctx, s.r, []string{leaseKey, offsetKey(slot)},
 			gatewayID, strconv.FormatInt(fencing, 10), offset, offsetTTL.Milliseconds()).Int()

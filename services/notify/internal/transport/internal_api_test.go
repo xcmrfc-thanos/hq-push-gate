@@ -15,6 +15,7 @@ import (
 
 	"github.com/hqpush/gate/services/notify/internal/application"
 	"github.com/hqpush/gate/services/notify/internal/domain"
+	"github.com/hqpush/gate/services/notify/internal/infrastructure/channel"
 )
 
 type fakePuller struct {
@@ -119,36 +120,58 @@ func (l *loggingRadarStore) InsertSendLogs(_ context.Context, logs []*applicatio
 	return nil
 }
 
-func TestRadarSendRetryPolicyAndRecipientSanitization(t *testing.T) {
+type stubChannelSender struct {
+	name string
+	fn   func(context.Context, channel.OutboundMessage) (string, error)
+}
+
+func (s *stubChannelSender) Name() string { return s.name }
+func (s *stubChannelSender) Send(ctx context.Context, msg channel.OutboundMessage) (string, error) {
+	return s.fn(ctx, msg)
+}
+
+func TestRadarDeliverReusesSharedPipelineRetryAndSanitization(t *testing.T) {
 	store := &loggingRadarStore{}
 	attempts := 0
-	status, latency, err := radarSend(context.Background(), radarSendOpts{
-		store: store, userID: "u-1", eventID: "e-1", ruleID: "r-1",
-		channelName: "webhook", provider: "webhook", recipient: "https://example.com/hook",
-		operation: func(context.Context) (int, int64, string, error) {
+	reg := channel.NewSenderRegistry(&stubChannelSender{
+		name: "webhook",
+		fn: func(context.Context, channel.OutboundMessage) (string, error) {
 			attempts++
 			if attempts < 3 {
-				return 500, 11, "", errors.New("webhook http 500")
+				return "", errors.New("webhook http 500")
 			}
-			return 200, 22, "msg-ok", nil
+			return "msg-ok", nil
 		},
 	})
-	if err != nil || status != 200 || latency != 22 || attempts != 3 || len(store.logs) != 1 || store.logs[0].Status != "SENT" {
-		t.Fatalf("5xx retry mismatch: st=%d lat=%d err=%v attempts=%d logs=%+v", status, latency, err, attempts, store.logs)
+	pipeline := application.NewDirectPipeline(store, reg, nil, nil)
+	status, _, err := radarDeliver(context.Background(), pipeline, &application.DeliveryRequest{
+		Channel: "webhook", CountQuota: true,
+		Message: channel.OutboundMessage{
+			UserID: "u-1", EventID: "e-1", RuleID: "r-1", Recipient: "https://example.com/hook",
+		},
+	})
+	if err != nil || status != http.StatusOK || attempts != 3 || len(store.logs) != 1 || store.logs[0].Status != "SENT" {
+		t.Fatalf("5xx retry mismatch: st=%d err=%v attempts=%d logs=%+v", status, err, attempts, store.logs)
 	}
 
 	store2 := &loggingRadarStore{}
 	attempts2 := 0
-	_, _, err = radarSend(context.Background(), radarSendOpts{
-		store: store2, userID: "u-1", eventID: "e-2", ruleID: "r-1",
-		channelName: "feishu", provider: "feishu",
-		recipient: "https://open.feishu.cn/hook/a|super-secret-key",
-		operation: func(context.Context) (int, int64, string, error) {
+	reg2 := channel.NewSenderRegistry(&stubChannelSender{
+		name: "feishu",
+		fn: func(context.Context, channel.OutboundMessage) (string, error) {
 			attempts2++
-			return 400, 9, "", errors.New("webhook http 400")
+			return "", errors.New("webhook http 400")
 		},
 	})
-	if err == nil || attempts2 != 1 || len(store2.logs) != 1 || store2.logs[0].Recipient != "https://open.feishu.cn/hook/a" {
-		t.Fatalf("4xx/sanitize mismatch: err=%v attempts=%d logs=%+v", err, attempts2, store2.logs)
+	pipeline2 := application.NewDirectPipeline(store2, reg2, nil, nil)
+	status2, _, err := radarDeliver(context.Background(), pipeline2, &application.DeliveryRequest{
+		Channel: "feishu", CountQuota: true,
+		Message: channel.OutboundMessage{
+			UserID: "u-1", EventID: "e-2", RuleID: "r-1",
+			Recipient: "https://open.feishu.cn/hook/a|super-secret-key",
+		},
+	})
+	if err == nil || status2 != 400 || attempts2 != 1 || len(store2.logs) != 1 || store2.logs[0].Recipient != "https://open.feishu.cn/hook/a" {
+		t.Fatalf("4xx/sanitize mismatch: st=%d err=%v attempts=%d logs=%+v", status2, err, attempts2, store2.logs)
 	}
 }

@@ -70,12 +70,6 @@ func SendWebhookProbe(ctx context.Context, target WebhookTarget, eventType strin
 	return resp.StatusCode, latencyMs, nil
 }
 
-// SendWebhook 发送默认 alarm_event 类型的签名 Webhook 请求。
-func SendWebhook(ctx context.Context, target WebhookTarget, body []byte) error {
-	_, _, err := SendWebhookProbe(ctx, target, "alarm_event", body)
-	return err
-}
-
 func newNonce() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)

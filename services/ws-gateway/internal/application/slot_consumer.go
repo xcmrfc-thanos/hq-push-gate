@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -90,35 +91,79 @@ func (c *SlotConsumer) leaseStillValid(ctx context.Context) bool {
 	return c.leaseValid
 }
 
-const commitEvery = 1024
+const (
+	commitEvery       = 1024
+	alertCommitEvery  = 64
+	alertCommitWindow = 50 * time.Millisecond
+)
 
 // Run 阻塞消费分区消息直到 ctx 取消，退出前冲刷未提交 offset。
 func (c *SlotConsumer) Run(ctx context.Context) {
-	reader := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:   c.brokers,
-		Topic:     contract.TopicWsPush,
-		Partition: int(c.slot),
-		MinBytes:  1,
-		MaxBytes:  10e6,
-		MaxWait:   100 * time.Millisecond,
-	})
-	defer reader.Close()
-
 	startOffset, ok := c.loadStartOffset(ctx)
-	if !ok || !c.applyStartOffset(ctx, reader, startOffset) {
+	if !ok {
 		return
 	}
-
-	var lastCommitted int64 = -1
-	var pending int64 = -1
-	flush := func(fctx context.Context, offset int64) {
-		lastCommitted = c.commitOffset(fctx, offset, lastCommitted)
+	reader, ok := c.openSlotReader(ctx, startOffset)
+	if !ok {
+		return
 	}
+	defer reader.Close()
+
+	var (
+		commitMu      sync.Mutex
+		lastCommitted int64 = -1
+		pending       int64 = -1
+		alertCount    int
+	)
+	flush := func(fctx context.Context) {
+		commitMu.Lock()
+		off := pending
+		last := lastCommitted
+		commitMu.Unlock()
+		if off < 0 || off == last {
+			return
+		}
+		next := c.commitOffset(fctx, off, last)
+		commitMu.Lock()
+		if next > lastCommitted {
+			lastCommitted = next
+		}
+		if lastCommitted >= off {
+			alertCount = 0
+		}
+		commitMu.Unlock()
+	}
+
+	alertFlushSig := make(chan struct{}, 1)
+	flusherStop := make(chan struct{})
+	flusherDone := make(chan struct{})
+	go func() {
+		defer close(flusherDone)
+		for {
+			select {
+			case <-flusherStop:
+				return
+			case <-alertFlushSig:
+				timer := time.NewTimer(alertCommitWindow)
+				select {
+				case <-flusherStop:
+					timer.Stop()
+					return
+				case <-timer.C:
+					flush(ctx)
+				}
+			}
+		}
+	}()
+
 	flushOnExit := func() {
+		close(flusherStop)
+		<-flusherDone
 		fctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		flush(fctx, pending)
+		flush(fctx)
 		cancel()
 	}
+
 	backoff := 100 * time.Millisecond
 	for {
 		m, err := reader.FetchMessage(ctx)
@@ -143,16 +188,46 @@ func (c *SlotConsumer) Run(ctx context.Context) {
 			continue
 		}
 		backoff = 100 * time.Millisecond
-		if !c.leaseStillValid(ctx) {
-			if c.staleSkipped != nil {
-				c.staleSkipped()
-			}
+		isAlert, accepted := c.handleChecked(ctx, m)
+		if !accepted {
 			continue
 		}
-		isAlert := c.handle(ctx, m)
+		commitMu.Lock()
 		pending = m.Offset + 1
-		if isAlert || pending-lastCommitted >= commitEvery {
-			flush(ctx, pending)
+		if isAlert {
+			alertCount++
+		}
+		needImmediate := alertCount >= alertCommitEvery || pending-lastCommitted >= commitEvery
+		needDebounce := isAlert && !needImmediate
+		commitMu.Unlock()
+
+		if needImmediate {
+			flush(ctx)
+		} else if needDebounce {
+			select {
+			case alertFlushSig <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+func (c *SlotConsumer) openSlotReader(ctx context.Context, startOffset int64) (*kafka.Reader, bool) {
+	backoff := 100 * time.Millisecond
+	for {
+		r, err := kafkax.NewSlotReader(kafkax.ReaderConfig{
+			Brokers: c.brokers,
+			Topic:   contract.TopicWsPush,
+			Slot:    int(c.slot),
+		}, startOffset)
+		if err == nil {
+			return r, true
+		}
+		if c.log != nil {
+			c.log.Error("open slot reader failed, retrying", "slot", c.slot, "offset", startOffset, "err", err, "backoff", backoff)
+		}
+		if !sleepBackoff(ctx, &backoff) {
+			return nil, false
 		}
 	}
 }
@@ -225,10 +300,12 @@ func sleepBackoff(ctx context.Context, backoff *time.Duration) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	timer := time.NewTimer(*backoff)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(*backoff):
+	case <-timer.C:
 	}
 	if *backoff < 2*time.Second {
 		*backoff *= 2
@@ -237,20 +314,25 @@ func sleepBackoff(ctx context.Context, backoff *time.Duration) bool {
 }
 
 func (c *SlotConsumer) handle(ctx context.Context, m kafka.Message) bool {
+	isAlert, _ := c.handleChecked(ctx, m)
+	return isAlert
+}
+
+func (c *SlotConsumer) handleChecked(ctx context.Context, m kafka.Message) (isAlert bool, accepted bool) {
 	if !c.leaseStillValid(ctx) {
 		if c.staleSkipped != nil {
 			c.staleSkipped()
 		}
-		return false
+		return false, false
 	}
 	var msg hqv1.WsPushMsg
 	if err := proto.Unmarshal(m.Value, &msg); err != nil {
 		// trace 贯穿：从 ws_push 消息头 traceparent 提取链路上下文关联上游日志。
 		obs.LoggerWithTrace(kafkax.ContextWithTrace(ctx, m), c.log).
 			Error("bad ws_push payload", "slot", c.slot, "err", err)
-		return false
+		return false, true
 	}
-	return c.dispatchMsg(ctx, m, &msg)
+	return c.dispatchMsg(ctx, m, &msg), true
 }
 
 func (c *SlotConsumer) dispatchMsg(ctx context.Context, m kafka.Message, msg *hqv1.WsPushMsg) bool {

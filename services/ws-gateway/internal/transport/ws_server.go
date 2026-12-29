@@ -31,6 +31,16 @@ type UserVipStore interface {
 	PlanType(ctx context.Context, uid string) (string, bool)
 }
 
+type userConnShard struct {
+	mu    sync.Mutex
+	conns map[string]int
+}
+
+type activeConnShard struct {
+	mu    sync.Mutex
+	conns map[*websocket.Conn]struct{}
+}
+
 // WSServer WebSocket 接入服务，负责握手鉴权、连接配额、优雅摘流与消息读写编排。
 type WSServer struct {
 	upgrader  websocket.Upgrader
@@ -51,20 +61,20 @@ type WSServer struct {
 	active          atomic.Int64
 	draining        atomic.Bool
 
-	userMu         sync.Mutex
-	userConns      map[string]int
+	userShards     [stripeCount]userConnShard
 	onReject       func()
 	onPing         func()
 	onPushLatency  func(ms float64)
 	allowedOrigins map[string]struct{}
 	originCheck    func(*http.Request) bool
 
-	subLocks      StripedLocker
-	presenceLocks StripedLocker
+	subLocks          StripedLocker
+	symStripeVer      [stripeCount]uint64
+	presenceLocks     StripedLocker
+	presenceStripeVer [stripeCount]uint64
 
-	connMu      sync.Mutex
-	connWG      sync.WaitGroup
-	activeConns map[*websocket.Conn]struct{}
+	connWG     sync.WaitGroup
+	connShards [stripeCount]activeConnShard
 }
 
 // NewWSServer 创建 WebSocket 接入服务实例。
@@ -82,7 +92,10 @@ func NewWSServer(auth Authenticator, subs SubscriptionOps, hub *application.Hub,
 		maxConnsPerUser: 10,
 		readTimeout:     90 * time.Second,
 		originCheck:     defaultOriginCheck,
-		activeConns:     make(map[*websocket.Conn]struct{}),
+	}
+	for i := 0; i < stripeCount; i++ {
+		s.userShards[i].conns = make(map[string]int)
+		s.connShards[i].conns = make(map[*websocket.Conn]struct{})
 	}
 	s.router = s.newFrameRouter()
 	return s
@@ -164,15 +177,23 @@ func (s *WSServer) Draining() bool { return s.draining.Load() }
 // ActiveConns 返回当前占用连接名额数（含握手与在线连接）。
 func (s *WSServer) ActiveConns() int64 { return s.active.Load() }
 
+func (s *WSServer) snapshotActiveConns() []*websocket.Conn {
+	var conns []*websocket.Conn
+	for i := 0; i < stripeCount; i++ {
+		sh := &s.connShards[i]
+		sh.mu.Lock()
+		for c := range sh.conns {
+			conns = append(conns, c)
+		}
+		sh.mu.Unlock()
+	}
+	return conns
+}
+
 // Drain 向全部活跃连接发送 CloseGoingAway 帧并等待清理完成；超时后强制关闭剩余连接，返回仍未清理数。
 func (s *WSServer) Drain(ctx context.Context) int {
 	s.SetDraining()
-	s.connMu.Lock()
-	conns := make([]*websocket.Conn, 0, len(s.activeConns))
-	for c := range s.activeConns {
-		conns = append(conns, c)
-	}
-	s.connMu.Unlock()
+	conns := s.snapshotActiveConns()
 
 	deadline := time.Now().Add(time.Second)
 	if dl, ok := ctx.Deadline(); ok && time.Until(dl) < time.Second {
@@ -194,12 +215,7 @@ func (s *WSServer) Drain(ctx context.Context) int {
 	case <-ctx.Done():
 	}
 
-	s.connMu.Lock()
-	remaining := make([]*websocket.Conn, 0, len(s.activeConns))
-	for c := range s.activeConns {
-		remaining = append(remaining, c)
-	}
-	s.connMu.Unlock()
+	remaining := s.snapshotActiveConns()
 	for _, conn := range remaining {
 		_ = conn.Close()
 	}
@@ -233,15 +249,16 @@ func (s *WSServer) reserveUser(userID string) bool {
 	if s.maxConnsPerUser <= 0 {
 		return true
 	}
-	s.userMu.Lock()
-	defer s.userMu.Unlock()
-	if s.userConns == nil {
-		s.userConns = make(map[string]int)
+	sh := &s.userShards[StripeIndex(userID)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.conns == nil {
+		sh.conns = make(map[string]int)
 	}
-	if s.userConns[userID] >= s.maxConnsPerUser {
+	if sh.conns[userID] >= s.maxConnsPerUser {
 		return false
 	}
-	s.userConns[userID]++
+	sh.conns[userID]++
 	return true
 }
 
@@ -249,12 +266,13 @@ func (s *WSServer) releaseUser(userID string) {
 	if s.maxConnsPerUser <= 0 {
 		return
 	}
-	s.userMu.Lock()
-	defer s.userMu.Unlock()
-	if n := s.userConns[userID]; n <= 1 {
-		delete(s.userConns, userID)
+	sh := &s.userShards[StripeIndex(userID)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if n := sh.conns[userID]; n <= 1 {
+		delete(sh.conns, userID)
 	} else {
-		s.userConns[userID] = n - 1
+		sh.conns[userID] = n - 1
 	}
 }
 
@@ -308,21 +326,25 @@ func (s *WSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.connMu.Lock()
+	sh := &s.connShards[StripeIndex(userID)]
+	sh.mu.Lock()
 	if s.draining.Load() {
-		s.connMu.Unlock()
+		sh.mu.Unlock()
 		_ = conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server draining"), time.Now().Add(time.Second))
 		_ = conn.Close()
 		return
 	}
 	s.connWG.Add(1)
-	s.activeConns[conn] = struct{}{}
-	s.connMu.Unlock()
+	if sh.conns == nil {
+		sh.conns = make(map[*websocket.Conn]struct{})
+	}
+	sh.conns[conn] = struct{}{}
+	sh.mu.Unlock()
 	defer func() {
-		s.connMu.Lock()
-		delete(s.activeConns, conn)
-		s.connMu.Unlock()
+		sh.mu.Lock()
+		delete(sh.conns, conn)
+		sh.mu.Unlock()
 		s.connWG.Done()
 	}()
 

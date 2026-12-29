@@ -37,7 +37,7 @@ func (s *RedisStore) GatewaysOfSymbols(ctx context.Context, symKeys []string) (m
 		return out, nil
 	}
 	var firstErr error
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		pipe := s.r.Pipeline()
 		cmds := make([]*redis.StringSliceCmd, len(symKeys))
 		for i, k := range symKeys {
@@ -69,35 +69,86 @@ func (s *RedisStore) GatewaysOfSymbols(ctx context.Context, symKeys []string) (m
 
 // GatewaySlots 返回网关实例当前持有的槽位集合（gwidslots:{gatewayId}）。
 func (s *RedisStore) GatewaySlots(ctx context.Context, gatewayID string) ([]uint32, error) {
-	vals, err := resilience.DoValue(ctx, s.exec, func(cctx context.Context) ([]string, error) {
+	vals, err := resilience.DoValueSync(ctx, s.exec, func(cctx context.Context) ([]string, error) {
 		return s.r.SMembers(cctx, contract.RedisGwSlotsPfx+gatewayID).Result()
 	})
 	if err != nil {
 		return nil, err
 	}
+	return parseSlots(vals), nil
+}
+
+// GatewaySlotsBatch 通过单次 Pipeline 批量查询多个网关实例持有的槽位集合（gwidslots:{gatewayId}）。
+// 单个网关查询失败时跳过并返回其余成功结果，仅全部失败时向上返回错误。
+func (s *RedisStore) GatewaySlotsBatch(ctx context.Context, gatewayIDs []string) (map[string][]uint32, error) {
+	out := make(map[string][]uint32, len(gatewayIDs))
+	if len(gatewayIDs) == 0 {
+		return out, nil
+	}
+	var firstErr error
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
+		pipe := s.r.Pipeline()
+		cmds := make([]*redis.StringSliceCmd, len(gatewayIDs))
+		for i, gw := range gatewayIDs {
+			cmds[i] = pipe.SMembers(cctx, contract.RedisGwSlotsPfx+gw)
+		}
+		_, execErr := pipe.Exec(cctx)
+		okCount := 0
+		for i, gw := range gatewayIDs {
+			vals, e := cmds[i].Result()
+			if e != nil {
+				if firstErr == nil {
+					firstErr = e
+				}
+				continue
+			}
+			okCount++
+			out[gw] = parseSlots(vals)
+		}
+		if okCount == 0 && execErr != nil {
+			return execErr
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, firstErr
+}
+
+func parseSlots(vals []string) []uint32 {
 	out := make([]uint32, 0, len(vals))
 	for _, v := range vals {
 		if n, err := strconv.ParseUint(v, 10, 32); err == nil {
 			out = append(out, uint32(n))
 		}
 	}
-	return out, nil
+	return out
 }
 
 // WriteSnapshots 批量写入行情热快照 snap:{market}:{symbol}（TTL 24h，规范见 docs/architecture/03-data-and-contracts.md）。
 func (s *RedisStore) WriteSnapshots(ctx context.Context, ticks []*hqv1.Tick) error {
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		pipe := s.r.Pipeline()
 		for _, t := range ticks {
 			key := contract.RedisSnapPrefix + domain.SymbolKey(t.Market, t.Symbol)
-			pipe.HSet(cctx, key, map[string]any{
-				"last":      t.LastPrice,
-				"pct":       domain.Pct(t.LastPrice, t.PreClose),
-				"vol":       t.Volume,
-				"amount":    t.Amount,
-				"pre_close": t.PreClose,
-				"ts":        t.TimestampMs,
-			})
+			pct := domain.Pct(t.LastPrice, t.PreClose)
+			amp := 0.0
+			if t.PreClose > 0 {
+				amp = (t.High - t.Low) / t.PreClose * 100
+			}
+			pipe.HSet(cctx, key,
+				"last", t.LastPrice,
+				"open", t.Open,
+				"high", t.High,
+				"low", t.Low,
+				"pre_close", t.PreClose,
+				"pct", pct,
+				"vol", t.Volume,
+				"amount", t.Amount,
+				"amplitude", amp,
+				"ts", t.TimestampMs,
+			)
 			pipe.Expire(cctx, key, 24*time.Hour)
 		}
 		_, err := pipe.Exec(cctx)
@@ -108,7 +159,23 @@ func (s *RedisStore) WriteSnapshots(ctx context.Context, ticks []*hqv1.Tick) err
 // WriteKlineCur 写入当前闭合 K 线缓存 kline:cur:{market}:{symbol}:{period}（原始 protobuf 字节，TTL 24h）。
 func (s *RedisStore) WriteKlineCur(ctx context.Context, market, symbol string, periodMin int, raw []byte) error {
 	key := contract.RedisKlineCurPfx + market + ":" + symbol + ":" + strconv.Itoa(periodMin)
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return s.r.Set(cctx, key, raw, 24*time.Hour).Err()
+	})
+}
+
+// WriteKlineCurBatch 通过单次 Pipeline 批量写入当前闭合 K 线缓存（TTL 24h）。
+func (s *RedisStore) WriteKlineCurBatch(ctx context.Context, items []domain.KlineCur) error {
+	if len(items) == 0 {
+		return nil
+	}
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
+		pipe := s.r.Pipeline()
+		for _, it := range items {
+			key := contract.RedisKlineCurPfx + it.Market + ":" + it.Symbol + ":" + strconv.Itoa(it.PeriodMin)
+			pipe.Set(cctx, key, it.Raw, 24*time.Hour)
+		}
+		_, err := pipe.Exec(cctx)
+		return err
 	})
 }

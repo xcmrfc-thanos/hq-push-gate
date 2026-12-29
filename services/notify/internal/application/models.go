@@ -8,12 +8,22 @@ import (
 	"time"
 )
 
+// SendLogWriter 外部渠道发送审计日志写入端口（PGStore 及单测替身均实现）。
+type SendLogWriter interface {
+	InsertSendLogs(ctx context.Context, logs []*SendLogRow) error
+}
+
+// ContactStore 可选合并查询用户邮箱与手机号接口，避免单次投递触发两次 PG 查询。
+type ContactStore interface {
+	ContactOfUser(ctx context.Context, userID string) (email, phone string, err error)
+}
+
 // DispatchStore 投递决策器所需的持久化查询与审计写入接口（由 PostgreSQL 仓储实现）。
 type DispatchStore interface {
 	VipByID(ctx context.Context, userID string) (*VipRow, error)
 	EmailOfUser(ctx context.Context, userID string) (string, error)
 	PhoneOfUser(ctx context.Context, userID string) (string, error)
-	InsertSendLogs(ctx context.Context, logs []*SendLogRow) error
+	SendLogWriter
 	DeveloperByUser(ctx context.Context, userID string) (*DeveloperRow, error)
 	WebhookEndpointsByUser(ctx context.Context, userID string) ([]*WebhookEndpointRow, error)
 }

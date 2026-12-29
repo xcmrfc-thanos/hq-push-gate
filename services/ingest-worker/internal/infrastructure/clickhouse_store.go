@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -56,8 +57,17 @@ func (s *ClickHouseStore) InsertKlines(ctx context.Context, rows []domain.KlineR
 			_ = stmt.Abort()
 		}
 	}()
+	buf := make([]byte, 0, 64)
 	for _, r := range rows {
-		eventID := fmt.Sprintf("%s:%s:%d:%d", r.Market, r.Symbol, r.PeriodMin, r.BeginTS)
+		buf = buf[:0]
+		buf = append(buf, r.Market...)
+		buf = append(buf, ':')
+		buf = append(buf, r.Symbol...)
+		buf = append(buf, ':')
+		buf = strconv.AppendUint(buf, uint64(r.PeriodMin), 10)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, r.BeginTS, 10)
+		eventID := string(buf)
 		if err := stmt.Append(
 			eventID, version, r.Market, r.Symbol, r.PeriodMin, r.BeginTS,
 			r.Open, r.High, r.Low, r.Close, r.Volume, r.Amount,
@@ -90,8 +100,15 @@ func (s *ClickHouseStore) InsertTicks(ctx context.Context, rows []domain.TickRow
 			_ = stmt.Abort()
 		}
 	}()
+	buf := make([]byte, 0, 64)
 	for _, r := range rows {
-		eventID := fmt.Sprintf("%s:%s:%d", r.Market, r.Symbol, r.TSMS)
+		buf = buf[:0]
+		buf = append(buf, r.Market...)
+		buf = append(buf, ':')
+		buf = append(buf, r.Symbol...)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, r.TSMS, 10)
+		eventID := string(buf)
 		if err := stmt.Append(
 			eventID, version, r.Market, r.Symbol, r.TSMS,
 			r.LastPrice, r.Open, r.High, r.Low, r.PreClose, r.Volume, r.Amount,

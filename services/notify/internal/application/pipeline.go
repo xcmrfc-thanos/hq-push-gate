@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 const (
 	endpointDegradeThreshold = 10
 	defaultMaxRetryAttempts  = 3
+	quotaMemMaxEntries       = 10000
 )
 
 // DeliveryRequest 单次外部渠道投递上下文，沿装饰器管线逐层流转。
@@ -94,6 +96,7 @@ type QuotaGuard struct {
 	now     func() time.Time
 
 	mu        sync.Mutex
+	memDay    string
 	memCounts map[string]int64
 }
 
@@ -106,6 +109,23 @@ func NewQuotaGuard(breaker *channel.CircuitBreaker, store DispatchStore, degrad 
 		now:       now,
 		memCounts: make(map[string]int64),
 	}
+}
+
+// NewDirectPipeline 构造同步直发管线（配额守卫 → 审计日志 → 重试策略 → 渠道注册表），
+// 供策略雷达等无静默/聚合需求的同步投递复用 Dispatcher 共享路径。
+func NewDirectPipeline(
+	auditStore SendLogWriter,
+	registry *channel.SenderRegistry,
+	breaker *channel.CircuitBreaker,
+	log *slog.Logger,
+) DeliveryHandler {
+	quota := NewQuotaGuard(breaker, nil, nil, time.Now)
+	return Chain(
+		NewRegistryDeliverer(registry),
+		quota.Wrap,
+		SendAuditDecorator(auditStore, registry, nil, nil, log),
+		RetryPolicy(nil),
+	)
 }
 
 // Wrap 将配额检查与成功记账包装在下游处理器外层。
@@ -180,11 +200,22 @@ func (g *QuotaGuard) acquireUserDaily(ctx context.Context, userID string, limit 
 			return count < int64(limit)
 		}
 	}
-	dayKey := userID + ":" + nowCST.Format("20060102")
+	today := nowCST.Format("20060102")
+	dayKey := userID + ":" + today
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.memDay != today {
+		clear(g.memCounts)
+		g.memDay = today
+	}
 	if g.memCounts[dayKey] >= int64(limit) {
 		return false
+	}
+	if _, exists := g.memCounts[dayKey]; !exists && len(g.memCounts) >= quotaMemMaxEntries {
+		for k := range g.memCounts {
+			delete(g.memCounts, k)
+			break
+		}
 	}
 	g.memCounts[dayKey]++
 	return true
@@ -198,9 +229,10 @@ func (g *QuotaGuard) releaseUserDaily(ctx context.Context, userID string) {
 	if _, ok := g.store.(DailyPushStore); ok {
 		return
 	}
-	dayKey := userID + ":" + g.currentTime().In(cstZone).Format("20060102")
+	today := g.currentTime().In(cstZone).Format("20060102")
+	dayKey := userID + ":" + today
 	g.mu.Lock()
-	if g.memCounts[dayKey] > 0 {
+	if g.memDay == today && g.memCounts[dayKey] > 0 {
 		g.memCounts[dayKey]--
 	}
 	g.mu.Unlock()

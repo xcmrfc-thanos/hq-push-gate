@@ -197,3 +197,24 @@ func TestFlushObservesTickE2ELatencyHistogramAndNoLegacyGauge(t *testing.T) {
 		t.Fatal("quote_push_tick_e2e_latency_ms not found")
 	}
 }
+
+func TestFlushPublishesAvailableTargetsOnPartialRouteError(t *testing.T) {
+	merger := NewMerger()
+	merger.Add(&hqv1.Tick{Market: hqv1.Market_HK, Symbol: "00700", LastPrice: 300, PreClose: 290, TimestampMs: 2}, "trace-p")
+	idx := &partialErrIndex{
+		symGWs:  map[string][]string{"HK:00700": {"ws-a", "ws-b"}},
+		gwSlots: map[string][]uint32{"ws-a": {4}},
+		failGW:  "ws-b",
+	}
+	router := NewRouter(idx, time.Minute)
+	pub := &fakePublisher{}
+	exec := resilience.NewExecutor(0, resilience.NewBreaker("test_quote_push_partial", resilience.DefaultConfig(), nil))
+	pm := NewPushMetrics(obs.NewMetrics())
+	pipe := NewTickPipeline(nil, "g", time.Second, time.Second, merger, router, fakeSnapshotStore{}, pub, exec, pm, slog.Default())
+
+	pipe.Flush(context.Background())
+
+	if pub.batchCalls != 1 || len(pub.records) != 1 || pub.records[0].Key != "4" {
+		t.Fatalf("expected partial targets published, got batchCalls=%d records=%+v", pub.batchCalls, pub.records)
+	}
+}

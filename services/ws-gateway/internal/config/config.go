@@ -69,7 +69,7 @@ func Load() Config {
 		InternalToken:     e.Str("INTERNAL_TOKEN", "dev-internal-token"),
 		BizEntitlementURL: strings.TrimSpace(os.Getenv("BIZ_ENTITLEMENT_URL")),
 		HQInternalToken:   strings.TrimSpace(os.Getenv("HQ_INTERNAL_TOKEN")),
-		AllowedOrigins:    splitCSV(e.Str("ALLOWED_ORIGINS", "")),
+		AllowedOrigins:    e.List("ALLOWED_ORIGINS", nil),
 		LeaseTTL:          e.Duration("LEASE_TTL", 15*time.Second),
 		LeaseRenew:        e.Duration("LEASE_RENEW", 5*time.Second),
 		MaxSubs:           e.Int("MAX_SUBS", 200),
@@ -81,18 +81,4 @@ func Load() Config {
 		DrainGrace:        e.Duration("DRAIN_GRACE", 10*time.Second),
 		EntitleRecheck:    e.Duration("ENTITLE_RECHECK", 5*time.Minute),
 	}
-}
-
-func splitCSV(v string) []string {
-	if strings.TrimSpace(v) == "" {
-		return nil
-	}
-	parts := strings.Split(v, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }

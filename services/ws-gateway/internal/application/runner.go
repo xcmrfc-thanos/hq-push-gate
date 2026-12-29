@@ -92,15 +92,26 @@ func (r *Runner) Start() {
 	}
 }
 
+const touchShardPartitions = 4
+
 func (r *Runner) runTouchLoop(ctx context.Context) {
 	ticker := time.NewTicker(r.leaseRenew)
 	defer ticker.Stop()
+	const step = hubShards / touchShardPartitions
+	part := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = r.subIndex.Touch(ctx, r.hub.UserIDs(), r.hub.Symbols())
+			start := part * step
+			end := start + step
+			part = (part + 1) % touchShardPartitions
+			users := r.hub.UserIDsInShardRange(start, end)
+			syms := r.hub.SymbolsInShardRange(start, end)
+			if len(users) > 0 || len(syms) > 0 {
+				_ = r.subIndex.Touch(ctx, users, syms)
+			}
 		}
 	}
 }
@@ -192,9 +203,11 @@ func waitWithTimeout(wg *sync.WaitGroup, timeout time.Duration, onTimeout func()
 }
 
 func waitChanTimeout(ch <-chan struct{}, timeout time.Duration, onTimeout func()) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-ch:
-	case <-time.After(timeout):
+	case <-timer.C:
 		if onTimeout != nil {
 			onTimeout()
 		}

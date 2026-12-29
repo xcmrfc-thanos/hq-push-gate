@@ -63,6 +63,47 @@ func TestLazyStoreEmptyDSNIsDisabledAndReady(t *testing.T) {
 	h.Close()
 }
 
+func TestLazyStoreConnectRunsOutsideLockAndReadyIsLockFree(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fake := &fakeCloser{}
+	calls := 0
+	h := NewLazyStore(context.Background(), "ck", "dsn://1",
+		func(context.Context, string) (*fakeCloser, error) {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("initial down")
+			}
+			close(started)
+			<-release
+			return fake, nil
+		}, nil).WithRetryInterval(5 * time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
+
+	resCh := make(chan bool, 2)
+	go func() {
+		_, ok := h.Get(context.Background())
+		resCh <- ok
+	}()
+	<-started
+
+	// 连接阻塞期间 Ready() 与 Enabled() 必须立即可用且不阻塞；并发 Get 等待同一次连接完成。
+	if h.Ready() || !h.Enabled() {
+		t.Fatalf("during connect: Ready=%v Enabled=%v want false/true", h.Ready(), h.Enabled())
+	}
+	go func() {
+		_, ok := h.Get(context.Background())
+		resCh <- ok
+	}()
+	close(release)
+	if !<-resCh || !<-resCh {
+		t.Fatal("both concurrent Get calls must succeed once connect finishes")
+	}
+	if calls != 2 || !h.Ready() {
+		t.Fatalf("calls=%d ready=%v want 2/true", calls, h.Ready())
+	}
+}
+
 func TestSanitizeDSNStripsCredentials(t *testing.T) {
 	cases := []struct {
 		name    string

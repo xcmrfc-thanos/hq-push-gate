@@ -27,19 +27,21 @@ type RadarStore interface {
 // RadarSymbolItem 策略雷达入池/离池标的快照（复用领域层统一结构体）。
 type RadarSymbolItem = domain.RadarSymbolSnapshot
 
-// RadarHookDeps 策略雷达 Hook 的可选基础设施依赖（熔断器、渠道注册表、日志器）。
+// RadarHookDeps 策略雷达 Hook 的可选基础设施依赖（熔断器、渠道注册表、共享 Dispatcher、日志器）。
 type RadarHookDeps struct {
-	Breaker  *channel.CircuitBreaker
-	Registry *channel.SenderRegistry
-	Log      *slog.Logger
+	Breaker    *channel.CircuitBreaker
+	Registry   *channel.SenderRegistry
+	Dispatcher *application.Dispatcher
+	Log        *slog.Logger
 }
 
 // RegisterRadarHook 注册策略雷达动态池推送（POST /internal/v1/hooks/radar）与
-// 多端点连通性测试（POST /internal/v1/hooks/endpoint-test），统一复用 12 变量模板渲染器与渠道策略注册表。
+// 多端点连通性测试（POST /internal/v1/hooks/endpoint-test），统一复用 Dispatcher 投递/重试/审计管线。
 func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.ChannelSender, token string, deps ...RadarHookDeps) {
 	breaker := channel.NewCircuitBreaker(nil, channel.Limits{})
 	log := slog.Default()
 	var reg *channel.SenderRegistry
+	var dispatcher *application.Dispatcher
 	if len(deps) > 0 {
 		if deps[0].Breaker != nil {
 			breaker = deps[0].Breaker
@@ -48,13 +50,30 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Chann
 			log = deps[0].Log
 		}
 		reg = deps[0].Registry
+		dispatcher = deps[0].Dispatcher
 	}
 	if reg == nil {
 		reg = channel.NewSenderRegistry(
+			channel.NewWebhookSender(channel.WebhookTarget{}),
 			channel.NewIMSender("dingtalk"),
 			channel.NewIMSender("feishu"),
 			channel.NewIMSender("wecom"),
 		)
+	}
+	if mailSender != nil {
+		if _, ok := reg.Get("mail"); !ok {
+			reg.Register("mail", mailSender)
+		}
+	}
+	var auditStore application.SendLogWriter
+	if w, ok := store.(application.SendLogWriter); ok {
+		auditStore = w
+	}
+	var pipeline application.DeliveryHandler
+	if dispatcher != nil {
+		pipeline = application.DeliveryHandlerFunc(dispatcher.DeliverDirect)
+	} else {
+		pipeline = application.NewDirectPipeline(auditStore, reg, breaker, log)
 	}
 	renderer := domain.NewTemplateRenderer()
 
@@ -84,38 +103,34 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Chann
 					"symbols": items, "summary": renderedText, "triggerTs": triggerTs,
 				})
 			}
-			return radarSend(ctx, radarSendOpts{
-				store: store, breaker: breaker, log: log,
-				userID: userID, eventID: eventID, ruleID: radarID,
-				channelName: "webhook", provider: "webhook", recipient: safeURL,
-				operation: func(c context.Context) (int, int64, string, error) {
-					status, latency, err := channel.SendWebhookProbe(
-						c, channel.WebhookTarget{URL: safeURL, AppSecret: targetSecret}, eventType, body,
-					)
-					return status, latency, "", err
+			return radarDeliver(ctx, pipeline, &application.DeliveryRequest{
+				Channel:    "webhook",
+				CountQuota: true,
+				Message: channel.OutboundMessage{
+					UserID:        userID,
+					EventID:       eventID,
+					RuleID:        radarID,
+					EventType:     eventType,
+					Recipient:     safeURL,
+					Body:          string(body),
+					WebhookTarget: &channel.WebhookTarget{URL: safeURL, AppSecret: targetSecret},
 				},
 			})
 		case "feishu", "dingtalk", "wecom":
-			sender, ok := reg.Get(ep)
-			if !ok {
+			if _, ok := reg.Get(ep); !ok {
 				return 0, 0, fmt.Errorf("unsupported endpoint_type: %s", epType)
 			}
 			imTarget := channel.IMTarget{URL: safeURL, Secret: targetSecret}
-			return radarSend(ctx, radarSendOpts{
-				store: store, breaker: breaker, log: log,
-				userID: userID, eventID: eventID, ruleID: radarID,
-				channelName: ep, provider: ep, recipient: safeURL,
-				operation: func(c context.Context) (int, int64, string, error) {
-					start := time.Now()
-					msgID, sendErr := sender.Send(c, channel.OutboundMessage{
-						UserID: userID, EventID: eventID, RuleID: radarID,
-						Recipient: safeURL, IMTarget: &imTarget, Body: renderedText,
-					})
-					latency := time.Since(start).Milliseconds()
-					if sendErr != nil {
-						return 0, latency, msgID, sendErr
-					}
-					return http.StatusOK, latency, msgID, nil
+			return radarDeliver(ctx, pipeline, &application.DeliveryRequest{
+				Channel:    ep,
+				CountQuota: true,
+				Message: channel.OutboundMessage{
+					UserID:    userID,
+					EventID:   eventID,
+					RuleID:    radarID,
+					Recipient: safeURL,
+					IMTarget:  &imTarget,
+					Body:      renderedText,
 				},
 			})
 		default:
@@ -238,21 +253,16 @@ func RegisterRadarHook(r *gin.Engine, store RadarStore, mailSender channel.Chann
 				return
 			}
 			text := formatRadarSummaryText(req.RadarName, req.EventType, req.Market, req.Symbols, req.TriggerTs)
-			status, latencyMs, err := radarSend(ctx, radarSendOpts{
-				store: store, breaker: breaker, log: log,
-				userID: req.UserID, eventID: eventID, ruleID: req.RadarID,
-				channelName: "mail", provider: "mail", recipient: to,
-				operation: func(c context.Context) (int, int64, string, error) {
-					start := time.Now()
-					msgID, sendErr := mailSender.Send(c, channel.OutboundMessage{
-						UserID: req.UserID, EventID: eventID, RuleID: req.RadarID,
-						Recipient: to, Subject: fmt.Sprintf("【策略雷达】%s（%d 只标的）", req.RadarName, len(req.Symbols)), Body: text,
-					})
-					lat := time.Since(start).Milliseconds()
-					if sendErr != nil {
-						return 0, lat, msgID, sendErr
-					}
-					return http.StatusOK, lat, msgID, nil
+			status, latencyMs, err := radarDeliver(ctx, pipeline, &application.DeliveryRequest{
+				Channel:    "mail",
+				CountQuota: true,
+				Message: channel.OutboundMessage{
+					UserID:    req.UserID,
+					EventID:   eventID,
+					RuleID:    req.RadarID,
+					Recipient: to,
+					Subject:   fmt.Sprintf("【策略雷达】%s（%d 只标的）", req.RadarName, len(req.Symbols)),
+					Body:      text,
 				},
 			})
 			writeRadarResponse(c, "radar mail failed", status, latencyMs, err)

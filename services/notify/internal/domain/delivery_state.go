@@ -13,18 +13,6 @@ const (
 	StatusExpired = "EXPIRED"
 )
 
-// CanTransition 判断投递状态迁移是否合法（ACKED 与 EXPIRED 为终态，不可回退）。
-func CanTransition(from, to string) bool {
-	switch from {
-	case StatusPending:
-		return to == StatusSent || to == StatusAcked || to == StatusExpired
-	case StatusSent:
-		return to == StatusAcked || to == StatusExpired
-	default:
-		return false
-	}
-}
-
 // AlertRecord 告警收件箱持久化领域模型（对应 alert_record 表）。
 type AlertRecord struct {
 	DeliveryID string
@@ -37,17 +25,6 @@ type AlertRecord struct {
 	TriggerAt  time.Time
 	Status     string
 	CursorID   int64
-}
-
-// Pullable 判断告警记录是否在补拉窗口内且尚未进入终态。
-func Pullable(r *AlertRecord, now time.Time, window time.Duration) bool {
-	if r == nil {
-		return false
-	}
-	if r.Status != StatusPending && r.Status != StatusSent {
-		return false
-	}
-	return now.Sub(r.TriggerAt) < window
 }
 
 // RuleStat 单规则投递聚合统计模型（供条件质量报表查询）。

@@ -124,13 +124,30 @@ func insertRuleDeleteOutboxTx(ctx context.Context, tx *sql.Tx, r *Rule) error {
 	return err
 }
 
-// InsertAlertRecords 幂等批量写入 alert_record（单 RTT 使用序列分配 cursor_id 并 RETURNING），
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// InsertAlertRecords 幂等批量写入 alert_record（单行免显式事务，单 RTT 使用序列分配 cursor_id 并 RETURNING），
 // 返回实际新插入行数。
 func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.AlertRecord) (int64, error) {
 	if len(records) == 0 {
 		return 0, nil
 	}
 	var n int64
+	if len(records) == 1 {
+		err := s.do(ctx, func(cctx context.Context) error {
+			ok, err := insertOneAlertRecord(cctx, s.db, records[0])
+			if err != nil {
+				return err
+			}
+			if ok {
+				n = 1
+			}
+			return nil
+		})
+		return n, err
+	}
 	err := s.do(ctx, func(cctx context.Context) error {
 		tx, err := s.db.BeginTx(cctx, nil)
 		if err != nil {
@@ -146,27 +163,37 @@ func (s *PGStore) InsertAlertRecords(ctx context.Context, records []*domain.Aler
 	return n, err
 }
 
+func insertOneAlertRecord(ctx context.Context, q rowQuerier, rec *domain.AlertRecord) (bool, error) {
+	var cursorID int64
+	err := q.QueryRowContext(ctx,
+		`INSERT INTO alert_record
+		 (delivery_id, event_id, rule_id, user_id, market, symbol, title, trigger_at, status, cursor_id)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, nextval('alert_record_cursor_seq'))
+		 ON CONFLICT (delivery_id) DO NOTHING
+		 RETURNING cursor_id`,
+		rec.DeliveryID, rec.EventID, rec.RuleID, rec.UserID, rec.Market, rec.Symbol,
+		rec.Title, rec.TriggerAt, domain.StatusPending).Scan(&cursorID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	rec.CursorID = cursorID
+	rec.Status = domain.StatusPending
+	return true, nil
+}
+
 func (s *PGStore) insertAlertRecordsTx(ctx context.Context, tx *sql.Tx, records []*domain.AlertRecord) (int64, error) {
 	inserted := int64(0)
 	for _, rec := range records {
-		var cursorID int64
-		err := tx.QueryRowContext(ctx,
-			`INSERT INTO alert_record
-			 (delivery_id, event_id, rule_id, user_id, market, symbol, title, trigger_at, status, cursor_id)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, nextval('alert_record_cursor_seq'))
-			 ON CONFLICT (delivery_id) DO NOTHING
-			 RETURNING cursor_id`,
-			rec.DeliveryID, rec.EventID, rec.RuleID, rec.UserID, rec.Market, rec.Symbol,
-			rec.Title, rec.TriggerAt, domain.StatusPending).Scan(&cursorID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		ok, err := insertOneAlertRecord(ctx, tx, rec)
 		if err != nil {
 			return 0, err
 		}
-		inserted++
-		rec.CursorID = cursorID
-		rec.Status = domain.StatusPending
+		if ok {
+			inserted++
+		}
 	}
 	return inserted, nil
 }
@@ -200,24 +227,24 @@ func (s *PGStore) InsertAlertRecordsAndDisableOnce(ctx context.Context, records 
 	return inserted, nil
 }
 
-// MarkSent 批量将投递状态从 PENDING 推进至 SENT（幂等，不影响已 ACK 记录）。
+// MarkSent 批量将投递状态从 PENDING 推进至 SENT（单语句免显式事务，多行使用 = ANY($1) 避免 N+1）。
 func (s *PGStore) MarkSent(ctx context.Context, deliveryIDs []string) error {
 	if len(deliveryIDs) == 0 {
 		return nil
 	}
-	return s.do(ctx, func(cctx context.Context) error {
-		tx, err := s.db.BeginTx(cctx, nil)
-		if err != nil {
+	if len(deliveryIDs) == 1 {
+		return s.do(ctx, func(cctx context.Context) error {
+			_, err := s.db.ExecContext(cctx,
+				`UPDATE alert_record SET status = 'SENT' WHERE delivery_id = $1 AND status = 'PENDING'`,
+				deliveryIDs[0])
 			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		for _, id := range deliveryIDs {
-			if _, err := tx.ExecContext(cctx,
-				`UPDATE alert_record SET status = 'SENT' WHERE delivery_id = $1 AND status = 'PENDING'`, id); err != nil {
-				return err
-			}
-		}
-		return tx.Commit()
+		})
+	}
+	return s.do(ctx, func(cctx context.Context) error {
+		_, err := s.db.ExecContext(cctx,
+			`UPDATE alert_record SET status = 'SENT' WHERE delivery_id = ANY($1) AND status = 'PENDING'`,
+			deliveryIDs)
+		return err
 	})
 }
 

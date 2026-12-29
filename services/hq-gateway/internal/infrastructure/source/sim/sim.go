@@ -134,11 +134,6 @@ func (t *Ticker) Run(ctx context.Context) error {
 				Volume:      s.vol,
 				Amount:      s.vol * s.price,
 			})
-			if len(batch) >= cap(batch) {
-				if err := flush(stepCtx); err != nil {
-					return err
-				}
-			}
 		}
 		if err := flush(stepCtx); err != nil {
 			return err

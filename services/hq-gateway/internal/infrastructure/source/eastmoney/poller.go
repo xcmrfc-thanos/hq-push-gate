@@ -12,6 +12,8 @@ import (
 
 const defaultMaxBatch = 80
 
+var cstZone = time.FixedZone("CST", 8*3600)
+
 // Poller 按固定周期轮询东财快照接口并将标准化 Tick 提交给 Ingest 端口。
 // 内置相邻请求最小间隔与失败指数退避（含抖动），防上游频控限流。
 type Poller struct {
@@ -76,13 +78,18 @@ func backoffFn(base, max time.Duration) func(int) time.Duration {
 
 // inSession 判断时间 t 是否处于 A 股交易时段（CST 周一至五 09:20–11:36、12:55–15:06）。
 func inSession(t time.Time) bool {
-	cst := t.In(time.FixedZone("CST", 8*3600))
+	cst := t.In(cstZone)
 	switch cst.Weekday() {
 	case time.Saturday, time.Sunday:
 		return false
 	}
 	m := cst.Hour()*60 + cst.Minute()
 	return (m >= 9*60+20 && m <= 11*60+36) || (m >= 12*60+55 && m <= 15*60+6)
+}
+
+// IsIdle 在启用交易时段门控且当前处于非交易时段时返回 true，避免 FailoverSource 误判静默切换。
+func (p *Poller) IsIdle() bool {
+	return p.sessionGate && !inSession(time.Now())
 }
 
 // Name 返回行情源策略名称 "eastmoney"。

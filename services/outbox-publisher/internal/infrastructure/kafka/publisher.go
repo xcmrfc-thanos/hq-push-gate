@@ -23,3 +23,18 @@ func NewRulePublisher(writer *kafkax.Writer) *RulePublisher {
 func (p *RulePublisher) PublishRule(ctx context.Context, msg *hqv1.RuleMsg) error {
 	return p.writer.PublishProto(ctx, contract.TopicRuleBcast, "", msg)
 }
+
+// PublishRules 批量将规则消息写入 rule_bcast 主题，避免逐条同步等待 broker ack。
+func (p *RulePublisher) PublishRules(ctx context.Context, msgs []*hqv1.RuleMsg) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	if len(msgs) == 1 {
+		return p.PublishRule(ctx, msgs[0])
+	}
+	recs := make([]kafkax.ProtoRecord, len(msgs))
+	for i, msg := range msgs {
+		recs[i] = kafkax.ProtoRecord{Key: "", Msg: msg}
+	}
+	return p.writer.PublishProtoBatch(ctx, contract.TopicRuleBcast, recs)
+}

@@ -191,6 +191,15 @@ func (h *Hub) UnlinkSym(c *Conn, symKeys ...string) []string {
 	return removed
 }
 
+// HasSym 返回当前实例是否仍有连接订阅了指定 symbol。
+func (h *Hub) HasSym(symKey string) bool {
+	sh := &h.symShards[symShardOf(symKey)]
+	sh.mu.RLock()
+	n := len(sh.symIndex[symKey])
+	sh.mu.RUnlock()
+	return n > 0
+}
+
 // Count 返回当前实例在线连接数（O(1) 原子读）。
 func (h *Hub) Count() int { return int(h.count.Load()) }
 
@@ -257,8 +266,19 @@ func (h *Hub) DeliverAlert(userID string, a wsproto.AlertPush) bool {
 
 // UserIDs 返回当前在线用户 ID 列表快照。
 func (h *Hub) UserIDs() []string {
+	return h.UserIDsInShardRange(0, hubShards)
+}
+
+// UserIDsInShardRange 返回指定分片区间 [start, end) 内的在线用户 ID 快照（供心跳分批续期使用）。
+func (h *Hub) UserIDsInShardRange(start, end int) []string {
+	if start < 0 {
+		start = 0
+	}
+	if end > hubShards {
+		end = hubShards
+	}
 	out := make([]string, 0)
-	for i := 0; i < hubShards; i++ {
+	for i := start; i < end; i++ {
 		sh := &h.connShards[i]
 		sh.mu.RLock()
 		for uid := range sh.conns {
@@ -271,8 +291,19 @@ func (h *Hub) UserIDs() []string {
 
 // Symbols 返回本实例当前活跃订阅的 symbol 全集快照。
 func (h *Hub) Symbols() []string {
+	return h.SymbolsInShardRange(0, hubShards)
+}
+
+// SymbolsInShardRange 返回指定分片区间 [start, end) 内的活跃订阅 symbol 快照（供心跳分批续期使用）。
+func (h *Hub) SymbolsInShardRange(start, end int) []string {
+	if start < 0 {
+		start = 0
+	}
+	if end > hubShards {
+		end = hubShards
+	}
 	out := make([]string, 0)
-	for i := 0; i < hubShards; i++ {
+	for i := start; i < end; i++ {
 		sh := &h.symShards[i]
 		sh.mu.RLock()
 		for k := range sh.symIndex {

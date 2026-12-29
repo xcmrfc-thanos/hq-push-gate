@@ -89,7 +89,7 @@ func (s *RedisUserVipStore) WithEntitlementFetcher(f EntitlementFetcher) *RedisU
 // PlanType 读取单个用户的套餐档位，缓存未命中时按需触发回源并回填 Redis。
 func (s *RedisUserVipStore) PlanType(ctx context.Context, uid string) (string, bool) {
 	var v string
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		var e error
 		v, e = s.rdb.Get(cctx, UserVipPrefix+uid).Result()
 		if e == redis.Nil {
@@ -120,7 +120,7 @@ func (s *RedisUserVipStore) fetchEntitlementFallback(ctx context.Context, uid st
 		planType = "free"
 		value = planType + "|0"
 	}
-	_ = s.exec.Do(ctx, func(cctx context.Context) error {
+	_ = s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return s.rdb.Set(cctx, UserVipPrefix+uid, value, userVipBackfillTTL).Err()
 	})
 	return planType, true
@@ -150,7 +150,7 @@ func (s *RedisUserVipStore) PlanTypesBatch(ctx context.Context, userIDs []string
 			keys[i] = UserVipPrefix + uid
 		}
 		var vals []any
-		err := s.exec.Do(ctx, func(cctx context.Context) error {
+		err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 			var e error
 			vals, e = s.rdb.MGet(cctx, keys...).Result()
 			return e

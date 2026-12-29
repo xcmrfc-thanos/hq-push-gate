@@ -20,6 +20,11 @@ type RouteIndex interface {
 	GatewaySlots(ctx context.Context, gatewayID string) ([]uint32, error)
 }
 
+// BatchGatewaySlotsIndex 可选批量网关槽位查询端口，用于 Pipeline 查询未命中缓存的 gwidslots:*。
+type BatchGatewaySlotsIndex interface {
+	GatewaySlotsBatch(ctx context.Context, gatewayIDs []string) (map[string][]uint32, error)
+}
+
 // Target 表示一条 ws_push 投递目标：网关实例与其持有的槽位编号。
 type Target struct {
 	GatewayID   string
@@ -59,10 +64,14 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 		seenMiss[sym] = struct{}{}
 		misses = append(misses, sym)
 	}
+	var firstErr error
 	if len(misses) > 0 {
 		got, err := r.idx.GatewaysOfSymbols(ctx, misses)
-		if err != nil && len(got) == 0 {
-			return nil, err
+		if err != nil {
+			if len(got) == 0 {
+				return nil, err
+			}
+			firstErr = err
 		}
 		for _, sym := range misses {
 			gws, ok := got[sym]
@@ -76,19 +85,54 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 		}
 	}
 
+	slotsByGW := make(map[string][]uint32)
+	gwMisses := make([]string, 0)
+	seenGW := make(map[string]struct{})
+	for _, sym := range symKeys {
+		for _, gw := range gwBySym[sym] {
+			if _, ok := seenGW[gw]; ok {
+				continue
+			}
+			seenGW[gw] = struct{}{}
+			if slots, ok := r.slotCache.get(gw); ok {
+				slotsByGW[gw] = slots
+			} else {
+				gwMisses = append(gwMisses, gw)
+			}
+		}
+	}
+	if len(gwMisses) > 0 {
+		if batchIdx, ok := r.idx.(BatchGatewaySlotsIndex); ok {
+			got, err := batchIdx.GatewaySlotsBatch(ctx, gwMisses)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			for gw, slots := range got {
+				sorted := append([]uint32(nil), slots...)
+				sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+				r.slotCache.set(gw, sorted)
+				slotsByGW[gw] = sorted
+			}
+		} else {
+			for _, gw := range gwMisses {
+				slots, err := r.gatewaySlots(ctx, gw)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				slotsByGW[gw] = slots
+			}
+		}
+	}
+
 	out := make(map[string][]Target, len(symKeys))
-	var firstErr error
 	for _, sym := range symKeys {
 		gws := gwBySym[sym]
 		targets := make([]Target, 0, len(gws))
 		for _, gw := range gws {
-			slots, err := r.gatewaySlots(ctx, gw)
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
-			}
+			slots := slotsByGW[gw]
 			if len(slots) == 0 {
 				continue
 			}
@@ -97,7 +141,9 @@ func (r *Router) Resolve(ctx context.Context, symKeys []string) (map[string][]Ta
 				GatewaySlot: slots[slotForSymbol(sym, len(slots))],
 			})
 		}
-		out[sym] = targets
+		if len(targets) > 0 {
+			out[sym] = targets
+		}
 	}
 	if firstErr != nil {
 		return out, firstErr
@@ -139,7 +185,10 @@ func (r *Router) gatewaySlots(ctx context.Context, gw string) ([]uint32, error) 
 	return sorted, nil
 }
 
-const routeCacheMaxEntries = 10000
+const (
+	routeCacheMaxEntries  = 10000
+	routeCacheEvictSample = 32
+)
 
 type routeCache[T any] struct {
 	mu   sync.RWMutex
@@ -178,16 +227,23 @@ func (c *routeCache[T]) set(key string, val T) {
 	defer c.mu.Unlock()
 	if c.max > 0 && len(c.data) >= c.max {
 		if _, exists := c.data[key]; !exists {
+			checked := 0
+			var oldestKey string
+			var oldestExp time.Time
 			for k, e := range c.data {
 				if now.After(e.expires) {
 					delete(c.data, k)
+				} else if oldestKey == "" || e.expires.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = e.expires
 				}
-			}
-			if len(c.data) >= c.max {
-				for k := range c.data {
-					delete(c.data, k)
+				checked++
+				if checked >= routeCacheEvictSample {
 					break
 				}
+			}
+			if len(c.data) >= c.max && oldestKey != "" {
+				delete(c.data, oldestKey)
 			}
 		}
 	}

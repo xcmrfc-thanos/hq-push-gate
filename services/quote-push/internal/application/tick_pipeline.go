@@ -226,10 +226,15 @@ func (p *TickPipeline) Flush(ctx context.Context) {
 		if p.metrics != nil && p.metrics.RouteErrs != nil {
 			p.metrics.RouteErrs.WithLabelValues().Inc()
 		}
-		if p.log != nil {
-			p.log.Error("resolve route failed", "err", err)
+		if len(targetsBySym) == 0 {
+			if p.log != nil {
+				p.log.Error("resolve route failed", "err", err)
+			}
+			return
 		}
-		return
+		if p.log != nil {
+			p.log.Warn("resolve route partially failed, publishing available targets", "err", err)
+		}
 	}
 	batches := p.router.Fanout(ticks, targetsBySym)
 	if len(batches) == 0 {
@@ -301,7 +306,7 @@ func publishBatchWithRetry(
 	}
 	backoff := 200 * time.Millisecond
 	for {
-		err := exec.Do(ctx, func(cctx context.Context) error {
+		err := exec.DoSync(ctx, func(cctx context.Context) error {
 			return w.PublishProtoBatch(cctx, topic, records)
 		})
 		if err == nil {

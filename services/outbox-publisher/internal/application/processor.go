@@ -24,9 +24,19 @@ type OutboxStore interface {
 	CleanupBefore(ctx context.Context, before time.Time, limit int) (int64, error)
 }
 
+// BatchOutboxStore 可选批量已发布状态回写端口。
+type BatchOutboxStore interface {
+	MarkPublishedBatch(ctx context.Context, ids []string, expected []time.Time) (int64, error)
+}
+
 // RulePublisher 定义 rule_bcast 广播发布端口。
 type RulePublisher interface {
 	PublishRule(ctx context.Context, msg *hqv1.RuleMsg) error
+}
+
+// BatchRulePublisher 可选批量规则广播发布端口。
+type BatchRulePublisher interface {
+	PublishRules(ctx context.Context, msgs []*hqv1.RuleMsg) error
 }
 
 // NotifyCleaner 定义 notify 用户数据清理端口。
@@ -75,8 +85,31 @@ func (h *RuleEventHandler) Handle(ctx context.Context, row *domain.OutboxRow) er
 	if h.publisher == nil {
 		return errors.New("rule publisher not configured")
 	}
-	return h.exec.Do(ctx, func(cctx context.Context) error {
+	return h.exec.DoSync(ctx, func(cctx context.Context) error {
 		return h.publisher.PublishRule(cctx, msg)
+	})
+}
+
+// HandleBatch 在单次熔断执行器调用下批量发布规则消息至 rule_bcast。
+func (h *RuleEventHandler) HandleBatch(ctx context.Context, msgs []*hqv1.RuleMsg) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	if h.publisher == nil {
+		return errors.New("rule publisher not configured")
+	}
+	if bp, ok := h.publisher.(BatchRulePublisher); ok {
+		return h.exec.DoSync(ctx, func(cctx context.Context) error {
+			return bp.PublishRules(cctx, msgs)
+		})
+	}
+	return h.exec.DoSync(ctx, func(cctx context.Context) error {
+		for _, msg := range msgs {
+			if err := h.publisher.PublishRule(cctx, msg); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -111,7 +144,7 @@ func (h *UserDataDeleteHandler) Handle(ctx context.Context, row *domain.OutboxRo
 	if h.cleaner == nil {
 		return errors.New("notify cleaner not configured")
 	}
-	return h.exec.Do(ctx, func(cctx context.Context) error {
+	return h.exec.DoSync(ctx, func(cctx context.Context) error {
 		return h.cleaner.DeleteUserData(cctx, userID)
 	})
 }
@@ -185,6 +218,110 @@ func BreakerOpenDelay(b *resilience.Breaker, pollInterval time.Duration) time.Du
 		delay = 5 * time.Second
 	}
 	return delay
+}
+
+// ProcessBatch 批量处理 outbox 事件：将连续的 RULE_UPSERT/RULE_DELETE 行合并为单次 Kafka 批量发布与单次 PG 批量状态回写，
+// 其余事件逐条交由 Process 处理。
+func (p *EventProcessor) ProcessBatch(ctx context.Context, rows []*domain.OutboxRow) {
+	for i := 0; i < len(rows); {
+		row := rows[i]
+		if row == nil {
+			i++
+			continue
+		}
+		if !isRuleOutboxEvent(row.EventType) {
+			p.Process(ctx, row)
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(rows) && rows[j] != nil && isRuleOutboxEvent(rows[j].EventType) {
+			j++
+		}
+		if j-i == 1 {
+			p.Process(ctx, row)
+			i = j
+			continue
+		}
+		p.processRuleRun(ctx, rows[i:j])
+		i = j
+	}
+}
+
+func isRuleOutboxEvent(eventType string) bool {
+	return eventType == domain.EventTypeRuleUpsert || eventType == domain.EventTypeRuleDelete
+}
+
+func (p *EventProcessor) processRuleRun(ctx context.Context, run []*domain.OutboxRow) {
+	handler, ok := p.handlers[domain.EventTypeRuleUpsert]
+	ruleHandler, isRuleHandler := handler.(*RuleEventHandler)
+	if !ok || !isRuleHandler || p.handlers[domain.EventTypeRuleDelete] != handler {
+		for _, row := range run {
+			p.Process(ctx, row)
+		}
+		return
+	}
+	batchCtx, _ := obs.EnsureTrace(ctx)
+	traceLog := obs.LoggerWithTrace(batchCtx, p.logger())
+	validRows := make([]*domain.OutboxRow, 0, len(run))
+	msgs := make([]*hqv1.RuleMsg, 0, len(run))
+	for _, row := range run {
+		msg, err := domain.BuildRuleMsg(row)
+		if err != nil {
+			p.markPoisonDead(batchCtx, traceLog, row, err)
+			continue
+		}
+		validRows = append(validRows, row)
+		msgs = append(msgs, msg)
+	}
+	if len(validRows) == 0 {
+		return
+	}
+	if err := ruleHandler.HandleBatch(batchCtx, msgs); err != nil {
+		for _, row := range validRows {
+			p.handleFailure(batchCtx, traceLog, row, err, ruleHandler.Breaker(), ruleHandler.Action())
+		}
+		return
+	}
+	for range validRows {
+		p.incPublished()
+	}
+	p.writeBackPublishedBatch(batchCtx, validRows)
+}
+
+func (p *EventProcessor) writeBackPublishedBatch(ctx context.Context, rows []*domain.OutboxRow) {
+	bs, ok := p.store.(BatchOutboxStore)
+	if !ok {
+		for _, row := range rows {
+			p.writeBack(ctx, "published", row.ID, func(wbCtx context.Context) (bool, error) {
+				return p.store.MarkPublished(wbCtx, row.ID, row.UpdatedAt)
+			})
+		}
+		return
+	}
+	ids := make([]string, len(rows))
+	expected := make([]time.Time, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+		expected[i] = r.UpdatedAt
+	}
+	wbCtx, cancel := WriteBackContext(ctx)
+	defer cancel()
+	affected, err := bs.MarkPublishedBatch(wbCtx, ids, expected)
+	if err != nil {
+		obs.LoggerWithTrace(ctx, p.logger()).Error("outbox batch state write failed", "op", "published", "count", len(rows), "err", err)
+		return
+	}
+	stale := len(rows) - int(affected)
+	if stale > 0 {
+		for range stale {
+			if p.hooks.OnStaleWrite != nil {
+				p.hooks.OnStaleWrite()
+			}
+		}
+		obs.LoggerWithTrace(ctx, p.logger()).Warn("outbox batch state write partial: lease lost",
+			"op", "published", "expected", len(rows), "updated", affected)
+	}
 }
 
 // Process 按事件类型查找策略执行投递，并根据结果回写 PUBLISHED / PENDING / FAILED 状态。

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,11 @@ type LeaseRecord struct {
 	GatewayID    string `json:"gateway_id"`
 	Version      int64  `json:"version"`
 	FencingToken int64  `json:"fencing_token"`
+}
+
+type heldLease struct {
+	rec        LeaseRecord
+	registered bool
 }
 
 // leaseScript 原子租约获取与续期：
@@ -53,18 +59,19 @@ return 0
 // LeaseManager 管理本实例 ws_push 槽位租约生命周期（acquire/renew/lose），
 // 通过回调驱动分区消费者启停，多副本按 maxHeld 自然分摊槽位。
 type LeaseManager struct {
-	r         *redis.Client
-	gatewayID string
-	slots     []uint32
-	maxHeld   int
-	ttl       time.Duration
+	r          *redis.Client
+	gatewayID  string
+	slots      []uint32
+	scanOffset int
+	maxHeld    int
+	ttl        time.Duration
 
 	OnAcquire func(ctx context.Context, slot uint32)
 	OnLose    func(ctx context.Context, slot uint32)
 
 	log     *slog.Logger
 	mu      sync.Mutex
-	held    map[uint32]LeaseRecord
+	held    map[uint32]heldLease
 	ver     int64
 	fencing int64
 }
@@ -74,10 +81,14 @@ func NewLeaseManager(r *redis.Client, gatewayID string, slots []uint32, ttl time
 	if maxHeld <= 0 {
 		maxHeld = 4
 	}
+	scanOffset := 0
+	if len(slots) > 0 {
+		scanOffset = int(fnv32a(gatewayID) % uint32(len(slots)))
+	}
 	base := time.Now().UnixMilli()
 	return &LeaseManager{
-		r: r, gatewayID: gatewayID, slots: slots, maxHeld: maxHeld, ttl: ttl, log: log,
-		held: make(map[uint32]LeaseRecord), ver: base, fencing: base,
+		r: r, gatewayID: gatewayID, slots: slots, scanOffset: scanOffset, maxHeld: maxHeld, ttl: ttl, log: log,
+		held: make(map[uint32]heldLease), ver: base, fencing: base,
 	}
 }
 
@@ -99,24 +110,47 @@ func (m *LeaseManager) Run(ctx context.Context, renew time.Duration) {
 	}
 }
 
+type renewEntry struct {
+	slot uint32
+	item heldLease
+	val  string
+}
+
 func (m *LeaseManager) tick(ctx context.Context) {
-	for _, slot := range m.slots {
+	setKey := contract.RedisGwSlotsPfx + m.gatewayID
+
+	// 1) Pipeline 批量续期当前已持有槽位租约。
+	m.mu.Lock()
+	renewList := make([]renewEntry, 0, len(m.held))
+	for slot, item := range m.held {
+		raw, _ := json.Marshal(item.rec)
+		renewList = append(renewList, renewEntry{slot: slot, item: item, val: string(raw)})
+	}
+	m.mu.Unlock()
+
+	var unregistered []uint32
+	if len(renewList) > 0 {
+		unregistered = m.renewHeldBatch(ctx, setKey, renewList)
+	}
+
+	// 2) 若当前持有槽位数未达上限，按 gatewayID 哈希偏移起始下标扫描候选槽位，避免多副本冷启动抢占惊群。
+	for i := 0; i < len(m.slots); i++ {
+		slot := m.slots[(m.scanOffset+i)%len(m.slots)]
 		m.mu.Lock()
-		rec, isHeld := m.held[slot]
+		_, isHeld := m.held[slot]
 		heldCount := len(m.held)
-		m.mu.Unlock()
-		if !isHeld && heldCount >= m.maxHeld {
+		if isHeld || heldCount >= m.maxHeld {
+			m.mu.Unlock()
+			if heldCount >= m.maxHeld {
+				break
+			}
 			continue
 		}
+		m.ver++
+		m.fencing++
+		candidate := LeaseRecord{GatewayID: m.gatewayID, Version: m.ver, FencingToken: m.fencing}
+		m.mu.Unlock()
 
-		candidate := rec
-		if !isHeld {
-			m.mu.Lock()
-			m.ver++
-			m.fencing++
-			candidate = LeaseRecord{GatewayID: m.gatewayID, Version: m.ver, FencingToken: m.fencing}
-			m.mu.Unlock()
-		}
 		key := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)
 		val, _ := json.Marshal(candidate)
 		res, err := leaseScript.Run(ctx, m.r, []string{key},
@@ -125,55 +159,135 @@ func (m *LeaseManager) tick(ctx context.Context) {
 			m.log.Error("lease script failed", "slot", slot, "err", err)
 			continue
 		}
-		setKey := contract.RedisGwSlotsPfx + m.gatewayID
-		switch res {
-		case 1:
+		if res == 1 || res == 2 {
 			m.mu.Lock()
-			m.held[slot] = candidate
+			m.held[slot] = heldLease{rec: candidate, registered: false}
 			m.mu.Unlock()
 			m.log.Info("slot lease acquired", "slot", slot, "version", candidate.Version, "fencing", candidate.FencingToken)
-			m.ensureSlotRegistered(ctx, setKey, slot)
+			unregistered = append(unregistered, slot)
 			if m.OnAcquire != nil {
 				m.OnAcquire(ctx, slot)
 			}
-		case 2:
-			wasHeld := false
-			m.mu.Lock()
-			if cur, ok := m.held[slot]; !ok || cur.FencingToken != candidate.FencingToken {
-				m.held[slot] = candidate
-				wasHeld = true
-			}
-			m.mu.Unlock()
-			m.ensureSlotRegistered(ctx, setKey, slot)
-			if wasHeld && m.OnAcquire != nil {
-				m.OnAcquire(ctx, slot)
-			}
-		default:
-			lost := false
-			m.mu.Lock()
-			if _, ok := m.held[slot]; ok {
-				delete(m.held, slot)
-				lost = true
-			}
-			m.mu.Unlock()
-			if lost {
-				m.log.Warn("slot lease lost", "slot", slot)
-				_, _ = m.r.SRem(ctx, setKey, slot).Result()
-				if m.OnLose != nil {
-					m.OnLose(ctx, slot)
-				}
+		}
+	}
+
+	// 3) 合并补齐本轮未登记槽位（仅执行一次 SAdd）；再续期 gwidslots:{gatewayID}，
+	//    若 EXPIRE 返回 false（Redis 键被驱逐），自动重建已登记槽位集合实现自愈。
+	if len(unregistered) > 0 {
+		m.ensureSlotsRegistered(ctx, setKey, unregistered)
+	}
+	registeredSlots := m.snapshotRegisteredSlots()
+	if len(registeredSlots) > 0 {
+		existed, err := m.r.Expire(ctx, setKey, 3*m.ttl).Result()
+		if err != nil {
+			m.log.Warn("expire gws idslots failed", "err", err)
+		} else if !existed {
+			m.ensureSlotsRegistered(ctx, setKey, registeredSlots)
+			if _, e := m.r.Expire(ctx, setKey, 3*m.ttl).Result(); e != nil {
+				m.log.Warn("expire rebuilt gws idslots failed", "err", e)
 			}
 		}
 	}
-	if _, err := m.r.Expire(ctx, contract.RedisGwSlotsPfx+m.gatewayID, 3*m.ttl).Result(); err != nil {
-		m.log.Warn("expire gws idslots failed", "err", err)
-	}
 }
 
-func (m *LeaseManager) ensureSlotRegistered(ctx context.Context, setKey string, slot uint32) {
-	if _, err := m.r.SAdd(ctx, setKey, slot).Result(); err != nil {
-		m.log.Error("register slot failed", "slot", slot, "err", err)
+func (m *LeaseManager) renewHeldBatch(ctx context.Context, setKey string, list []renewEntry) []uint32 {
+	results, errs := m.execRenewPipeline(ctx, list, false)
+	needEval := false
+	for _, err := range errs {
+		if err != nil && strings.HasPrefix(err.Error(), "NOSCRIPT") {
+			needEval = true
+			break
+		}
 	}
+	if needEval {
+		results, errs = m.execRenewPipeline(ctx, list, true)
+	}
+	var unregistered []uint32
+	for i, entry := range list {
+		if errs[i] != nil {
+			m.log.Error("lease script failed", "slot", entry.slot, "err", errs[i])
+			continue
+		}
+		if results[i] == 1 || results[i] == 2 {
+			if !entry.item.registered {
+				unregistered = append(unregistered, entry.slot)
+			}
+			continue
+		}
+		lost := false
+		m.mu.Lock()
+		if cur, ok := m.held[entry.slot]; ok && cur.rec.FencingToken == entry.item.rec.FencingToken {
+			delete(m.held, entry.slot)
+			lost = true
+		}
+		m.mu.Unlock()
+		if lost {
+			m.log.Warn("slot lease lost", "slot", entry.slot)
+			_, _ = m.r.SRem(ctx, setKey, entry.slot).Result()
+			if m.OnLose != nil {
+				m.OnLose(ctx, entry.slot)
+			}
+		}
+	}
+	return unregistered
+}
+
+func (m *LeaseManager) execRenewPipeline(ctx context.Context, list []renewEntry, useEval bool) ([]int, []error) {
+	pipe := m.r.Pipeline()
+	cmds := make([]*redis.Cmd, len(list))
+	ttlMs := m.ttl.Milliseconds()
+	for i, entry := range list {
+		key := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(entry.slot), 10)
+		args := []any{m.gatewayID, ttlMs, entry.val, strconv.FormatInt(entry.item.rec.FencingToken, 10)}
+		if useEval {
+			cmds[i] = leaseScript.Eval(ctx, pipe, []string{key}, args...)
+		} else {
+			cmds[i] = leaseScript.EvalSha(ctx, pipe, []string{key}, args...)
+		}
+	}
+	_, _ = pipe.Exec(ctx)
+	results := make([]int, len(list))
+	errs := make([]error, len(list))
+	for i, cmd := range cmds {
+		v, err := cmd.Int()
+		results[i] = v
+		errs[i] = err
+	}
+	return results, errs
+}
+
+func (m *LeaseManager) snapshotRegisteredSlots() []uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]uint32, 0, len(m.held))
+	for slot, item := range m.held {
+		if item.registered {
+			out = append(out, slot)
+		}
+	}
+	return out
+}
+
+func (m *LeaseManager) ensureSlotsRegistered(ctx context.Context, setKey string, slots []uint32) {
+	if len(slots) == 0 {
+		return
+	}
+	members := make([]any, len(slots))
+	for i, s := range slots {
+		members[i] = s
+	}
+	if _, err := m.r.SAdd(ctx, setKey, members...).Result(); err != nil {
+		m.log.Error("register slot failed", "slots", slots, "err", err)
+		return
+	}
+	m.mu.Lock()
+	for _, s := range slots {
+		if item, ok := m.held[s]; ok {
+			item.registered = true
+			m.held[s] = item
+		}
+	}
+	m.mu.Unlock()
 }
 
 // ValidateOwnership 校验 Redis 中槽位租约是否仍归属本实例且 fencing_token 未被替换。
@@ -192,18 +306,18 @@ func (m *LeaseManager) ValidateOwnership(ctx context.Context, slot uint32) bool 
 	if !ok {
 		return false
 	}
-	return rec.GatewayID == m.gatewayID && rec.FencingToken == held.FencingToken
+	return rec.GatewayID == m.gatewayID && rec.FencingToken == held.rec.FencingToken
 }
 
 // FencingToken 返回本实例当前持有槽位的 fencing_token。
 func (m *LeaseManager) FencingToken(slot uint32) (int64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	rec, ok := m.held[slot]
+	item, ok := m.held[slot]
 	if !ok {
 		return 0, false
 	}
-	return rec.FencingToken, true
+	return item.rec.FencingToken, true
 }
 
 // Held 返回当前持有槽位的升序副本。
@@ -221,10 +335,10 @@ func (m *LeaseManager) Held() []uint32 {
 func (m *LeaseManager) releaseAll(ctx context.Context) {
 	m.mu.Lock()
 	toRelease := make(map[uint32]LeaseRecord, len(m.held))
-	for slot, rec := range m.held {
-		toRelease[slot] = rec
+	for slot, item := range m.held {
+		toRelease[slot] = item.rec
 	}
-	m.held = make(map[uint32]LeaseRecord)
+	m.held = make(map[uint32]heldLease)
 	m.mu.Unlock()
 	for slot, rec := range toRelease {
 		key := contract.RedisSlotLeasePfx + strconv.FormatUint(uint64(slot), 10)

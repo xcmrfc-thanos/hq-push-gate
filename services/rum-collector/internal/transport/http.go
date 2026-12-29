@@ -2,6 +2,7 @@
 package transport
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -114,7 +115,7 @@ func (s *server) handleRum(c *gin.Context) {
 		s.reject(c, http.StatusBadRequest, "read_error", "read body failed")
 		return
 	}
-	if len(strings.TrimSpace(string(body))) == 0 {
+	if len(bytes.TrimSpace(body)) == 0 {
 		s.reject(c, http.StatusBadRequest, "bad_json", "empty body")
 		return
 	}

@@ -8,6 +8,14 @@ func SymbolKey(m hqv1.Market, symbol string) string {
 	return m.String() + ":" + symbol
 }
 
+// KlineCur 表示待写入 Redis 当前闭合 K 线缓存的一条记录。
+type KlineCur struct {
+	Market    string
+	Symbol    string
+	PeriodMin int
+	Raw       []byte
+}
+
 // Pct 计算相对昨收涨跌幅（百分比，保留两位小数）。
 func Pct(last, preClose float64) float64 {
 	if preClose <= 0 {

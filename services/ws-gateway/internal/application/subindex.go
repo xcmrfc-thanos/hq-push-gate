@@ -13,8 +13,8 @@ import (
 const (
 	// touchBatchSize 单次 Redis Pipeline 批大小：心跳续期按 500 条拆分，避免超大 Pipeline 阻塞 Redis。
 	touchBatchSize = 500
-	// connKeyTTL 建连写入 conn:{uid} 的 TTL（与心跳续期保持一致）。
-	connKeyTTL = 30 * time.Second
+	// connKeyTTL 建连写入 conn:{uid} 的 TTL（覆盖 20s 分片轮换心跳续期周期，留足 3x 余量）。
+	connKeyTTL = 60 * time.Second
 	// subIndexCallTimeout 未注入熔断器时的单次 Redis 调用超时。
 	subIndexCallTimeout = 2 * time.Second
 )
@@ -61,7 +61,7 @@ func (s *SubIndex) WithBreaker(b *resilience.Breaker) *SubIndex {
 
 // MarkConn 建连后立即写入 conn:{uid} -> gatewayId，消除首次心跳前的告警路由盲窗。
 func (s *SubIndex) MarkConn(ctx context.Context, userID string) error {
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return s.r.Set(cctx, contract.RedisConnPrefix+userID, s.gatewayID, connKeyTTL).Err()
 	})
 }
@@ -69,7 +69,7 @@ func (s *SubIndex) MarkConn(ctx context.Context, userID string) error {
 // RemoveConn 用户最后一条连接断开时以 Lua 脚本原子清理 conn:{uid}（仅当仍指向本实例才删除）。
 func (s *SubIndex) RemoveConn(ctx context.Context, userID string) error {
 	key := contract.RedisConnPrefix + userID
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return removeConnScript.Run(cctx, s.r, []string{key}, s.gatewayID).Err()
 	})
 }
@@ -79,7 +79,7 @@ func (s *SubIndex) Subscribe(ctx context.Context, symKeys ...string) error {
 	if len(symKeys) == 0 {
 		return nil
 	}
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		pipe := s.r.Pipeline()
 		for _, k := range symKeys {
 			pipe.SAdd(cctx, contract.RedisSymGwPrefix+k, s.gatewayID)
@@ -97,7 +97,7 @@ func (s *SubIndex) Unsubscribe(ctx context.Context, symKeys ...string) error {
 	if len(symKeys) == 0 {
 		return nil
 	}
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		pipe := s.r.Pipeline()
 		for _, k := range symKeys {
 			pipe.SRem(cctx, contract.RedisGwSubsPrefix+s.gatewayID, k)
@@ -117,7 +117,7 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 			end = len(userIDs)
 		}
 		batch := userIDs[start:end]
-		err := s.exec.Do(ctx, func(cctx context.Context) error {
+		err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 			pipe := s.r.Pipeline()
 			for _, uid := range batch {
 				pipe.Set(cctx, contract.RedisConnPrefix+uid, s.gatewayID, connKeyTTL)
@@ -137,7 +137,7 @@ func (s *SubIndex) Touch(ctx context.Context, userIDs []string, symKeys []string
 				end = len(symKeys)
 			}
 			chunk := symKeys[start:end]
-			err := s.exec.Do(ctx, func(cctx context.Context) error {
+			err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 				pipe := s.r.Pipeline()
 				for _, k := range chunk {
 					pipe.SAdd(cctx, contract.RedisSymGwPrefix+k, s.gatewayID)

@@ -52,7 +52,8 @@ func main() {
 	hub := application.NewHub(gm.Connections).WithSlowConsumerMetrics(func(tier, msgType string) {
 		gm.SlowDrops.WithLabelValues(tier, msgType).Inc()
 	})
-	subIndex := application.NewSubIndex(rdb, cfg.GatewayID, 3*cfg.LeaseRenew).WithBreaker(redisBreaker)
+	subIndexTTL := max(6*cfg.LeaseRenew, 30*time.Second)
+	subIndex := application.NewSubIndex(rdb, cfg.GatewayID, subIndexTTL).WithBreaker(redisBreaker)
 	acker := application.NewAckForwarder(cfg.NotifyURL, cfg.InternalToken, log).
 		WithBreaker(ackBreaker).
 		WithMetrics(func() { gm.AcksOk.WithLabelValues().Inc() }, func() { gm.AcksFailed.WithLabelValues().Inc() })

@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -60,36 +61,65 @@ func (b *CircuitBreaker) HasRedis() bool {
 	return b != nil && b.rdb != nil
 }
 
-// Allow 只读检查指定渠道与用户当日是否仍在额度内（不递增计数）。
+// Allow 只读检查指定渠道与用户当日是否仍在额度内（单次 MGET 合并查询，不递增计数）。
 func (b *CircuitBreaker) Allow(ctx context.Context, ch string, userID string) bool {
 	if b == nil || b.rdb == nil {
 		return true
 	}
 	ch = NormalizeChannelName(ch)
-	if b.limits.MailDaily > 0 && ch == "mail" {
-		if n, err := b.rdb.Get(ctx, dayKey("mail")).Int64(); err == nil && n >= b.limits.MailDaily {
-			return false
+	var keys [2]string
+	var caps [2]int64
+	n := 0
+	switch ch {
+	case "mail":
+		if b.limits.MailDaily > 0 {
+			keys[n] = dayKey("mail")
+			caps[n] = b.limits.MailDaily
+			n++
+		}
+		if userID != "" && b.limits.MailUserDaily > 0 {
+			keys[n] = userChannelDayKey("mail", userID)
+			caps[n] = b.limits.MailUserDaily
+			n++
+		}
+	case "sms":
+		if b.limits.SmsDaily > 0 {
+			keys[n] = dayKey("sms")
+			caps[n] = b.limits.SmsDaily
+			n++
+		}
+		if userID != "" && b.limits.SmsUserDaily > 0 {
+			keys[n] = userChannelDayKey("sms", userID)
+			caps[n] = b.limits.SmsUserDaily
+			n++
 		}
 	}
-	if b.limits.SmsDaily > 0 && ch == "sms" {
-		if n, err := b.rdb.Get(ctx, dayKey("sms")).Int64(); err == nil && n >= b.limits.SmsDaily {
-			return false
-		}
+	if n == 0 {
+		return true
 	}
-	if userID != "" {
-		switch ch {
-		case "mail":
-			if b.limits.MailUserDaily > 0 {
-				if n, err := b.rdb.Get(ctx, userChannelDayKey("mail", userID)).Int64(); err == nil && n >= b.limits.MailUserDaily {
-					return false
-				}
+	vals, err := b.rdb.MGet(ctx, keys[:n]...).Result()
+	if err != nil {
+		return true
+	}
+	for i := 0; i < n && i < len(vals); i++ {
+		if vals[i] == nil {
+			continue
+		}
+		var count int64
+		switch v := vals[i].(type) {
+		case string:
+			parsed, perr := strconv.ParseInt(v, 10, 64)
+			if perr != nil {
+				continue
 			}
-		case "sms":
-			if b.limits.SmsUserDaily > 0 {
-				if n, err := b.rdb.Get(ctx, userChannelDayKey("sms", userID)).Int64(); err == nil && n >= b.limits.SmsUserDaily {
-					return false
-				}
-			}
+			count = parsed
+		case int64:
+			count = v
+		default:
+			continue
+		}
+		if count >= caps[i] {
+			return false
 		}
 	}
 	return true

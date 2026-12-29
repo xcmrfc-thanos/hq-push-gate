@@ -5,8 +5,26 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var tzLocationCache sync.Map // map[string]*time.Location
+
+func loadLocationCached(tz string) *time.Location {
+	if tz == "" || tz == "UTC" {
+		return time.UTC
+	}
+	if v, ok := tzLocationCache.Load(tz); ok {
+		return v.(*time.Location)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	tzLocationCache.Store(tz, loc)
+	return loc
+}
 
 // QuietHours 静默时段值对象（JSON 契约见 docs/architecture/03-data-and-contracts.md）：
 //
@@ -81,10 +99,7 @@ func (q *QuietHours) Active(now time.Time) bool {
 	if q == nil {
 		return false
 	}
-	loc, err := time.LoadLocation(q.TZ)
-	if err != nil || loc == nil {
-		loc = time.UTC
-	}
+	loc := loadLocationCached(q.TZ)
 	t := now.In(loc)
 	mins := t.Hour()*60 + t.Minute()
 	if q.startM == q.endM {

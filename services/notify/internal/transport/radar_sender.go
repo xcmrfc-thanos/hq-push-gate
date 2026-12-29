@@ -2,10 +2,9 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,104 +15,40 @@ import (
 	"github.com/hqpush/gate/services/notify/internal/infrastructure/channel"
 )
 
-type sendLogWriter interface {
-	InsertSendLogs(ctx context.Context, logs []*application.SendLogRow) error
+// radarDeliver 通过共享 Dispatcher/DirectPipeline 执行配额守卫、重试与发送审计，返回 HTTP 状态码与耗时。
+func radarDeliver(ctx context.Context, pipeline application.DeliveryHandler, req *application.DeliveryRequest) (int, int64, error) {
+	start := time.Now()
+	res, err := pipeline.Deliver(ctx, req)
+	latency := time.Since(start).Milliseconds()
+	if err != nil {
+		return parseHTTPStatusFromErr(err), latency, err
+	}
+	if res.Skipped {
+		return 0, latency, fmt.Errorf("%w: %s", channel.ErrChannelUnavailable, res.SkipReason)
+	}
+	return http.StatusOK, latency, nil
 }
 
-func radarRetryable(status int, err error) bool {
-	if err == nil || errors.Is(err, channel.ErrChannelUnavailable) {
-		return false
+func parseHTTPStatusFromErr(err error) int {
+	if err == nil {
+		return http.StatusOK
 	}
-	if status == http.StatusTooManyRequests || status >= 500 {
-		return true
-	}
-	if status == 0 {
-		lower := strings.ToLower(err.Error())
-		if strings.Contains(lower, "http 429") || strings.Contains(lower, "http 5") {
-			return true
-		}
-		if strings.Contains(lower, "http 4") {
-			return false
-		}
-		for _, needle := range []string{"invalid", "must be https", "empty", "unsupported", "not configured", "required"} {
-			if strings.Contains(lower, needle) {
-				return false
+	msg := err.Error()
+	for _, prefix := range []string{"webhook http ", "status "} {
+		if idx := strings.Index(msg, prefix); idx >= 0 {
+			rest := msg[idx+len(prefix):]
+			end := 0
+			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+				end++
+			}
+			if end > 0 {
+				if code, perr := strconv.Atoi(rest[:end]); perr == nil {
+					return code
+				}
 			}
 		}
-		return true
 	}
-	return false
-}
-
-type radarSendOpts struct {
-	store       RadarStore
-	breaker     *channel.CircuitBreaker
-	log         *slog.Logger
-	userID      string
-	eventID     string
-	ruleID      string
-	channelName string
-	provider    string
-	recipient   string
-	operation   func(context.Context) (status int, latencyMs int64, providerMsgID string, err error)
-}
-
-func radarSend(ctx context.Context, o radarSendOpts) (int, int64, error) {
-	if o.breaker != nil && !o.breaker.Allow(ctx, o.channelName, o.userID) {
-		err := fmt.Errorf("%w: %s quota exceeded", channel.ErrChannelUnavailable, o.channelName)
-		radarLogSend(ctx, o.store, o.log, o.userID, o.eventID, o.ruleID, o.channelName, o.provider, o.recipient, "", "FAIL", err)
-		return 0, 0, err
-	}
-	var (
-		status  int
-		latency int64
-		msgID   string
-		err     error
-	)
-	for attempt := 1; attempt <= 3; attempt++ {
-		status, latency, msgID, err = o.operation(ctx)
-		if err == nil || !radarRetryable(status, err) || attempt == 3 {
-			break
-		}
-		if o.log != nil {
-			o.log.Warn("radar push retry", "channel", o.channelName, "event_id", o.eventID, "attempt", attempt, "status", status, "err", err)
-		}
-		timer := time.NewTimer(time.Duration(attempt) * 250 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			attempt = 3
-		case <-timer.C:
-		}
-	}
-	if err == nil && o.breaker != nil {
-		o.breaker.Confirm(ctx, o.channelName, o.userID)
-	}
-	rowStatus := "SENT"
-	if err != nil {
-		rowStatus = "FAIL"
-	}
-	radarLogSend(ctx, o.store, o.log, o.userID, o.eventID, o.ruleID, o.channelName, o.provider, o.recipient, msgID, rowStatus, err)
-	return status, latency, err
-}
-
-func radarLogSend(ctx context.Context, store RadarStore, log *slog.Logger, userID, eventID, ruleID,
-	channelName, provider, recipient, providerMsgID, status string, sendErr error) {
-	writer, ok := store.(sendLogWriter)
-	if !ok || writer == nil {
-		return
-	}
-	row := &application.SendLogRow{
-		UserID: userID, RuleID: ruleID, EventID: eventID, Channel: channelName,
-		Provider: provider, Recipient: application.SanitizeSendLogRecipient(recipient),
-		ProviderMsgID: providerMsgID, Status: status,
-	}
-	if sendErr != nil {
-		row.Error = sendErr.Error()
-	}
-	if err := writer.InsertSendLogs(ctx, []*application.SendLogRow{row}); err != nil && log != nil {
-		log.Error("insert radar send log failed", "event_id", eventID, "err", err)
-	}
+	return 0
 }
 
 func firstEndpointByType(ctx context.Context, store RadarStore, userID, wantType string) (*application.WebhookEndpointRow, error) {

@@ -39,7 +39,7 @@ func (s *RedisTicketStore) WithBreaker(b *resilience.Breaker) *RedisTicketStore 
 // Take 通过 Redis GETDEL 原子读取并销毁一次性票据。
 func (s *RedisTicketStore) Take(ctx context.Context, ticket string) (string, bool) {
 	var v string
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		var e error
 		v, e = s.rdb.GetDel(cctx, "open:ws:"+ticket).Result()
 		if e == redis.Nil {
@@ -56,7 +56,7 @@ func (s *RedisTicketStore) Take(ctx context.Context, ticket string) (string, boo
 // Peek 非破坏性读取票据对应的 uid（不消耗票据），供接入层在 Origin 校验与名额预占通过后再执行 Take。
 func (s *RedisTicketStore) Peek(ctx context.Context, ticket string) (string, bool) {
 	var v string
-	err := s.exec.Do(ctx, func(cctx context.Context) error {
+	err := s.exec.DoSync(ctx, func(cctx context.Context) error {
 		var e error
 		v, e = s.rdb.Get(cctx, "open:ws:"+ticket).Result()
 		if e == redis.Nil {

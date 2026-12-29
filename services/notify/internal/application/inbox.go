@@ -3,8 +3,8 @@ package application
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -62,9 +62,6 @@ type InboxService struct {
 	delivered *prometheus.CounterVec
 	offline   *prometheus.CounterVec
 	onDeliver DeliverHook
-
-	pendingMu   sync.Mutex
-	pendingOnce map[string]bool
 }
 
 // NewInboxService 创建告警收件箱用例服务。
@@ -140,22 +137,10 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 	}
 
 	needExternal := inserted > 0
-	if !needExternal && !onceHandled && s.hasPendingOnce(deliveryID) {
-		if rule.Once {
-			if derr := s.store.DisableOnceRule(ctx, evt.RuleId); derr != nil {
-				return fmt.Errorf("disable once rule %s: %w", evt.RuleId, derr)
-			}
-		}
-		s.clearPendingOnce(deliveryID)
-		needExternal = true
-	} else if needExternal && rule.Once && !onceHandled {
+	if needExternal && rule.Once && !onceHandled {
 		if derr := s.store.DisableOnceRule(ctx, evt.RuleId); derr != nil {
-			s.markPendingOnce(deliveryID)
 			return fmt.Errorf("disable once rule %s: %w", evt.RuleId, derr)
 		}
-		s.clearPendingOnce(deliveryID)
-	} else if needExternal {
-		s.clearPendingOnce(deliveryID)
 	}
 
 	if needExternal && s.onDeliver != nil {
@@ -171,34 +156,13 @@ func (s *InboxService) HandleAlertEvent(ctx context.Context, evt *hqv1.AlertEven
 	return nil
 }
 
-func (s *InboxService) markPendingOnce(deliveryID string) {
-	if deliveryID == "" {
-		return
+func slotIndexForUser(userID string, n int) int {
+	if n <= 1 {
+		return 0
 	}
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if s.pendingOnce == nil {
-		s.pendingOnce = make(map[string]bool)
-	}
-	s.pendingOnce[deliveryID] = true
-}
-
-func (s *InboxService) hasPendingOnce(deliveryID string) bool {
-	if deliveryID == "" {
-		return false
-	}
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	return s.pendingOnce[deliveryID]
-}
-
-func (s *InboxService) clearPendingOnce(deliveryID string) {
-	if deliveryID == "" {
-		return
-	}
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	delete(s.pendingOnce, deliveryID)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(userID))
+	return int(h.Sum32() % uint32(n))
 }
 
 func (s *InboxService) deliverOne(ctx context.Context, d *hqv1.AlertDelivery) (bool, error) {
@@ -218,7 +182,8 @@ func (s *InboxService) deliverOne(ctx context.Context, d *hqv1.AlertDelivery) (b
 		s.offline.WithLabelValues().Inc()
 		return false, nil
 	}
-	if err := s.pub.PublishAlert(ctx, gw, slots[0], d); err != nil {
+	slot := slots[slotIndexForUser(d.UserId, len(slots))]
+	if err := s.pub.PublishAlert(ctx, gw, slot, d); err != nil {
 		return false, fmt.Errorf("publish ws_push: %w", err)
 	}
 	s.delivered.WithLabelValues(gw).Inc()

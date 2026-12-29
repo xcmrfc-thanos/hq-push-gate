@@ -17,16 +17,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 
-	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
 	"github.com/hqpush/gate/packages/httpx"
 	"github.com/hqpush/gate/packages/obs"
 	"github.com/hqpush/gate/services/notify/internal/infrastructure/repository"
 )
-
-// RuleBcastPublisher 向 rule_bcast 发布规则撤销事件的接口。
-type RuleBcastPublisher interface {
-	PublishRuleDelete(ctx context.Context, msg *hqv1.RuleMsg) error
-}
 
 // HookStore 服务商回调所需的持久化能力（退订与投递回执）。
 type HookStore interface {
@@ -118,8 +112,8 @@ func (m *memoryHookReplay) Claim(_ context.Context, nonce string, ttl time.Durat
 // RegisterHooks 挂载 /internal/hooks/* 服务商回调入口（dmail 与 sms）。
 // 强制校验基于 hookSecret 的防重放签名（HMAC-SHA256 绑定 ts + "." + nonce + "." + sha256Hex(body)）、
 // ±300s 时间窗口与 nonce 唯一性（参见 docs/architecture/05-security-and-api.md）。
-func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
-	hookSecret string, log *slog.Logger, opts ...HookOption) {
+// 退订停用规则由 UnsubscribeByEmail 在同一 PG 事务内写入 outbox_event，经 outbox-publisher 异步广播。
+func RegisterHooks(r *gin.Engine, store HookStore, hookSecret string, log *slog.Logger, opts ...HookOption) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -177,23 +171,6 @@ func RegisterHooks(r *gin.Engine, store HookStore, bcast RuleBcastPublisher,
 				log.Error("unsubscribe by email failed", "err", err)
 				httpx.GinErr(c, http.StatusServiceUnavailable, 50304, "unsubscribe failed")
 				return
-			}
-			for _, r2 := range res.Rules {
-				msg := hqv1.RuleMsg{
-					RuleId:      r2.ID,
-					Version:     r2.Version,
-					Op:          "DELETE",
-					Market:      hqv1.Market(hqv1.Market_value[r2.Market]),
-					Symbol:      r2.Symbol,
-					Type:        hqv1.RuleType(hqv1.RuleType_value[r2.RuleType]),
-					Condition:   r2.Condition,
-					CooldownSec: int32(r2.CooldownSec),
-				}
-				if bcast != nil {
-					if err := bcast.PublishRuleDelete(c.Request.Context(), &msg); err != nil {
-						log.Error("publish rule delete failed", "rule_id", r2.ID, "err", err)
-					}
-				}
 			}
 			log.Info("unsubscribe by email processed", "event", evt.Type,
 				"email", obs.MaskEmail(evt.Data.ToAddress), "user", res.UserID, "rules_disabled", len(res.Rules))
