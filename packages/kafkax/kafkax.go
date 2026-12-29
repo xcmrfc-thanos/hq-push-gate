@@ -43,7 +43,7 @@ func NewWriter(brokers []string, log *slog.Logger) *Writer {
 }
 
 // PublishProto 以 protobuf 序列化写入，key 决定分区（如 tick 用 market:symbol，ws_push 用 gateway_slot）。
-// context 中携带 trace_id 时自动写入 x-trace-id 消息头（见 docs/ops/observability/observability.md）。
+// context 中携带 trace_id/SpanContext 时自动写入 W3C traceparent 消息头（见 docs/ops/observability/observability.md）。
 func (k *Writer) PublishProto(ctx context.Context, topic, key string, msg proto.Message) error {
 	val, err := proto.Marshal(msg)
 	if err != nil {
@@ -115,8 +115,8 @@ func (k *Writer) PublishRaw(ctx context.Context, topic, key string, value []byte
 	return err
 }
 
-// traceHeaders 将 context 中的 trace_id 追加为消息头（X-Trace-Id + W3C traceparent，已有不覆盖）。
-// 当 context 未显式携带自研 trace_id 但存在有效 OTel SpanContext 时，从其兜底提取 trace_id 与 traceparent。
+// traceHeaders 将 context 中的追踪上下文追加为纯 W3C traceparent 消息头（已有不覆盖）。
+// 当 context 未显式携带 trace_id 但存在有效 OTel SpanContext 时，从其提取 traceparent。
 // 返回新切片，绝不复用或修改调用方传入的切片底层数组。
 func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 	id := obs.TraceFromCtx(ctx)
@@ -128,27 +128,18 @@ func traceHeaders(ctx context.Context, hdrs []kafka.Header) []kafka.Header {
 		}
 		id = sc.TraceID().String()
 	}
-	hasX, hasTP := false, false
 	for _, h := range hdrs {
-		if strings.EqualFold(h.Key, obs.TraceHeader) {
-			hasX = true
-		}
 		if strings.EqualFold(h.Key, obs.TraceparentHeader) {
-			hasTP = true
+			return hdrs
 		}
 	}
-	out := make([]kafka.Header, len(hdrs), len(hdrs)+2)
+	tp := obs.TraceparentValue(id)
+	if hasValidSC {
+		tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-" + sc.TraceFlags().String()
+	}
+	out := make([]kafka.Header, len(hdrs), len(hdrs)+1)
 	copy(out, hdrs)
-	if !hasX {
-		out = append(out, kafka.Header{Key: obs.TraceHeader, Value: []byte(id)})
-	}
-	if !hasTP {
-		tp := obs.TraceparentValue(id)
-		if hasValidSC {
-			tp = "00-" + sc.TraceID().String() + "-" + sc.SpanID().String() + "-" + sc.TraceFlags().String()
-		}
-		out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(tp)})
-	}
+	out = append(out, kafka.Header{Key: obs.TraceparentHeader, Value: []byte(tp)})
 	return out
 }
 
@@ -173,21 +164,19 @@ func (c kafkaHeaderCarrier) Keys() []string {
 	return out
 }
 
-// ContextWithTrace 从 Kafka 消息头提取 trace_id 与 W3C 上下文存入 context（消费侧入口用）。
-// 单次遍历消息头并零 map 分配提取：兼容大小写不同的 x-trace-id（Go/Java/Flink）及 W3C traceparent（ADR-045）。
+// ContextWithTrace 从 Kafka 消息头提取纯 W3C traceparent 上下文存入 context（消费侧入口用）。
+// 单次遍历消息头并零 map 分配提取：忽略旧自研头，严格校验 W3C traceparent。
 func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
 	if len(m.Headers) == 0 {
 		return ctx
 	}
-	var xTraceID, tp string
+	var tp string
 	hasOTel := false
 	for _, h := range m.Headers {
 		if len(h.Value) == 0 {
 			continue
 		}
 		switch {
-		case xTraceID == "" && strings.EqualFold(h.Key, obs.TraceHeader):
-			xTraceID = strings.TrimSpace(string(h.Value))
 		case strings.EqualFold(h.Key, obs.TraceparentHeader):
 			hasOTel = true
 			if tp == "" {
@@ -199,9 +188,6 @@ func ContextWithTrace(ctx context.Context, m kafka.Message) context.Context {
 	}
 	if hasOTel {
 		ctx = otel.GetTextMapPropagator().Extract(ctx, kafkaHeaderCarrier(m.Headers))
-	}
-	if xTraceID != "" {
-		return obs.WithTrace(ctx, xTraceID)
 	}
 	if tp != "" {
 		if id := obs.TraceIDFromTraceparent(tp); id != "" {

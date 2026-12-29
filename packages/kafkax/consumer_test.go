@@ -54,7 +54,7 @@ func TestConsumerBuilderRetriesAndDeliversDLQ(t *testing.T) {
 				Offset:  10,
 				Key:     []byte("k1"),
 				Value:   []byte("transient"),
-				Headers: []kafka.Header{{Key: obs.TraceHeader, Value: []byte("tr-ok")}},
+				Headers: []kafka.Header{{Key: obs.TraceparentHeader, Value: []byte("00-fedcba9876543210fedcba9876543210-0123456789abcdef-01")}},
 			}, nil
 		case 2:
 			return kafka.Message{
@@ -90,8 +90,8 @@ func TestConsumerBuilderRetriesAndDeliversDLQ(t *testing.T) {
 		return errors.New("bad protobuf")
 	})
 
-	if attempts["transient"] != 2 || transientTrace != "tr-ok" {
-		t.Fatalf("transient attempts=%d trace=%q, want 2/tr-ok", attempts["transient"], transientTrace)
+	if attempts["transient"] != 2 || transientTrace != "fedcba9876543210fedcba9876543210" {
+		t.Fatalf("transient attempts=%d trace=%q, want 2/fedcba9876543210fedcba9876543210", attempts["transient"], transientTrace)
 	}
 	if attempts["poison"] != 3 {
 		t.Fatalf("poison attempts=%d, want 3 (1 initial + 2 retries)", attempts["poison"])

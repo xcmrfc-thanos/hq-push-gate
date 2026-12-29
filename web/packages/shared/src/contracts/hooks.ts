@@ -73,9 +73,6 @@ export interface WebhookEndpoint {
   createdAt?: string;
 }
 
-/** 过渡兼容别名：WebhookEndpointView 与 WebhookEndpoint 同构。 */
-export type WebhookEndpointView = WebhookEndpoint;
-
 export interface WebhookEndpointInput {
   name: string;
   endpointType: WebhookEndpointType;

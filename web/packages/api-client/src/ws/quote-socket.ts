@@ -1,4 +1,4 @@
-// 行情/K 线/告警 WebSocket 客户端（docs/04 §7）。
+// 行情/K 线/告警 WebSocket 客户端（docs/architecture/03-data-and-contracts.md §7）。
 import type { AlertPush, QuotePush } from "@hq/shared";
 import { WS_LIMITS } from "@hq/shared";
 import { DeliveryDeduper } from "../dedupe";
@@ -15,7 +15,7 @@ export interface QuoteSocketCallbacks {
   /** 仅首次出现的告警（已按 deliveryId 去重） */
   onAlerts?: (alerts: AlertPush[]) => void;
   onSys?: (sys: SysData) => void;
-  /** 服务端 error 帧（非法帧/越权订阅等，docs/11 §2.3） */
+  /** 服务端 error 帧（非法帧/越权订阅等，docs/architecture/05-security-and-api.md §2.3） */
   onError?: (error: ErrorData) => void;
   /** 服务端订阅确认帧（sub_ack）：action/count 供 UI 校验订阅生效 */
   onSubAck?: (ack: SubAckData) => void;
@@ -55,7 +55,7 @@ function defaultIsOnline(): boolean {
 }
 
 /**
- * 行情/K 线/告警 WebSocket 客户端（docs/04 §7）：
+ * 行情/K 线/告警 WebSocket 客户端（docs/architecture/03-data-and-contracts.md §7）：
  * 1. 30s 心跳 ping + 2.5 周期半开检测；
  * 2. 断线 1s~60s 指数退避 + 抖动；sys/drain 立即切实例重连；
  * 3. 建连优先换取一次性 ws-ticket，绝不将长效 JWT 降级泄漏到 URL Query；

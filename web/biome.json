@@ -84,17 +84,6 @@
       }
     },
     {
-      "includes": [
-        "apps/pc-web/src/features/market/ui/market-page.test.tsx",
-        "apps/pc-web/src/features/screener/ui/screener-page.test.tsx"
-      ],
-      "linter": {
-        "rules": {
-          "style": { "noNonNullAssertion": "off" }
-        }
-      }
-    },
-    {
       "includes": ["packages/**"],
       "linter": {
         "rules": {

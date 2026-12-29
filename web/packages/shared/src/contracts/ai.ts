@@ -127,8 +127,7 @@ export interface AIQueryResp {
   changes?: string;
   symbols: AIScreenSymbol[];
   summary?: ScreenSummary;
-  /** 过渡兼容：允许 string 与结构化 AIChatPrevSummary 共存 */
-  prev_summary?: AIChatPrevSummary | string | null;
+  prev_summary?: AIChatPrevSummary | null;
   sort_by?: string;
   market?: string;
   cached?: boolean;

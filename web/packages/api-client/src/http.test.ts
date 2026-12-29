@@ -237,7 +237,7 @@ describe("ApiClient", () => {
     expect(reqAt(fetchMock, 1).url).toBe(`${BASE}/api/v1/quote/search?keyword=600519&market=A_SHARE`);
   });
 
-  it("updateHookEndpoint / updateWebhookEndpoint 透传 clearSecret", async () => {
+  it("updateHookEndpoint 透传 clearSecret", async () => {
     const view = {
       id: "e1",
       name: "n",
@@ -257,14 +257,11 @@ describe("ApiClient", () => {
     const input = { name: "n", endpointType: "webhook" as const, url: "https://x", clearSecret: true };
 
     await expect(api.updateHookEndpoint("e1", input)).resolves.toEqual(view);
-    await expect(api.updateWebhookEndpoint("e1", input)).resolves.toEqual(view);
 
-    for (let i = 0; i < 2; i++) {
-      const req = reqAt(fetchMock, i);
-      expect(req.method).toBe("PUT");
-      expect(req.url).toBe(`${BASE}/api/v1/hooks/endpoints/e1`);
-    }
-    expect(bodies).toEqual([input, input]);
+    const req = reqAt(fetchMock, 0);
+    expect(req.method).toBe("PUT");
+    expect(req.url).toBe(`${BASE}/api/v1/hooks/endpoints/e1`);
+    expect(bodies).toEqual([input]);
   });
 
   it("v3 端点：preview-frequency / aiChat / dry-run / batch-status / preview-template", async () => {
@@ -304,7 +301,8 @@ describe("ApiClient", () => {
 
     const freqInput = { condition: { type: "PCT_CHANGE", threshold: 5 }, market: "A_SHARE", days: 30 };
     await expect(api.aiPreviewFrequency(freqInput)).resolves.toMatchObject({ avg_daily: 12.5, days: 30 });
-    await api.aiChat({ q: "继续", prev_summary: "上轮总结", limit: 20 });
+    const prevSummary = { total: 1, avg_pct: 3.25, symbols: [{ symbol: "600519", name: "贵州茅台", pct: 3.25 }] };
+    await api.aiChat({ q: "继续", prev_summary: prevSummary, limit: 20 });
     const dryInput = {
       market: "A_SHARE",
       symbol: "600000",
@@ -318,7 +316,6 @@ describe("ApiClient", () => {
       rendered: "hello 600519",
       sample: { symbol: "600519" },
     });
-    await api.previewWebhookTemplate("body {{pct}}", "dd");
 
     expect(urls).toEqual([
       `${BASE}/api/v1/ai/preview-frequency`,
@@ -326,14 +323,12 @@ describe("ApiClient", () => {
       `${BASE}/api/v1/rules/dry-run`,
       `${BASE}/api/v1/rules/batch-status`,
       `${BASE}/api/v1/hooks/endpoints/preview-template`,
-      `${BASE}/api/v1/hooks/endpoints/preview-template`,
     ]);
     expect(bodies[0]).toEqual(freqInput);
-    expect(bodies[1]).toEqual({ q: "继续", prev_summary: "上轮总结", limit: 20 });
+    expect(bodies[1]).toEqual({ q: "继续", prev_summary: prevSummary, limit: 20 });
     expect(bodies[2]).toEqual(dryInput);
     expect(bodies[3]).toEqual({ ids: ["r1", "r2"], status: 1 });
     expect(bodies[4]).toEqual(previewInput);
-    expect(bodies[5]).toEqual({ endpointType: "dd", templateBody: "body {{pct}}" });
     expect(fetchMock.mock.calls.every((_, i) => reqAt(fetchMock, i).method === "POST")).toBe(true);
   });
 });

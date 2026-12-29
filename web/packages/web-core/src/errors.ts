@@ -1,6 +1,6 @@
 import { ApiError } from "@hq/api-client";
 
-/** 错误码 → 用户文案（docs/11 §3 注册表）。40010 等校验类错误由服务端给出中文原因，直接透传。 */
+/** 错误码 → 用户文案（docs/architecture/05-security-and-api.md §3 注册表）。40010 等校验类错误由服务端给出中文原因，直接透传。 */
 const CODE_MESSAGES: Record<number, string> = {
   40101: "登录已过期，请重新登录",
   40103: "服务内部鉴权失败，请稍后重试",

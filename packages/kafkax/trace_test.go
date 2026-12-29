@@ -13,25 +13,22 @@ import (
 	"github.com/hqpush/gate/packages/obs"
 )
 
-func TestContextWithTraceHeaders(t *testing.T) {
+func TestContextWithTraceHeadersIgnoresLegacy(t *testing.T) {
 	ctx := context.Background()
-	// Flink sink 写小写 x-trace-id，Go 生产端写 X-Trace-Id（大小写不敏感兼容）
-	m := kafka.Message{Headers: []kafka.Header{{Key: "x-trace-id", Value: []byte("abc123")}}}
-	if got := obs.TraceFromCtx(ContextWithTrace(ctx, m)); got != "abc123" {
-		t.Fatalf("lowercase x-trace-id: got %q", got)
-	}
-	m = kafka.Message{Headers: []kafka.Header{{Key: "X-Trace-Id", Value: []byte("def456")}}}
-	if got := obs.TraceFromCtx(ContextWithTrace(ctx, m)); got != "def456" {
-		t.Fatalf("X-Trace-Id: got %q", got)
+	for _, key := range []string{"x-trace-id", "X-Trace-Id"} {
+		m := kafka.Message{Headers: []kafka.Header{{Key: key, Value: []byte("abc123")}}}
+		if got := obs.TraceFromCtx(ContextWithTrace(ctx, m)); got != "" {
+			t.Fatalf("legacy %s must be ignored, got %q", key, got)
+		}
 	}
 }
 
-func TestContextWithTraceparentFallback(t *testing.T) {
+func TestContextWithTraceparentStrict(t *testing.T) {
 	ctx := context.Background()
 	m := kafka.Message{Headers: []kafka.Header{{Key: "traceparent",
 		Value: []byte("00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01")}}}
 	if got := obs.TraceFromCtx(ContextWithTrace(ctx, m)); got != "0123456789abcdef0123456789abcdef" {
-		t.Fatalf("traceparent fallback: got %q", got)
+		t.Fatalf("traceparent uppercase hex: got %q", got)
 	}
 	w3c := kafka.Message{Headers: []kafka.Header{{Key: "traceparent",
 		Value: []byte("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")}}}
@@ -42,25 +39,30 @@ func TestContextWithTraceparentFallback(t *testing.T) {
 	if got := obs.TraceIDFromContext(gotCtx); got != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("otel span trace id from traceparent: got %q", got)
 	}
+	for _, bad := range []string{
+		"00-00000000000000000000000000000000-0123456789abcdef-01",
+		"00-0123456789abcdef0123456789abcdef-0000000000000000-01",
+		"00-zzzz456789abcdef0123456789abcdef-0123456789abcdef-01",
+		"invalid",
+	} {
+		msg := kafka.Message{Headers: []kafka.Header{{Key: "traceparent", Value: []byte(bad)}}}
+		if got := obs.TraceFromCtx(ContextWithTrace(ctx, msg)); got != "" {
+			t.Fatalf("invalid traceparent %q must be rejected, got %q", bad, got)
+		}
+	}
 	if got := obs.TraceFromCtx(ContextWithTrace(ctx, kafka.Message{})); got != "" {
 		t.Fatalf("empty headers: got %q", got)
 	}
 }
 
-func TestTraceHeadersEmitsBothHeaders(t *testing.T) {
+func TestTraceHeadersEmitsTraceparentOnly(t *testing.T) {
 	ctx := obs.WithTrace(context.Background(), "abc123")
 	hdrs := traceHeaders(ctx, nil)
-	seenX, seenTP := false, false
-	for _, h := range hdrs {
-		if h.Key == obs.TraceHeader && string(h.Value) == "abc123" {
-			seenX = true
-		}
-		if h.Key == obs.TraceparentHeader && strings.HasPrefix(string(h.Value), "00-00000000000000000000000000abc123-") {
-			seenTP = true
-		}
+	if len(hdrs) != 1 || hdrs[0].Key != obs.TraceparentHeader {
+		t.Fatalf("expected single traceparent header, got %+v", hdrs)
 	}
-	if !seenX || !seenTP {
-		t.Fatalf("expected x-trace-id and traceparent headers, got %+v", hdrs)
+	if !strings.HasPrefix(string(hdrs[0].Value), "00-00000000000000000000000000abc123-") {
+		t.Fatalf("unexpected traceparent=%q", string(hdrs[0].Value))
 	}
 }
 
@@ -102,7 +104,7 @@ func TestTraceHeadersCopiesCallerSlice(t *testing.T) {
 	if spare[1].Key != "" || spare[2].Key != "" {
 		t.Fatalf("caller backing array was reused: %+v", spare)
 	}
-	if len(out) != 3 || out[0].Key != "x-existing" {
+	if len(out) != 2 || out[0].Key != "x-existing" || out[1].Key != obs.TraceparentHeader {
 		t.Fatalf("unexpected trace headers: %+v", out)
 	}
 }
@@ -115,21 +117,13 @@ func TestTraceHeadersFallbackToOTelSpanContext(t *testing.T) {
 			TraceID: traceID, SpanID: spanID, TraceFlags: flags, Remote: true,
 		})
 		ctx := trace.ContextWithSpanContext(context.Background(), sc)
-		var xID, tp string
-		for _, h := range traceHeaders(ctx, nil) {
-			switch h.Key {
-			case obs.TraceHeader:
-				xID = string(h.Value)
-			case obs.TraceparentHeader:
-				tp = string(h.Value)
-			}
-		}
-		if xID != traceID.String() {
-			t.Fatalf("fallback x-trace-id=%q, want %q", xID, traceID.String())
+		hdrs := traceHeaders(ctx, nil)
+		if len(hdrs) != 1 || hdrs[0].Key != obs.TraceparentHeader {
+			t.Fatalf("expected single traceparent header, got %+v", hdrs)
 		}
 		wantTP := "00-" + traceID.String() + "-" + spanID.String() + "-" + flags.String()
-		if tp != wantTP {
-			t.Fatalf("fallback traceparent=%q, want %q", tp, wantTP)
+		if got := string(hdrs[0].Value); got != wantTP {
+			t.Fatalf("fallback traceparent=%q, want %q", got, wantTP)
 		}
 	}
 }

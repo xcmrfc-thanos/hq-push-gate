@@ -1,4 +1,4 @@
-/** 有界去重集合：按 deliveryId 幂等（WS 推送与 REST 补拉共用同一实例，docs/04 §7-2）。 */
+/** 有界去重集合：按 deliveryId 幂等（WS 推送与 REST 补拉共用同一实例，docs/architecture/03-data-and-contracts.md §7-2）。 */
 export class DeliveryDeduper {
   private readonly seen = new Set<string>();
   private readonly capacity: number;

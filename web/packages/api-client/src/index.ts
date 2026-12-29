@@ -9,7 +9,6 @@ export type {
   WebhookEndpointHealth,
   WebhookEndpointInput,
   WebhookEndpointType,
-  WebhookEndpointView,
   WebhookTemplatePreviewInput,
   WebhookTemplatePreviewResp,
 } from "@hq/shared";

@@ -8,28 +8,47 @@ import (
 	"strings"
 )
 
-// trace_id 贯穿（见 docs/ops/observability/observability.md）：trace_id 贯穿 HTTP/Kafka/WS。
-// 传播方式：HTTP 用 X-Trace-Id 头并兼容 W3C traceparent（ADR-045）；Kafka 用 x-trace-id/traceparent 消息头。
+// trace_id 贯穿（见 docs/ops/observability/observability.md）：纯 W3C traceparent 贯穿 HTTP/Kafka/WS。
 
 type traceKey struct{}
 
-// TraceHeader 自研 trace 头名（历史兼容）；TraceparentHeader 为 W3C 标准头。
+// TraceparentHeader 为 W3C 标准链路追踪头。
+const TraceparentHeader = "traceparent"
+
 const (
-	TraceHeader       = "X-Trace-Id"
-	TraceparentHeader = "traceparent"
+	zeroTraceID = "00000000000000000000000000000000"
+	zeroSpanID  = "0000000000000000"
 )
 
-// NewTraceID 生成 16 位随机 hex trace_id。
+func isHexString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+// NewTraceID 生成 32 位非全零随机小写 hex trace_id（W3C traceparent）。
 func NewTraceID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	var b [16]byte
+	for {
+		_, _ = rand.Read(b[:])
+		if s := hex.EncodeToString(b[:]); s != zeroTraceID {
+			return s
+		}
+	}
 }
 
 func newSpanID() string {
 	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
+	for {
+		_, _ = rand.Read(b[:])
+		if s := hex.EncodeToString(b[:]); s != zeroSpanID {
+			return s
+		}
+	}
 }
 
 // WithTrace 将 trace_id 存入 context。
@@ -77,36 +96,36 @@ func TraceparentValue(traceID string) string {
 	return "00-" + NormalizeTraceID(traceID) + "-" + newSpanID() + "-01"
 }
 
-// TraceIDFromTraceparent 解析 W3C traceparent 的 trace-id 段，非法返回空串。
+// TraceIDFromTraceparent 严格解析 W3C traceparent 的 trace-id 段：
+// 校验 version(2 hex, !=ff)、trace-id(32 hex, 非全零)、parent-id(16 hex, 非全零)、flags(2 hex)；非法返回空串。
 func TraceIDFromTraceparent(v string) string {
-	parts := strings.Split(strings.TrimSpace(v), "-")
-	if len(parts) != 4 || len(parts[1]) != 32 {
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(v)), "-")
+	if len(parts) != 4 {
 		return ""
 	}
-	for _, r := range strings.ToLower(parts[1]) {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
-			return ""
-		}
+	ver, traceID, parentID, flags := parts[0], parts[1], parts[2], parts[3]
+	if len(ver) != 2 || !isHexString(ver) || ver == "ff" {
+		return ""
 	}
-	return strings.ToLower(parts[1])
+	if len(traceID) != 32 || !isHexString(traceID) || traceID == zeroTraceID {
+		return ""
+	}
+	if len(parentID) != 16 || !isHexString(parentID) || parentID == zeroSpanID {
+		return ""
+	}
+	if len(flags) != 2 || !isHexString(flags) {
+		return ""
+	}
+	return traceID
 }
 
-// TraceIDFromHeaders 从 HTTP 头读取 trace_id：X-Trace-Id 优先，traceparent 回退。
+// TraceIDFromHeaders 从 HTTP 头读取纯 W3C traceparent 的 trace_id。
 func TraceIDFromHeaders(h http.Header) string {
-	if id := strings.TrimSpace(h.Get(TraceHeader)); id != "" {
-		return id
-	}
 	return TraceIDFromTraceparent(h.Get(TraceparentHeader))
 }
 
-// WriteHTTPTraceHeaders 写入响应头（同时携带 X-Trace-Id 与 W3C traceparent）。
-func WriteHTTPTraceHeaders(h http.Header, traceID string) {
-	h.Set(TraceHeader, traceID)
-	h.Set(TraceparentHeader, TraceparentValue(traceID))
-}
-
-// TraceMiddleware HTTP 中间件：入口读取/生成 trace_id，开启 OTel Server Span，
-// 写入 context 与响应头（X-Trace-Id + W3C traceparent）。
+// TraceMiddleware HTTP 中间件：入口读取/生成 W3C traceparent，开启 OTel Server Span，
+// 写入 context 与响应头（仅 traceparent）。
 func TraceMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, _, span := StartHTTPRequest(r.Context(), r.Header, r.Method, r.URL.Path)

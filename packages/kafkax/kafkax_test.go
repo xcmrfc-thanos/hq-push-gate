@@ -65,7 +65,7 @@ func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
 			return kafka.Message{
 				Topic:   contract.TopicTickRaw,
 				Value:   []byte("m1"),
-				Headers: []kafka.Header{{Key: obs.TraceHeader, Value: []byte("tr-1")}},
+				Headers: []kafka.Header{{Key: obs.TraceparentHeader, Value: []byte("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")}},
 			}, nil
 		case 4:
 			return kafka.Message{
@@ -92,8 +92,8 @@ func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
 	if len(handled) != 2 || handled[0] != "m1" || handled[1] != "m2" {
 		t.Fatalf("handled=%v, want [m1 m2]", handled)
 	}
-	if seenTraces[0] != "tr-1" || seenTraces[1] != "" {
-		t.Fatalf("seenTraces=%v, want [tr-1 \"\"]", seenTraces)
+	if seenTraces[0] != "0123456789abcdef0123456789abcdef" || seenTraces[1] != "" {
+		t.Fatalf("seenTraces=%v, want [0123456789abcdef0123456789abcdef \"\"]", seenTraces)
 	}
 }
 

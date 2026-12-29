@@ -1,7 +1,7 @@
-// 预警规则、告警推送与 Dry-Run 契约（docs/04 §6/§7）。
+// 预警规则、告警推送与 Dry-Run 契约（docs/architecture/03-data-and-contracts.md §6/§7）。
 import { joinSymbol } from "../market";
 
-/** WS 告警条目（docs/04 §7：{deliveryId, eventId, ruleId, symbol, title, detail, ts}） */
+/** WS 告警条目（docs/architecture/03-data-and-contracts.md §7：{deliveryId, eventId, ruleId, symbol, title, detail, ts}） */
 export interface AlertPush {
   deliveryId: string;
   eventId: string;

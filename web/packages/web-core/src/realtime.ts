@@ -20,7 +20,7 @@ import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionStore } from "./session";
 
-/** 告警条目。ACK 是「送达回执」（收到即自动回执，docs/04 §7-2）；read 是本地「已读」，与服务端状态无关。 */
+/** 告警条目。ACK 是「送达回执」（收到即自动回执，docs/architecture/03-data-and-contracts.md §7-2）；read 是本地「已读」，与服务端状态无关。 */
 export interface AlertItem extends AlertPush {
   read: boolean;
   receivedAt: number;
@@ -67,7 +67,7 @@ const PULL_MAX_PAGES = 10;
 
 /**
  * 实时数据层（pc / h5 共用）：WS 生命周期 + 行情/告警 store + 重连恢复。
- * 恢复流程（docs/04 §7-3）：连上即恢复订阅，同时 REST 校准快照（新 ts 覆盖旧 ts，乱序无害）
+ * 恢复流程（docs/architecture/03-data-and-contracts.md §7-3）：连上即恢复订阅，同时 REST 校准快照（新 ts 覆盖旧 ts，乱序无害）
  * 并按游标补拉未 ACK 的告警；补拉到的投递与 WS 推送共用去重集合与限速 ACK 队列。
  */
 export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: RealtimeOptions): Realtime {

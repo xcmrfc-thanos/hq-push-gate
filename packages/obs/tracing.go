@@ -160,25 +160,6 @@ func InjectTraceContext(ctx context.Context, headers map[string]string) map[stri
 	return headers
 }
 
-// remoteSpanContextFromTraceID 根据既有 X-Trace-Id 构造采样远程父 SpanContext，
-// 使 OTel Span 的 trace_id 与既有日志/Kafka 链路 trace_id 对齐（32 位归一化）。
-func remoteSpanContextFromTraceID(traceID string) (trace.SpanContext, bool) {
-	tid, err := trace.TraceIDFromHex(NormalizeTraceID(traceID))
-	if err != nil {
-		return trace.SpanContext{}, false
-	}
-	sid, err := trace.SpanIDFromHex(newSpanID())
-	if err != nil {
-		return trace.SpanContext{}, false
-	}
-	return trace.NewSpanContext(trace.SpanContextConfig{
-		TraceID:    tid,
-		SpanID:     sid,
-		TraceFlags: trace.FlagsSampled,
-		Remote:     true,
-	}), true
-}
-
 // headerMapCarrier 零拷贝包装 http.Header / map[string][]string，实现 OTel TextMapCarrier。
 type headerMapCarrier map[string][]string
 
@@ -207,50 +188,38 @@ func (c headerMapCarrier) Keys() []string {
 	return out
 }
 
-// StartHTTPRequest 为入站 *http.Request 建立追踪上下文（TraceMiddleware / Gin 中间件共用）。
+// StartHTTPRequest 为入站 *http.Request 建立纯 W3C traceparent 追踪上下文（TraceMiddleware / Gin 中间件共用）。
 func StartHTTPRequest(rctx context.Context, headerTL map[string][]string, method, path string) (context.Context, string, trace.Span) {
 	carrier := headerMapCarrier(headerTL)
 	ctx := otel.GetTextMapPropagator().Extract(rctx, carrier)
-	id := strings.TrimSpace(carrier.Get(TraceHeader))
-	if id == "" {
-		if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-			id = sc.TraceID().String()
-		}
-	}
-	if id == "" {
-		id = NewTraceID()
-	}
-	ctx = WithTrace(ctx, id)
-	if !trace.SpanContextFromContext(ctx).IsValid() {
-		if sc, ok := remoteSpanContextFromTraceID(id); ok {
-			ctx = trace.ContextWithRemoteSpanContext(ctx, sc)
-		}
-	}
 	ctx, span := StartSpan(ctx, "HTTP "+method+" "+path, trace.SpanKindServer,
 		attribute.String("http.request.method", method),
 		attribute.String("url.path", path),
 	)
+	var id string
+	if sc := span.SpanContext(); sc.IsValid() {
+		id = sc.TraceID().String()
+	} else {
+		id = NewTraceID()
+	}
+	ctx = WithTrace(ctx, id)
 	return ctx, id, span
 }
 
-// WriteHTTPTraceHeadersCtx 按 ctx 中 trace_id 与当前 OTel span 写入响应头。
+// WriteHTTPTraceHeadersCtx 按 ctx 中当前 OTel span 或 trace_id 写入纯 W3C traceparent 响应头。
 func WriteHTTPTraceHeadersCtx(h interface{ Set(string, string) }, ctx context.Context) {
-	id := TraceFromCtx(ctx)
-	if id == "" {
-		id = TraceIDFromContext(ctx)
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		h.Set(TraceparentHeader, "00-"+sc.TraceID().String()+"-"+sc.SpanID().String()+"-"+sc.TraceFlags().String())
+		return
 	}
+	id := TraceFromCtx(ctx)
 	if id == "" {
 		id = NewTraceID()
 	}
-	h.Set(TraceHeader, id)
-	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
-		h.Set(TraceparentHeader, "00-"+sc.TraceID().String()+"-"+sc.SpanID().String()+"-"+sc.TraceFlags().String())
-	} else {
-		h.Set(TraceparentHeader, TraceparentValue(id))
-	}
+	h.Set(TraceparentHeader, TraceparentValue(id))
 }
 
-// TraceGinMiddleware Gin 版入站追踪中间件（读取 X-Trace-Id/traceparent，开启 Server Span，响应回写头）。
+// TraceGinMiddleware Gin 版入站追踪中间件（读取 W3C traceparent，开启 Server Span，响应仅回写 traceparent）。
 func TraceGinMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		spanPath := c.FullPath()

@@ -78,7 +78,6 @@ export const HOOK_TEMPLATE_SAMPLE: Readonly<Record<string, unknown>> = {
   radar_name: "强势放量雷达",
   count: 1,
   symbols_text: "贵州茅台(600519) 1688.00 +3.25%",
-  hit_reason: "涨幅 ≥ 3%",
 };
 
 function readSampleValue(sample: Record<string, unknown>, path: string): unknown {

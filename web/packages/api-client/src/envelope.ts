@@ -1,6 +1,6 @@
 import type { ApiEnvelope } from "@hq/shared";
 
-/** 业务错误码：access 过期/无效（docs/11 §3 注册表） */
+/** 业务错误码：access 过期/无效（docs/architecture/05-security-and-api.md §3 注册表） */
 export const UNAUTHORIZED_CODE = 40101;
 /** 响应体不是 {code,msg,data} 信封（网关拦截 / FastAPI 校验错误 / 上游 HTML 502 等） */
 export const NON_ENVELOPE_CODE = -1;

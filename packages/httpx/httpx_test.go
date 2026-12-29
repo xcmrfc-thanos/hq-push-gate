@@ -62,8 +62,8 @@ func TestNewGinEngineHealthzReadyzMetricsAndMiddleware(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Body.String() != "ok" {
 		t.Fatalf("/healthz=%d %q", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get(obs.TraceHeader) == "" || rec.Header().Get(obs.TraceparentHeader) == "" {
-		t.Fatalf("expected trace headers, got %v", rec.Header())
+	if rec.Header().Get(obs.TraceparentHeader) == "" || rec.Header().Get("X-Trace-Id") != "" {
+		t.Fatalf("expected W3C traceparent only, got %v", rec.Header())
 	}
 
 	// /readyz ok

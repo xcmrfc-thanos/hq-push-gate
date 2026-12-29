@@ -1,4 +1,4 @@
-// 市场、标的键与涨跌配色（契约对齐 docs/04 §6/§7）。
+// 市场、标的键与涨跌配色（契约对齐 docs/architecture/03-data-and-contracts.md §6/§7）。
 
 /** 市场（与 hqv1.Market 字符串名一致） */
 export const MARKETS = ["A_SHARE", "HK", "US", "CRYPTO"] as const;

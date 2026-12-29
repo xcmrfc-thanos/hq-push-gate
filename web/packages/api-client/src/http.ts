@@ -18,11 +18,9 @@ import type {
   RadarRunOutcome,
   RadarTriggerLog,
   ScreenFilters,
-  ScreenSummary,
   StrategyRadar,
   WebhookEndpoint,
   WebhookEndpointInput,
-  WebhookEndpointType,
   WebhookTemplatePreviewInput,
   WebhookTemplatePreviewResp,
 } from "@hq/shared";
@@ -64,7 +62,7 @@ interface CallOptions extends RequestOptions {
 const REFRESH_PATH = "/api/v1/auth/refresh";
 
 /**
- * REST 客户端（docs/04 §6）：统一信封解析、Bearer 注入、401 单飞换发后重放一次。
+ * REST 客户端（docs/architecture/03-data-and-contracts.md §6）：统一信封解析、Bearer 注入、401 单飞换发后重放一次。
  * 重试交给 TanStack Query（ky retry=0），避免两层重试叠加。
  */
 export class ApiClient {
@@ -197,7 +195,7 @@ export class ApiClient {
     return this.call<QuoteSearchItem[]>("GET", `/api/v1/quote/search?${params}`, opts);
   }
 
-  /** 历史 K 线（docs/04 §6）：period 1/5 基期，15/30/60/1440 服务端由 1m 滚动。 */
+  /** 历史 K 线（docs/architecture/03-data-and-contracts.md §6）：period 1/5 基期，15/30/60/1440 服务端由 1m 滚动。 */
   kline(market: string, symbol: string, period: number, limit = 500, opts?: RequestOptions) {
     const q = new URLSearchParams({ market, symbol, period: String(period), limit: String(limit) });
     return this.call<KlineBar[]>("GET", `/api/v1/quote/kline?${q}`, opts);
@@ -210,7 +208,7 @@ export class ApiClient {
     prev_condition?: Record<string, unknown> | null;
     prev_filters?: ScreenFilters | null;
     prev_sort_by?: string;
-    prev_summary?: AIChatPrevSummary | string | ScreenSummary | null;
+    prev_summary?: AIChatPrevSummary | null;
     market?: string;
     limit?: number;
   }) {
@@ -279,7 +277,7 @@ export class ApiClient {
     });
   }
 
-  // ---- alerts 补拉（docs/04 §6：GET /alerts?cursor=&limit=，返回未 ACK 且未过期的投递） ----
+  // ---- alerts 补拉（docs/architecture/03-data-and-contracts.md §6：GET /alerts?cursor=&limit=，返回未 ACK 且未过期的投递） ----
   pullAlerts(cursor = 0, limit = 50, opts?: RequestOptions) {
     const q = new URLSearchParams({ cursor: String(cursor), limit: String(limit) });
     return this.call<{ items: AlertRecord[]; next_cursor: number }>("GET", `/api/v1/alerts?${q}`, opts);
@@ -335,11 +333,6 @@ export class ApiClient {
     return this.call<WebhookEndpoint>("PUT", `/api/v1/hooks/endpoints/${id}`, { body: input });
   }
 
-  /** 过渡兼容别名（与 updateHookEndpoint 等价）。 */
-  updateWebhookEndpoint(id: string, input: WebhookEndpointInput) {
-    return this.updateHookEndpoint(id, input);
-  }
-
   deleteHookEndpoint(id: string) {
     return this.call<void>("DELETE", `/api/v1/hooks/endpoints/${id}`);
   }
@@ -349,16 +342,9 @@ export class ApiClient {
   }
 
   /** Mustache 模板实时预览（纯内存基于内置模拟行情渲染，不发起真实外网请求） */
-  previewWebhookTemplate(template: WebhookTemplatePreviewInput): Promise<WebhookTemplatePreviewResp>;
-  previewWebhookTemplate(template: string, endpointType?: WebhookEndpointType): Promise<WebhookTemplatePreviewResp>;
-  previewWebhookTemplate(
-    template: WebhookTemplatePreviewInput | string,
-    endpointType: WebhookEndpointType = "webhook",
-  ) {
-    const body: WebhookTemplatePreviewInput =
-      typeof template === "string" ? { endpointType, templateBody: template } : template;
+  previewWebhookTemplate(input: WebhookTemplatePreviewInput): Promise<WebhookTemplatePreviewResp> {
     return this.call<WebhookTemplatePreviewResp>("POST", "/api/v1/hooks/endpoints/preview-template", {
-      body,
+      body: input,
       timeoutMs: 15_000,
     });
   }

@@ -1,7 +1,7 @@
 // WS 告警回执限速队列：Set 去重 + 有界容量 500 + 半速令牌节奏发送。
 import { WS_LIMITS } from "@hq/shared";
 
-/** ACK 发送速率：上行帧上限的一半（超限服务端直接断连，docs/04 §7） */
+/** ACK 发送速率：上行帧上限的一半（超限服务端直接断连，docs/architecture/03-data-and-contracts.md §7） */
 const ACK_PER_SEC = Math.floor(WS_LIMITS.MAX_CLIENT_FRAMES_PER_SEC / 2);
 const ACK_INTERVAL_MS = Math.ceil(1000 / ACK_PER_SEC);
 /** 待确认 ACK 去重队列上限 */

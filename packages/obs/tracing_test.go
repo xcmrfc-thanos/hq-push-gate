@@ -52,8 +52,8 @@ func TestTraceMiddlewareCreatesOTelServerSpanAndPropagates(t *testing.T) {
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status=%d", rec.Code)
 	}
-	if rec.Header().Get(TraceHeader) != "0123456789abcdef0123456789abcdef" {
-		t.Fatalf("X-Trace-Id=%q", rec.Header().Get(TraceHeader))
+	if got := rec.Header().Get("X-Trace-Id"); got != "" {
+		t.Fatalf("must not emit legacy X-Trace-Id, got %q", got)
 	}
 	if ctxTraceID != "0123456789abcdef0123456789abcdef" || ctxSpanID == "" {
 		t.Fatalf("otel ctx trace=%q span=%q", ctxTraceID, ctxSpanID)
@@ -78,19 +78,25 @@ func TestTraceMiddlewareCreatesOTelServerSpanAndPropagates(t *testing.T) {
 	}
 }
 
-func TestXTraceIDOnlyAlignsOTelTraceID(t *testing.T) {
+func TestLegacyXTraceIDOnlyIsIgnored(t *testing.T) {
 	exp := withTestTracer(t)
 	h := TraceMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	req := httptest.NewRequest(http.MethodGet, "/x", nil)
-	req.Header.Set(TraceHeader, "abc123")
+	req.Header.Set("X-Trace-Id", "abc123")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	spans := exp.GetSpans()
 	if len(spans) != 1 {
 		t.Fatalf("spans=%d", len(spans))
 	}
-	if spans[0].SpanContext.TraceID().String() != NormalizeTraceID("abc123") {
-		t.Fatalf("trace id=%s, want %s", spans[0].SpanContext.TraceID(), NormalizeTraceID("abc123"))
+	if spans[0].SpanContext.TraceID().String() == NormalizeTraceID("abc123") {
+		t.Fatalf("legacy X-Trace-Id must be ignored, got trace id=%s", spans[0].SpanContext.TraceID())
+	}
+	if got := rec.Header().Get("X-Trace-Id"); got != "" {
+		t.Fatalf("must not emit legacy X-Trace-Id, got %q", got)
+	}
+	if got := TraceIDFromTraceparent(rec.Header().Get(TraceparentHeader)); got != spans[0].SpanContext.TraceID().String() {
+		t.Fatalf("response traceparent=%q does not match span trace id %s", rec.Header().Get(TraceparentHeader), spans[0].SpanContext.TraceID())
 	}
 }
 
@@ -230,8 +236,8 @@ func TestStartHTTPRequestLowercaseMapHeaders(t *testing.T) {
 	}
 	ctx, id, span := StartHTTPRequest(context.Background(), raw, http.MethodPost, "/v1/test")
 	span.End()
-	if id != "custom-id-1" || TraceFromCtx(ctx) != "custom-id-1" {
-		t.Fatalf("trace_id=%q ctx=%q, want custom-id-1", id, TraceFromCtx(ctx))
+	if id != "0123456789abcdef0123456789abcdef" || TraceFromCtx(ctx) != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("trace_id=%q ctx=%q, want traceparent trace_id", id, TraceFromCtx(ctx))
 	}
 	spans := exp.GetSpans()
 	if len(spans) != 1 || spans[0].Parent.SpanID().String() != "fedcba9876543210" {
