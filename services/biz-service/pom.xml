@@ -26,12 +26,17 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-webmvc</artifactId>
     </dependency>
-    <!-- Spring Boot 4 默认 Jackson 3；业务代码与 jjwt-jackson 仍使用 Jackson 2，引入官方兼容模块 -->
+    <dependency>
+      <groupId>com.hqpush</groupId>
+      <artifactId>hq-rule-core</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+    <!-- Jackson 2 支持（业务模型与 jjwt-jackson 依赖） -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-jackson2</artifactId>
     </dependency>
-    <!-- 规则/用户/分组事务访问（docs/08 §4.2：MyBatis） -->
+    <!-- 规则、用户与分组事务持久化（MyBatis） -->
     <dependency>
       <groupId>org.mybatis.spring.boot</groupId>
       <artifactId>mybatis-spring-boot-starter</artifactId>
@@ -68,12 +73,12 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
-    <!-- /actuator/prometheus 指标导出（ServiceDown/告警抓取依赖；obs #93 指出缺失） -->
+    <!-- /actuator/prometheus 指标导出（供 Prometheus 抓取） -->
     <dependency>
       <groupId>io.micrometer</groupId>
       <artifactId>micrometer-registry-prometheus</artifactId>
     </dependency>
-    <!-- BCrypt 口令哈希（替换 U0 单次 SHA-256 固定盐，P0-2）：Spring Security Crypto 仅引 crypto 子模块 -->
+    <!-- BCrypt 口令哈希（仅引入 Spring Security Crypto 子模块） -->
     <dependency>
       <groupId>org.springframework.security</groupId>
       <artifactId>spring-security-crypto</artifactId>

@@ -47,12 +47,16 @@
       <version>${protobuf.version}</version>
     </dependency>
     <dependency>
+      <groupId>com.hqpush</groupId>
+      <artifactId>hq-rule-core</artifactId>
+      <version>1.0.0</version>
+    </dependency>
+    <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
       <version>2.23.1</version>
     </dependency>
-    <!-- 显式钉 core 与 databind 同版：防止连接器/传递依赖的旧 core 抢占解析，
-         运行时 NoSuchMethodError getNumberTypeFP（2026-09-12 B26 联调实测修复） -->
+    <!-- 锁定 jackson-core 与 databind 同版，防止传递依赖旧版本导致运行时符号冲突 -->
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-core</artifactId>
@@ -137,7 +141,7 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.2.5</version>
         <configuration>
-          <!-- Java 21 模块系统：Flink 本地运行需开放的 JDK 内部包（docs/09 §7.1 兼容矩阵） -->
+          <!-- Java 21 模块系统：Flink 本地测试运行需开放的 JDK 内部包 -->
           <argLine>
             --add-opens java.base/java.util=ALL-UNNAMED
             --add-opens java.base/java.io=ALL-UNNAMED
