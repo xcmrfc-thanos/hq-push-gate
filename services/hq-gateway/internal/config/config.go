@@ -16,8 +16,12 @@ type Config struct {
 	KafkaBrokers  []string
 	MaxBatchTicks int
 
-	// 内置行情源选择：off（默认，仅 HTTP 被动接入）/ sim（内置模拟源）/ eastmoney（东财快照源）。
-	Source string
+	// 内置行情源选择：off（默认，仅 HTTP 被动接入）/ sim（内置模拟源）/ eastmoney（东财快照源）；
+	// 支持逗号分隔主备顺序（如 "eastmoney,sim"）或搭配 BackupSource 自动启用 FailoverSource 容灾。
+	Source                 string
+	BackupSource           string        // 可选备用行情源名称（如 sim）
+	SourceStaleTimeout     time.Duration // 主备行情源流静默超时阈值（默认 30s）
+	SourceRecoveryInterval time.Duration // 备源运行期间主源恢复探测周期（默认 30s）
 
 	SimRate    float64 // sim：每秒批次
 	SimBatch   int     // sim：每批 tick 数
@@ -44,7 +48,10 @@ func Load() Config {
 		KafkaBrokers:  e.List("KAFKA_BROKERS", []string{"127.0.0.1:23003"}),
 		MaxBatchTicks: e.Int("MAX_BATCH_TICKS", 5000),
 
-		Source: e.Str("SOURCE", "off"),
+		Source:                 e.Str("SOURCE", "off"),
+		BackupSource:           e.Str("BACKUP_SOURCE", ""),
+		SourceStaleTimeout:     e.Duration("SOURCE_STALE_TIMEOUT", 30*time.Second),
+		SourceRecoveryInterval: e.Duration("SOURCE_RECOVERY_INTERVAL", 30*time.Second),
 
 		SimRate:    e.Float64("SIM_RATE", 5),
 		SimBatch:   e.Int("SIM_BATCH", 2),

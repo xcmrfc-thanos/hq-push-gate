@@ -57,9 +57,15 @@ func run() error {
 		WithExecutor(resilience.NewExecutor(0, kafkaBreaker))
 	ingest := application.NewIngestService(publisher, log, metrics)
 
+	src, failover := infrastructure.BuildMarketSource(infrastructure.NewSourceRegistry(), cfg, ingest, metrics, log)
 	readyFn := func(context.Context) error {
 		if kafkaBreaker.State() == resilience.StateOpen {
 			return errors.New("kafka circuit open")
+		}
+		if failover != nil {
+			if err := failover.HealthCheck(); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -67,9 +73,16 @@ func run() error {
 
 	var simCtrl transport.SimController
 	var wg sync.WaitGroup
-	if src, ok := infrastructure.NewSourceRegistry().Build(cfg.Source, cfg, ingest, log); ok {
+	if src != nil {
 		if ctrl, ok := src.(transport.SimController); ok {
 			simCtrl = ctrl
+		} else if failover != nil {
+			for _, candidate := range failover.Sources() {
+				if ctrl, ok := candidate.(transport.SimController); ok {
+					simCtrl = ctrl
+					break
+				}
+			}
 		}
 		wg.Add(1)
 		go func() {

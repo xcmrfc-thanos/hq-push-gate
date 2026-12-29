@@ -97,7 +97,7 @@ func (s *DorisSink) Write(ctx context.Context, rows []domain.AlertEventRow) erro
 	if !ok {
 		return errors.New("doris unavailable")
 	}
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return doris.InsertAlertEvents(cctx, rows)
 	})
 }

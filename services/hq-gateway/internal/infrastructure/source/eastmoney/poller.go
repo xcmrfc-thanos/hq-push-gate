@@ -88,6 +88,20 @@ func inSession(t time.Time) bool {
 // Name 返回行情源策略名称 "eastmoney"。
 func (p *Poller) Name() string { return "eastmoney" }
 
+// Probe 对东财主源执行一次轻量快照探活（不写入 Ingest，不产生重复 tick），
+// 供 FailoverSource 在备源运行期间定期探测主源恢复。
+func (p *Poller) Probe(ctx context.Context) error {
+	if p.client == nil || len(p.symbols) == 0 {
+		return nil
+	}
+	end := p.maxBatch
+	if end <= 0 || end > len(p.symbols) {
+		end = len(p.symbols)
+	}
+	_, _, err := p.client.Snapshot(ctx, p.symbols[:end])
+	return err
+}
+
 // Run 启动轮询主循环，失败按指数退避重试，直至 ctx 取消返回 nil。
 func (p *Poller) Run(ctx context.Context) error {
 	failures := 0

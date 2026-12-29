@@ -49,20 +49,30 @@ func NewIngestMetrics(m *obs.Metrics) *IngestMetrics {
 	}
 }
 
+// MessageConsumer 抽象 Kafka 消息拉取与位移提交端口（生产由 *kafka.Reader 实现，单测可注入内存替身）。
+type MessageConsumer interface {
+	FetchMessage(ctx context.Context) (kafka.Message, error)
+	CommitMessages(ctx context.Context, msgs ...kafka.Message) error
+	Close() error
+}
+
 // BatchPipelineConfig 定义通用批处理消费流水线的装配参数。
 type BatchPipelineConfig[T any] struct {
-	Brokers       []string
-	GroupID       string
-	Topic         string
-	BatchSize     int
-	FlushInterval time.Duration
-	Decode        DecodeFunc[T]
-	Sink          Sink[T]
-	DLQ           kafkax.DLQWriter
-	Consumed      *prometheus.CounterVec
-	Written       *prometheus.CounterVec
-	WriteErrs     *prometheus.CounterVec
-	Log           *slog.Logger
+	Brokers        []string
+	GroupID        string
+	Topic          string
+	BatchSize      int
+	FlushInterval  time.Duration
+	Decode         DecodeFunc[T]
+	Sink           Sink[T]
+	DLQ            kafkax.DLQWriter
+	Consumed       *prometheus.CounterVec
+	Written        *prometheus.CounterVec
+	WriteErrs      *prometheus.CounterVec
+	Log            *slog.Logger
+	Consumer       MessageConsumer // 可选注入消费者；为空时自动创建 kafka.Reader
+	BackoffInitial time.Duration   // 可选退避基值（默认 200ms，作用于刷写/拉取/DLQ 重试）
+	BackoffMax     time.Duration   // 可选退避上限（默认 5s）
 }
 
 // BatchPipeline 泛型批处理消费流水线：通过 kafkax.ConsumerBuilder 拉取并解包消息、
@@ -91,12 +101,21 @@ func StartPipeline[T any](wg *sync.WaitGroup, ctx context.Context, cfg BatchPipe
 
 // Run 启动定时刷写协程与 Kafka 消费循环；ctx 取消后等待定时协程退出并执行有界最终冲刷。
 func (p *BatchPipeline[T]) Run(ctx context.Context) {
-	reader := kafkax.NewReader(kafkax.ReaderConfig{
-		Brokers: p.cfg.Brokers, Group: p.cfg.GroupID, Topic: p.cfg.Topic,
-	})
-	defer func() { _ = reader.Close() }()
+	var (
+		reader   *kafka.Reader
+		consumer MessageConsumer
+	)
+	if p.cfg.Consumer != nil {
+		consumer = p.cfg.Consumer
+	} else {
+		reader = kafkax.NewReader(kafkax.ReaderConfig{
+			Brokers: p.cfg.Brokers, Group: p.cfg.GroupID, Topic: p.cfg.Topic,
+		})
+		consumer = reader
+	}
+	defer func() { _ = consumer.Close() }()
 
-	commit := commitMessages(reader, p.cfg.Log)
+	commit := commitMessages(consumer, p.cfg.Log)
 	batcher := p.newBatcher()
 
 	var wg sync.WaitGroup
@@ -116,17 +135,28 @@ func (p *BatchPipeline[T]) Run(ctx context.Context) {
 	}()
 
 	var poisonMsg kafka.Message
-	builder := kafkax.NewConsumerBuilder(reader, p.cfg.Log)
+	var dlqWriter kafkax.DLQWriter
 	if p.cfg.DLQ != nil {
-		builder.WithDLQ(&poisonCommitDLQ{
+		dlqWriter = &poisonCommitDLQ{
 			inner:   p.cfg.DLQ,
 			commit:  commit,
 			current: func() kafka.Message { return poisonMsg },
-		})
+		}
 	}
-	builder.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
-		return p.handleMessage(msgCtx, m, batcher, commit, &poisonMsg)
-	})
+	if reader != nil {
+		builder := kafkax.NewConsumerBuilder(reader, p.cfg.Log)
+		if p.cfg.BackoffInitial > 0 || p.cfg.BackoffMax > 0 {
+			builder.WithBackoff(p.cfg.BackoffInitial, p.cfg.BackoffMax)
+		}
+		if dlqWriter != nil {
+			builder.WithDLQ(dlqWriter)
+		}
+		builder.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
+			return p.handleMessage(msgCtx, m, batcher, commit, &poisonMsg)
+		})
+	} else {
+		p.consumeInjected(ctx, consumer, batcher, commit, dlqWriter, &poisonMsg)
+	}
 
 	wg.Wait()
 	finalCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -134,8 +164,85 @@ func (p *BatchPipeline[T]) Run(ctx context.Context) {
 	cancel()
 }
 
+func (p *BatchPipeline[T]) consumeInjected(
+	ctx context.Context,
+	consumer MessageConsumer,
+	batcher *Batcher[T],
+	commit func([]kafka.Message),
+	dlqWriter kafkax.DLQWriter,
+	poisonMsg *kafka.Message,
+) {
+	base, maxB := p.backoffBounds()
+	fetchBackoff := base
+	for {
+		m, err := consumer.FetchMessage(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if !sleepBackoff(ctx, fetchBackoff) {
+				return
+			}
+			fetchBackoff = min(fetchBackoff*2, maxB)
+			continue
+		}
+		fetchBackoff = base
+
+		msgCtx := kafkax.ContextWithTrace(ctx, m)
+		herr := p.handleMessage(msgCtx, m, batcher, commit, poisonMsg)
+		if herr == nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if dlqWriter == nil {
+			continue
+		}
+		dlqBackoff := base
+		for {
+			if derr := dlqWriter.DeadLetterWithErr(msgCtx, m.Topic, m.Key, m.Value, herr.Error()); derr == nil {
+				break
+			}
+			if ctx.Err() != nil || !sleepBackoff(ctx, dlqBackoff) {
+				return
+			}
+			dlqBackoff = min(dlqBackoff*2, maxB)
+		}
+	}
+}
+
+func (p *BatchPipeline[T]) backoffBounds() (time.Duration, time.Duration) {
+	base := p.cfg.BackoffInitial
+	if base <= 0 {
+		base = 200 * time.Millisecond
+	}
+	maxB := p.cfg.BackoffMax
+	if maxB <= 0 {
+		maxB = 5 * time.Second
+	}
+	if maxB < base {
+		maxB = base
+	}
+	return base, maxB
+}
+
+func sleepBackoff(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (p *BatchPipeline[T]) newBatcher() *Batcher[T] {
-	return NewBatcher[T](p.cfg.BatchSize, p.cfg.Sink.Name(), p.cfg.Log,
+	b := NewBatcher[T](p.cfg.BatchSize, p.cfg.Sink.Name(), p.cfg.Log,
 		func(wctx context.Context, rows []T) error {
 			if err := p.cfg.Sink.Write(wctx, rows); err != nil {
 				return err
@@ -151,6 +258,10 @@ func (p *BatchPipeline[T]) newBatcher() *Batcher[T] {
 			}
 		},
 	)
+	if p.cfg.BackoffInitial > 0 || p.cfg.BackoffMax > 0 {
+		b.retryBase, b.retryMax = p.backoffBounds()
+	}
+	return b
 }
 
 func (p *BatchPipeline[T]) handleMessage(

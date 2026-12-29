@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type rtFunc func(*http.Request) (*http.Response, error)
@@ -160,5 +161,80 @@ func TestSnapshotRejectsRedirectOutsideWhitelist(t *testing.T) {
 	}
 	if len(hostsSeen) == 0 {
 		t.Fatal("expected initial whitelist requests")
+	}
+}
+
+func TestSnapshotHTTP5xxAnd429AndMalformedJSON(t *testing.T) {
+	t.Run("5xx on all mirrors", func(t *testing.T) {
+		for _, code := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable} {
+			hits := 0
+			c := newClientWith(rtFunc(func(*http.Request) (*http.Response, error) {
+				hits++
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("upstream error"))}, nil
+			}))
+			_, _, err := c.Snapshot(context.Background(), []string{"600000"})
+			if err == nil || !strings.Contains(err.Error(), "unexpected status") {
+				t.Fatalf("status %d: err=%v, want unexpected status error", code, err)
+			}
+			if hits != len(hosts) {
+				t.Fatalf("status %d: hits=%d, want %d mirrors tried", code, hits, len(hosts))
+			}
+		}
+	})
+
+	t.Run("429 rate limit", func(t *testing.T) {
+		c := newClientWith(rtFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Retry-After": []string{"5"}},
+				Body:       io.NopCloser(strings.NewReader("rate limited")),
+			}, nil
+		}))
+		_, _, err := c.Snapshot(context.Background(), []string{"600000"})
+		if err == nil || !strings.Contains(err.Error(), "429") {
+			t.Fatalf("429 err=%v, want 429 error", err)
+		}
+	})
+
+	t.Run("malformed json payloads", func(t *testing.T) {
+		payloads := []struct {
+			name string
+			body string
+		}{
+			{"truncated json", `{"rc":0,"data":{"diff":[{"f12":"600000"`},
+			{"html error page", `<html><body>502 Bad Gateway</body></html>`},
+			{"invalid numeric field", `{"data":{"diff":[{"f12":"600000","f13":1,"f2":"NaN_bad","f18":12.0,"f124":1725000000}]}}`},
+			{"null data", `{"rc":0,"data":null}`},
+		}
+		for _, tc := range payloads {
+			c := newClientWith(rtFunc(func(*http.Request) (*http.Response, error) {
+				return respJSON(tc.body)
+			}))
+			if _, _, err := c.Snapshot(context.Background(), []string{"600000"}); err == nil {
+				t.Fatalf("%s: expected error for malformed payload %q", tc.name, tc.body)
+			}
+		}
+	})
+}
+
+func TestPollerProbeDoesNotIngest(t *testing.T) {
+	ingest := newFakeIngest(1)
+	failMode := true
+	c := newClientWith(rtFunc(func(*http.Request) (*http.Response, error) {
+		if failMode {
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return respJSON(snapshotOK)
+	}))
+	p := NewPoller(c, ingest, nil, []string{"600000"}, time.Second, 0, time.Second, time.Second, 80, false)
+	if err := p.Probe(context.Background()); err == nil {
+		t.Fatal("expected probe error on 503")
+	}
+	failMode = false
+	if err := p.Probe(context.Background()); err != nil {
+		t.Fatalf("expected probe ok after recovery, got %v", err)
+	}
+	if ingest.total() != 0 {
+		t.Fatalf("Probe must not emit ticks into ingest, got %d", ingest.total())
 	}
 }

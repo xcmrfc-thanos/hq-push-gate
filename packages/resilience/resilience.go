@@ -218,9 +218,20 @@ func (b *Breaker) Failures() int {
 	return b.failures
 }
 
-// Do 经熔断器与超时包装执行 fn。
+// Do 经熔断器与异步 goroutine 隔离超时包装执行 fn（兼容不尊重 ctx 的阻塞调用）。
 // 返回 ErrOpen 表示被熔断快速拒绝；返回 ErrTimeout 表示超时失败。
 func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error {
+	return b.do(ctx, false, fn)
+}
+
+// DoSync 经熔断器与同步 context.WithTimeout 快速路径执行 fn，不派生额外 goroutine 与缓冲通道；
+// 适用于原生尊重 ctx 截止时间的下游调用（如 HTTP、SQL、Redis、Kafka）。
+// 返回 ErrOpen 表示被熔断快速拒绝；返回 ErrTimeout 表示超时失败。
+func (b *Breaker) DoSync(ctx context.Context, fn func(context.Context) error) error {
+	return b.do(ctx, true, fn)
+}
+
+func (b *Breaker) do(ctx context.Context, syncPath bool, fn func(context.Context) error) error {
 	start := b.now()
 	var (
 		enteredState State
@@ -245,17 +256,21 @@ func (b *Breaker) Do(ctx context.Context, fn func(context.Context) error) error 
 	}
 	b.mu.Unlock()
 
-	// timeout<=0 时 Call 直接执行 fn，panic 会向上传播；用 defer recover 兜底并转为错误，
-	// 确保后续状态机能正确递减 halfOpenFlight、记录失败，不把熔断器永久锁死在半开态。
 	var err error
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				err = fmt.Errorf("resilience panic: %v", r)
-			}
+	if syncPath {
+		err = CallSync(ctx, b.cfg.Timeout, fn)
+	} else {
+		// timeout<=0 时 Call 直接执行 fn，panic 会向上传播；用 defer recover 兜底并转为错误，
+		// 确保后续状态机能正确递减 halfOpenFlight、记录失败，不把熔断器永久锁死在半开态。
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("resilience panic: %v", r)
+				}
+			}()
+			err = Call(ctx, b.cfg.Timeout, fn)
 		}()
-		err = Call(ctx, b.cfg.Timeout, fn)
-	}()
+	}
 	elapsed := b.now().Sub(start)
 
 	// 调用方主动取消不视为依赖故障：仅归还同代半开探测名额、保持当前状态。

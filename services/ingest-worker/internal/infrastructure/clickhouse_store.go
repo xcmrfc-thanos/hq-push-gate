@@ -153,7 +153,7 @@ func (s *ClickHouseSink[T]) Write(ctx context.Context, rows []T) error {
 		return errors.New("clickhouse unavailable")
 	}
 	ver := uint64(time.Now().UnixMicro())
-	return s.exec.Do(ctx, func(cctx context.Context) error {
+	return s.exec.DoSync(ctx, func(cctx context.Context) error {
 		return s.writeFn(cctx, ck, rows, ver)
 	})
 }

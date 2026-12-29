@@ -31,8 +31,10 @@ type server struct {
 func NewRouter(cfg config.Config, m *obs.Metrics) *gin.Engine {
 	s := &server{
 		collector: application.NewCollector(m),
-		limiter:   infrastructure.NewIPRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst),
-		origins:   make(map[string]struct{}, len(cfg.AllowedOrigins)),
+		limiter: infrastructure.NewIPRateLimiterWithOptions(
+			cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitMaxEntries, cfg.RateLimitIdleTTL,
+		),
+		origins: make(map[string]struct{}, len(cfg.AllowedOrigins)),
 	}
 	for _, o := range cfg.AllowedOrigins {
 		o = strings.TrimSpace(o)

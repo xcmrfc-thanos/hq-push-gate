@@ -43,6 +43,11 @@ func NewClient() *Client {
 	return &Client{http: newHTTPClient(nil)}
 }
 
+// NewClientWithTransport 使用自定义 http.RoundTripper 创建东财客户端（保留白名单重定向检查）。
+func NewClientWithTransport(tr http.RoundTripper) *Client {
+	return &Client{http: newHTTPClient(tr)}
+}
+
 func newHTTPClient(tr http.RoundTripper) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,

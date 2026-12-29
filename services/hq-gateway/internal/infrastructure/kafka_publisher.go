@@ -46,18 +46,18 @@ func (p *KafkaTickPublisher) toProto(t *domain.Tick, traceID string) *hqv1.Tick 
 	}
 }
 
-// PublishTick 发布单条行情到 tick_raw 主题。
+// PublishTick 发布单条行情到 tick_raw 主题（走同步超时快速路径）。
 func (p *KafkaTickPublisher) PublishTick(ctx context.Context, t *domain.Tick) error {
 	traceID := t.TraceId
 	if traceID == "" {
 		traceID = obs.TraceFromCtx(ctx)
 	}
-	return p.exec.Do(ctx, func(cctx context.Context) error {
+	return p.exec.DoSync(ctx, func(cctx context.Context) error {
 		return p.w.PublishProto(cctx, contract.TopicTickRaw, t.Key(), p.toProto(t, traceID))
 	})
 }
 
-// PublishTicks 批量发布多条行情到 tick_raw 主题（单次 Kafka WriteMessages 往返）。
+// PublishTicks 批量发布多条行情到 tick_raw 主题（单次 Kafka WriteMessages 往返，走同步超时快速路径）。
 func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.Tick) error {
 	recs := make([]kafkax.ProtoRecord, 0, len(ticks))
 	ctxTraceID := obs.TraceFromCtx(ctx)
@@ -68,7 +68,7 @@ func (p *KafkaTickPublisher) PublishTicks(ctx context.Context, ticks []*domain.T
 		}
 		recs = append(recs, kafkax.ProtoRecord{Key: t.Key(), Msg: p.toProto(t, traceID)})
 	}
-	return p.exec.Do(ctx, func(cctx context.Context) error {
+	return p.exec.DoSync(ctx, func(cctx context.Context) error {
 		return p.w.PublishProtoBatch(cctx, contract.TopicTickRaw, recs)
 	})
 }

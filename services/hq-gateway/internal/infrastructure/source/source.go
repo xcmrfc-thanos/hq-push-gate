@@ -19,12 +19,11 @@ type Ingest interface {
 	Ingest(ctx context.Context, ticks []*domain.Tick) (int, error)
 }
 
-// MarketSource 定义主动行情源策略接口。
-// Run 阻塞直至 ctx 取消（正常返回 nil）或发生不可自行恢复的错误。
-type MarketSource interface {
-	Name() string
-	Run(ctx context.Context) error
-}
+// MarketSource 为 domain.MarketSource 的类型别名，保持基础设施层与领域层端口完全一致。
+type MarketSource = domain.MarketSource
+
+// Prober 为 domain.Prober 的类型别名，用于主备行情源恢复探活。
+type Prober = domain.Prober
 
 // Factory 定义行情源构造工厂，用于向 Registry 注册具体策略实现。
 type Factory func(cfg config.Config, ingest Ingest, log *slog.Logger) MarketSource
