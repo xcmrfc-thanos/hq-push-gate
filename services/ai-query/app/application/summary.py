@@ -1,8 +1,4 @@
-"""客观盘面总结生成器（docs/14 P2-2）：纯确定性统计计算，零 LLM 幻觉。
-
-基于选股结果行（symbol/name/board/industry/pct/amount）生成结构化摘要与简明中文要点，
-仅做客观数据汇总并附免责声明，不构成任何投资建议。
-"""
+"""Deterministic objective summary builder for stock screening results."""
 from __future__ import annotations
 
 from collections import Counter

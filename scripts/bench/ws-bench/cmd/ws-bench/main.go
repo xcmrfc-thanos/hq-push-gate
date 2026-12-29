@@ -1,4 +1,4 @@
-// ws-bench WS 模拟客户端：批量建立连接、订阅、ACK 告警，验证推送与补拉链路（docs/08 bench 目录）。
+// ws-bench simulates concurrent WebSocket clients subscribing to quotes, klines, and alert ACKs.
 package main
 
 import (
@@ -41,13 +41,13 @@ type alertData struct {
 }
 
 func main() {
-	addr := flag.String("addr", "ws://127.0.0.1:23024/ws", "ws-gateway 地址")
-	users := flag.Int("users", 100, "并发连接数（user id 从 1 开始）")
-	symbols := flag.Int("symbols", 5, "每连接订阅 symbol 数")
-	duration := flag.Duration("duration", 60*time.Second, "运行时长")
-	tokenPrefix := flag.String("token", "dev-token-", "JWT 前缀（联调用）")
-	secret := flag.String("secret", "", "HS256 JWT 密钥（设置后按 uid 签发正式 token，与 ws-gateway JWT_SECRET 对齐）")
-	channels := flag.String("channels", "", "逗号分隔 channels（如 kline@1m,quote@3s；空=纯 quote）")
+	addr := flag.String("addr", "ws://127.0.0.1:23024/ws", "ws-gateway WebSocket URL")
+	users := flag.Int("users", 100, "concurrent client connections")
+	symbols := flag.Int("symbols", 5, "subscribed symbols per connection")
+	duration := flag.Duration("duration", 60*time.Second, "benchmark duration")
+	tokenPrefix := flag.String("token", "dev-token-", "dev token prefix when secret is empty")
+	secret := flag.String("secret", "", "HS256 JWT secret matching ws-gateway")
+	channels := flag.String("channels", "", "comma-separated channels (e.g. kline@1m,quote@3s)")
 	flag.Parse()
 
 	var quotes, alerts, acks, klines, conns int64
@@ -59,12 +59,12 @@ func main() {
 		go func(n int) {
 			defer wg.Done()
 			uid := benchUUID(n)
-			token := *tokenPrefix + uid // 联调前缀 token；正式环境为 JWT
+			token := *tokenPrefix + uid
 			if *secret != "" {
 				token = signJWT(*secret, uid)
 			}
-			u := url.Values{}
-			u.Set("token", token)
+			q := url.Values{}
+			q.Set("token", token)
 			attempt := uint(0)
 			for {
 				select {
@@ -72,12 +72,11 @@ func main() {
 					return
 				default:
 				}
-				c, _, err := websocket.DefaultDialer.Dial(*addr+"?"+u.Encode(), nil)
+				c, _, err := websocket.DefaultDialer.Dial(*addr+"?"+q.Encode(), nil)
 				if err != nil {
-					if attempt == 0 { // 首次失败打印原因，便于诊断
+					if attempt == 0 {
 						log.Printf("dial failed (uid=%s): %v", uid, err)
 					}
-					// 指数退避 1s/2s/...上限 64s，连接成功后归零
 					backoff := time.Duration(1<<min(attempt, 6)) * time.Second
 					select {
 					case <-stop:
@@ -101,20 +100,29 @@ func main() {
 	log.Printf("ws-bench done: conns=%d quotes=%d klines=%d alerts=%d acks=%d", conns, quotes, klines, alerts, acks)
 }
 
-func runConn(c *websocket.Conn, uid string, nSymbols int, channels string, quotes, alerts, acks, klines *int64, stop chan struct{}) {
+func runConn(c *websocket.Conn, uid string, nSymbols int, channels string, quotes, alerts, acks, klines *int64, stop <-chan struct{}) {
 	defer c.Close()
+	connStop := make(chan struct{})
+	defer close(connStop)
+
+	var writeMu sync.Mutex
+	writeJSON := func(payload []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return c.WriteMessage(websocket.TextMessage, payload)
+	}
+
 	subs := make([]string, 0, nSymbols)
 	for i := 0; i < nSymbols; i++ {
-		subs = append(subs, fmt.Sprintf("A_SHARE:%06d", 600000+i)) // 与模拟源标的对齐
+		subs = append(subs, fmt.Sprintf("A_SHARE:%06d", 600000+i))
 	}
 	subMap := map[string]any{"type": "sub", "symbols": subs}
 	if channels != "" {
 		subMap["channels"] = strings.Split(channels, ",")
 	}
 	sub, _ := json.Marshal(subMap)
-	_ = c.WriteMessage(websocket.TextMessage, sub)
+	_ = writeJSON(sub)
 
-	// 心跳
 	go func() {
 		ping, _ := json.Marshal(map[string]string{"type": "ping"})
 		t := time.NewTicker(30 * time.Second)
@@ -123,19 +131,23 @@ func runConn(c *websocket.Conn, uid string, nSymbols int, channels string, quote
 			select {
 			case <-stop:
 				return
+			case <-connStop:
+				return
 			case <-t.C:
-				_ = c.WriteMessage(websocket.TextMessage, ping)
+				if err := writeJSON(ping); err != nil {
+					return
+				}
 			}
 		}
 	}()
 
-	c.SetReadDeadline(time.Now().Add(90 * time.Second))
 	for {
 		select {
 		case <-stop:
 			return
 		default:
 		}
+		_ = c.SetReadDeadline(time.Now().Add(90 * time.Second))
 		_, data, err := c.ReadMessage()
 		if err != nil {
 			log.Printf("read failed (uid=%s): %v", uid, err)
@@ -158,22 +170,20 @@ func runConn(c *websocket.Conn, uid string, nSymbols int, channels string, quote
 			if json.Unmarshal(m.Data, &a) == nil {
 				atomic.AddInt64(alerts, 1)
 				ack, _ := json.Marshal(map[string]string{"type": "ack", "deliveryId": a.DeliveryID})
-				_ = c.WriteMessage(websocket.TextMessage, ack)
+				_ = writeJSON(ack)
 				atomic.AddInt64(acks, 1)
 			}
 		}
-		if rand.Intn(1000) == 0 { // 模拟随机重连
+		if rand.Intn(1000) == 0 {
 			return
 		}
 	}
 }
 
-// benchUUID 生成压测用 UUIDv7 形态标识（仅满足格式与唯一性，不要求真实时间单调）。
 func benchUUID(n int) string {
 	return fmt.Sprintf("01900000-0000-7000-8000-%012x", n)
 }
 
-// signJWT 签发 HS256 token（claims: uid/exp/typ，docs/11 §7.1 契约与 ws-gateway JWTAuth 对齐；stdlib 无新增依赖）。
 func signJWT(secret string, uid string) string {
 	b64 := func(b []byte) string {
 		return base64.RawURLEncoding.EncodeToString(b)

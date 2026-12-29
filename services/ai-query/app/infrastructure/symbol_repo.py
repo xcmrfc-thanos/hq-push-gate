@@ -1,11 +1,4 @@
-"""标的元数据与基本面/板块过滤适配器（symbol_meta V2/V12，只读、best-effort 可降级）。
-
-用途：
-1. lookup()：为选股结果回填股票名称（name）、板块（board/market_board）、行业（industry）、
-   市值（market_cap）、PE/PB、换手率、量比；若 V12 新列尚未迁移则自动回退 V2 查询；
-2. filter_symbols()：根据 ScreenFilters（exclude_st/boards/industries/pe/pb/market_cap/turnover/vol_ratio）
-   执行全参数化 SQL 返回候选标的代码集，用于下推 ClickHouse 裁剪。
-"""
+"""Read-only PostgreSQL repository for ``symbol_meta`` lookup and fundamental filtering."""
 from __future__ import annotations
 
 import logging
@@ -18,7 +11,7 @@ log = logging.getLogger("ai-query.symbol")
 
 
 class FilterBackendUnavailableError(RuntimeError):
-    """显式 filters 需要 PG symbol_meta，但后端不可用/查询失败（禁止静默降级为未过滤）。"""
+    """Raised when explicit filters require ``symbol_meta`` but PostgreSQL is unavailable."""
 
 
 _FUNDAMENTAL_SORTS: dict[str, tuple[str, bool]] = {
@@ -29,12 +22,6 @@ _FUNDAMENTAL_SORTS: dict[str, tuple[str, bool]] = {
     "turnover_desc": ("turnover_rate", True),
     "main_inflow_desc": ("main_net_inflow", True),
     "roe_desc": ("roe", True),
-}
-
-_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
-    "pe_ttm": ("pe_ttm", "pe"),
-    "turnover_rate": ("turnover_rate", "turnover"),
-    "main_net_inflow": ("main_net_inflow", "main_inflow", "main_inflow_min"),
 }
 
 
@@ -51,19 +38,14 @@ def _row_number(value: Any) -> float | None:
 
 
 def sort_rows_by_fundamental(rows: list[dict[str, Any]], sort_by: str) -> list[dict[str, Any]]:
-    """按基本面字段排序（缺失/非数值自动沉底，稳定排序不修改入参）。"""
+    """Sort rows by a canonical fundamental metric, placing missing/non-numeric values last."""
     spec = _FUNDAMENTAL_SORTS.get(sort_by)
     if spec is None:
         raise ValueError(f"unsupported fundamental sort: {sort_by}")
     field, reverse = spec
 
-    def key(row: dict[str, Any]):
-        keys = _FIELD_ALIASES.get(field, (field,))
-        num = None
-        for key_name in keys:
-            num = _row_number(row.get(key_name))
-            if num is not None:
-                break
+    def key(row: dict[str, Any]) -> tuple[int, float]:
+        num = _row_number(row.get(field))
         if num is None:
             return (1, 0.0)
         return (0, -num if reverse else num)
@@ -72,86 +54,61 @@ def sort_rows_by_fundamental(rows: list[dict[str, Any]], sort_by: str) -> list[d
 
 
 def _escape_like(value: str) -> str:
-    """转义 LIKE/ILIKE 通配符（反斜杠优先），防止 %/_ 扩大匹配范围。"""
+    """Escape LIKE/ILIKE wildcards (backslash first) so input cannot broaden matching."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class SymbolMetaRepo:
+    """Repository providing metadata enrichment and fail-closed parameterized filtering."""
+
     sort_rows_by_fundamental = staticmethod(sort_rows_by_fundamental)
 
-    def __init__(self, pool) -> None:
+    def __init__(self, pool: Any) -> None:
         self._pool = pool
 
     async def lookup(self, market: str, symbols: list[str]) -> dict[str, dict[str, Any]]:
+        """Best-effort lookup of display metadata and fundamental attributes."""
         if self._pool is None or not symbols:
             return {}
         unique = list(dict.fromkeys(s for s in symbols if s))
         if not unique:
             return {}
         placeholders = ",".join(["%s"] * len(unique))
-        sql_v2 = (
+        sql = (
             "SELECT symbol, name, COALESCE(board, ''), COALESCE(market_board, ''), "
             "COALESCE(industry, COALESCE(board, '')), is_st, market_cap, pe_ttm, pb, "
             "turnover_rate, volume_ratio, COALESCE(concepts, ''), main_net_inflow, main_inflow_pct, roe "
             f"FROM symbol_meta WHERE market=%s AND symbol IN ({placeholders})"
         )
-        sql_v1 = (
-            "SELECT symbol, name, COALESCE(board, ''), COALESCE(market_board, ''), "
-            "COALESCE(industry, COALESCE(board, '')), is_st, market_cap, pe_ttm, pb, turnover_rate, volume_ratio "
-            f"FROM symbol_meta WHERE market=%s AND symbol IN ({placeholders})"
-        )
         try:
             async with self._pool.connection() as conn, conn.cursor() as cur:
-                try:
-                    await cur.execute(sql_v2, (market, *unique))
-                    rows = await cur.fetchall()
-                    return {
-                        str(r[0]): {
-                            "name": str(r[1] or ""),
-                            "board": str(r[2] or ""),
-                            "market_board": str(r[3] or ""),
-                            "industry": str(r[4] or ""),
-                            "is_st": bool(r[5]),
-                            "market_cap": float(r[6]) if r[6] is not None else None,
-                            "pe_ttm": float(r[7]) if r[7] is not None else None,
-                            "pb": float(r[8]) if r[8] is not None else None,
-                            "turnover_rate": float(r[9]) if r[9] is not None else None,
-                            "volume_ratio": float(r[10]) if r[10] is not None else None,
-                            "concepts": str(r[11] or ""),
-                            "main_net_inflow": float(r[12]) if r[12] is not None else None,
-                            "main_inflow_pct": float(r[13]) if r[13] is not None else None,
-                            "roe": float(r[14]) if r[14] is not None else None,
-                        }
-                        for r in rows
-                    }
-                except Exception:  # noqa: BLE001 PG V2 尚未迁移时平滑回退 V1 查询
-                    await cur.execute(sql_v1, (market, *unique))
-                    rows = await cur.fetchall()
-                    return {
-                        str(r[0]): {
-                            "name": str(r[1] or ""),
-                            "board": str(r[2] or ""),
-                            "market_board": str(r[3] or ""),
-                            "industry": str(r[4] or ""),
-                            "is_st": bool(r[5]),
-                            "market_cap": float(r[6]) if r[6] is not None else None,
-                            "pe_ttm": float(r[7]) if r[7] is not None else None,
-                            "pb": float(r[8]) if r[8] is not None else None,
-                            "turnover_rate": float(r[9]) if r[9] is not None else None,
-                            "volume_ratio": float(r[10]) if r[10] is not None else None,
-                        }
-                        for r in rows
-                    }
-        except Exception as exc:  # noqa: BLE001 best-effort
+                await cur.execute(sql, (market, *unique))
+                rows = await cur.fetchall()
+            return {
+                str(r[0]): {
+                    "name": str(r[1] or ""),
+                    "board": str(r[2] or ""),
+                    "market_board": str(r[3] or ""),
+                    "industry": str(r[4] or ""),
+                    "is_st": bool(r[5]),
+                    "market_cap": float(r[6]) if r[6] is not None else None,
+                    "pe_ttm": float(r[7]) if r[7] is not None else None,
+                    "pb": float(r[8]) if r[8] is not None else None,
+                    "turnover_rate": float(r[9]) if r[9] is not None else None,
+                    "volume_ratio": float(r[10]) if r[10] is not None else None,
+                    "concepts": str(r[11] or ""),
+                    "main_net_inflow": float(r[12]) if r[12] is not None else None,
+                    "main_inflow_pct": float(r[13]) if r[13] is not None else None,
+                    "roe": float(r[14]) if r[14] is not None else None,
+                }
+                for r in rows
+            }
+        except Exception as exc:  # noqa: BLE001 enrichment is best-effort
             log.warning("symbol_meta lookup failed: %s", exc)
             return {}
 
     async def filter_symbols(self, market: str, filters: ScreenFilters | None) -> list[str] | None:
-        """按静态/基本面过滤条件查询候选标的列表；无过滤返回 None（不裁剪）。
-
-        显式非空 filters 时若 PG 未配置或查询失败，必须抛出 FilterBackendUnavailableError，
-        禁止静默返回全市场未过滤结果。
-        """
+        """Filter candidate symbols in PostgreSQL; fails closed when explicit filters cannot run."""
         if filters is None or filters.is_empty():
             return None
         if self._pool is None:
@@ -159,7 +116,7 @@ class SymbolMetaRepo:
         clauses = ["market=%s", "status=1"]
         args: list[Any] = [market]
         if filters.exclude_st:
-            clauses.append("is_st=0")
+            clauses.append("is_st = FALSE")
         if filters.boards:
             ph = ",".join(["%s"] * len(filters.boards))
             clauses.append(f"market_board IN ({ph})")
@@ -176,7 +133,8 @@ class SymbolMetaRepo:
             for concept in filters.concepts:
                 concept_parts.append(
                     "(concepts ILIKE %s ESCAPE '\\' OR industry ILIKE %s ESCAPE '\\' "
-                    "OR board ILIKE %s ESCAPE '\\')")
+                    "OR board ILIKE %s ESCAPE '\\')"
+                )
                 pat = f"%{_escape_like(concept)}%"
                 args.extend([pat, pat, pat])
             clauses.append("(" + " OR ".join(concept_parts) + ")")
@@ -217,6 +175,6 @@ class SymbolMetaRepo:
                 await cur.execute(sql, tuple(args))
                 rows = await cur.fetchall()
             return [str(r[0]) for r in rows]
-        except Exception as exc:  # noqa: BLE001 V12 尚未应用或 DB 故障：fail-closed
+        except Exception as exc:  # noqa: BLE001 fail-closed on explicit filter errors
             log.warning("symbol_meta filter_symbols unavailable: %s", exc)
             raise FilterBackendUnavailableError("symbol filter store unavailable") from exc

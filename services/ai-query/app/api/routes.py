@@ -1,26 +1,40 @@
-"""FastAPI 路由（api 层，docs/04 §6 信封 {code,msg,data}；错误响应带正确 HTTP status，docs/11 §3）。"""
+"""FastAPI public and observability routes for ai-query."""
 from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from ..application.nl2cond import AIQueryService, EXTENDED_SORT_WHITELIST, UnknownCondition
+from ..application.followup import AIChatPrevSummary
+from ..application.nl2cond import EXTENDED_SORT_WHITELIST, AIQueryService, UnknownCondition
 from ..domain.condition import (
-    MAX_AMOUNT, MAX_PCT, MAX_PRICE, MAX_VOLUME, ConditionShapeError, UnknownResult,
-    parse_condition, parse_filters,
+    MAX_AMOUNT,
+    MAX_PCT,
+    MAX_PRICE,
+    MAX_VOLUME,
+    ConditionShapeError,
+    UnknownResult,
+    parse_condition,
+    parse_filters,
 )
-from ..infrastructure.clickhouse import MARKET_WHITELIST, SORT_WHITELIST
+from ..infrastructure.ck_compiler import MARKET_WHITELIST
 from ..infrastructure.llm import LLMError
 from ..infrastructure.symbol_repo import FilterBackendUnavailableError
-from ..infrastructure.trusted_proxy import TrustedProxyConfig, resolve_client_ip
 from ..infrastructure.tracing import current_client_ip
+from ..infrastructure.trusted_proxy import TrustedProxyConfig, resolve_client_ip
 
 router = APIRouter()
+log = logging.getLogger("ai-query.api")
+
+_READY_CHECK_TIMEOUT_S = 2.0
 
 
-def _base_sort_options() -> list[dict]:
+def _sort_options() -> list[dict[str, str]]:
     return [
         {"value": "pct_desc", "label": "涨幅由高到低"},
         {"value": "pct_asc", "label": "跌幅由深到浅"},
@@ -28,11 +42,6 @@ def _base_sort_options() -> list[dict]:
         {"value": "volume_desc", "label": "成交量由高到低"},
         {"value": "last_desc", "label": "股价由高到低"},
         {"value": "last_asc", "label": "股价由低到高"},
-    ]
-
-
-def _extended_sort_options() -> list[dict]:
-    return _base_sort_options() + [
         {"value": "pe_asc", "label": "市盈率由低到高"},
         {"value": "pe_desc", "label": "市盈率由高到低"},
         {"value": "market_cap_desc", "label": "总市值由高到低"},
@@ -46,49 +55,12 @@ def _extended_sort_options() -> list[dict]:
     ]
 
 
-def _extended_query_types() -> list[dict]:
-    """Batch 1 新增 6 类日频/实时条件（20 类白名单补齐）。"""
-    return [
-        {
-            "type": "ABOVE_MA", "label": "站上 N 日均线", "rule_type": "", "scope": "daily",
-            "fields": [{"name": "period", "label": "均线周期(日)", "type": "enum",
-                        "values": ["5", "10", "20", "60"]}],
-        },
-        {
-            "type": "VOL_RATIO_ABOVE", "label": "5日放量(倍)", "rule_type": "", "scope": "daily",
-            "fields": [{"name": "threshold", "label": "量比下限", "type": "float", "gt": 0, "le": MAX_PCT}],
-        },
-        {
-            "type": "AMPLITUDE_ABOVE", "label": "振幅高于(%)", "rule_type": "", "scope": "realtime",
-            "fields": [{"name": "threshold", "label": "振幅下限(%)", "type": "float", "gt": 0, "le": MAX_PCT}],
-        },
-        {
-            "type": "CONSEC_DOWN", "label": "连续下跌天数", "rule_type": "", "scope": "daily",
-            "fields": [{"name": "days", "label": "连跌天数", "type": "float", "ge": 2, "le": 20}],
-        },
-        {
-            "type": "MACD_DEATH", "label": "MACD 死叉", "rule_type": "", "scope": "daily",
-            "fields": [],
-        },
-        {
-            "type": "LIMIT_UP", "label": "涨停", "rule_type": "", "scope": "realtime",
-            "fields": [{"name": "threshold", "label": "涨停阈值(%)", "type": "float",
-                        "gt": 0, "le": MAX_PCT, "default": 9.8, "required": False}],
-        },
-    ]
-
-
-def build_meta(include_extended: bool = False) -> dict:
-    """白名单元数据（meta 驱动前端：表单渲染/排序/订阅映射的单一事实源，ADR-042 §8 / docs/14 P1）。
-
-    rule_type = 订阅转换目标（VOLUME_ABOVE/VOLUME_BELOW/PCT_RANGE/AMOUNT_ABOVE/组合条件 → INDICATOR）。
-    数值边界与 domain 常量同源。默认保持历史 14 类基础元数据兼容；/api/v1/ai/meta 路由
-    使用 include_extended=True 下发全量 20 类条件与 16 种排序（含基本面/指标排序）。
-    """
-    meta = {
+def build_meta() -> dict[str, Any]:
+    """Return canonical metadata for all 20 condition types and 16 sort options."""
+    return {
         "condition_version": 2,
         "groups": {"max_depth": 2, "max_items": 10, "subscribable": True},
-        "sort_options": _extended_sort_options(),
+        "sort_options": _sort_options(),
         "filter_options": {
             "boards": [
                 {"value": "MAIN", "label": "主板"},
@@ -153,11 +125,11 @@ def build_meta(include_extended: bool = False) -> dict:
             },
             {
                 "type": "RSI_BELOW", "label": "RSI 超卖(≤)", "rule_type": "", "scope": "daily",
-                "fields": [{"name": "threshold", "label": "RSI14 上限", "type": "float", "gt": 0, "le": 99}],
+                "fields": [{"name": "threshold", "label": "RSI14 上限", "type": "float", "gt": 0, "lt": 100}],
             },
             {
                 "type": "RSI_ABOVE", "label": "RSI 强势(≥)", "rule_type": "", "scope": "daily",
-                "fields": [{"name": "threshold", "label": "RSI14 下限", "type": "float", "gt": 0, "le": 99}],
+                "fields": [{"name": "threshold", "label": "RSI14 下限", "type": "float", "gt": 0, "lt": 100}],
             },
             {
                 "type": "NEW_HIGH", "label": "创阶段新高", "rule_type": "", "scope": "daily",
@@ -167,11 +139,34 @@ def build_meta(include_extended: bool = False) -> dict:
                 "type": "CONSEC_UP", "label": "连续上涨天数", "rule_type": "", "scope": "daily",
                 "fields": [{"name": "days", "label": "连涨天数", "type": "float", "ge": 2, "le": 20}],
             },
+            {
+                "type": "ABOVE_MA", "label": "站上 N 日均线", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "period", "label": "均线周期(日)", "type": "enum",
+                            "values": ["5", "10", "20", "60"]}],
+            },
+            {
+                "type": "VOL_RATIO_ABOVE", "label": "5日放量(倍)", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "threshold", "label": "量比下限", "type": "float", "gt": 0, "le": MAX_PCT}],
+            },
+            {
+                "type": "AMPLITUDE_ABOVE", "label": "振幅高于(%)", "rule_type": "INDICATOR", "scope": "realtime",
+                "fields": [{"name": "threshold", "label": "振幅下限(%)", "type": "float", "gt": 0, "le": MAX_PCT}],
+            },
+            {
+                "type": "CONSEC_DOWN", "label": "连续下跌天数", "rule_type": "", "scope": "daily",
+                "fields": [{"name": "days", "label": "连跌天数", "type": "float", "ge": 2, "le": 20}],
+            },
+            {
+                "type": "MACD_DEATH", "label": "MACD 死叉", "rule_type": "", "scope": "daily",
+                "fields": [],
+            },
+            {
+                "type": "LIMIT_UP", "label": "涨停", "rule_type": "INDICATOR", "scope": "realtime",
+                "fields": [{"name": "threshold", "label": "涨停阈值(%)", "type": "float",
+                            "gt": 0, "le": MAX_PCT, "default": 9.8, "required": False}],
+            },
         ],
     }
-    if include_extended:
-        meta["query_types"] = meta["query_types"] + _extended_query_types()
-    return meta
 
 
 class ParseReq(BaseModel):
@@ -185,12 +180,36 @@ class QueryReq(BaseModel):
     sort_by: str = Field(default="pct_desc")
 
 
+class ChatReq(BaseModel):
+    q: str = Field(min_length=1, max_length=500)
+    prev_condition: dict[str, Any] | None = None
+    prev_filters: dict[str, Any] | None = None
+    prev_sort_by: str = Field(default="pct_desc")
+    prev_summary: AIChatPrevSummary | None = None
+    market: str = Field(default="A_SHARE")
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class ScreenReq(BaseModel):
+    condition: dict[str, Any]
+    filters: dict[str, Any] | None = None
+    limit: int = Field(default=50, ge=1, le=200)
+    market: str = Field(default="A_SHARE")
+    sort_by: str = Field(default="pct_desc")
+
+
+class PreviewFrequencyReq(BaseModel):
+    condition: dict[str, Any]
+    filters: dict[str, Any] | None = None
+    market: str = Field(default="A_SHARE")
+    days: int = Field(default=30, ge=1, le=120)
+
+
 def get_service(request: Request) -> AIQueryService:
     return request.app.state.svc  # type: ignore[no-any-return]
 
 
 def _client_ip(request: Request) -> str | None:
-    """可信代理口径客户端 IP（docs/13 §二）：仅信任 HQ_TRUSTED_PROXIES 的 XFF，右侧剥离代理链。"""
     ctx_ip = current_client_ip()
     if ctx_ip:
         return ctx_ip
@@ -201,25 +220,63 @@ def _client_ip(request: Request) -> str | None:
     return resolve_client_ip(peer, request.headers.get("x-forwarded-for"), TrustedProxyConfig.from_env())
 
 
+async def _check_dep(coro: Any) -> bool:
+    try:
+        res = await asyncio.wait_for(coro, timeout=_READY_CHECK_TIMEOUT_S)
+        return True if res is None else bool(res)
+    except Exception:  # noqa: BLE001 readiness reports failed dependency status
+        return False
+
+
 @router.get("/healthz")
-async def healthz() -> dict:
+async def healthz() -> dict[str, Any]:
+    """Liveness probe."""
     return {"code": 0, "msg": "ok"}
+
+
+@router.get("/readyz")
+async def readyz(request: Request) -> Response:
+    """Bounded readiness probe checking ClickHouse, Redis, and PostgreSQL when configured."""
+    checks: dict[str, str] = {}
+    ck = getattr(request.app.state, "ck", None)
+    if ck is not None and hasattr(ck, "ping"):
+        checks["clickhouse"] = "ok" if await _check_dep(ck.ping()) else "fail"
+    rdb = getattr(request.app.state, "rdb", None)
+    if rdb is not None:
+        checks["redis"] = "ok" if await _check_dep(rdb.ping()) else "fail"
+    pool = getattr(request.app.state, "pool", None)
+    if pool is not None:
+        async def _pg_ping() -> bool:
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute("SELECT 1")
+                return True
+
+        checks["postgres"] = "ok" if await _check_dep(_pg_ping()) else "fail"
+
+    failed = [name for name, status in checks.items() if status != "ok"]
+    if failed:
+        return JSONResponse(
+            {"code": 50300, "msg": f"not ready: {', '.join(failed)}", "data": {"checks": checks}},
+            status_code=503,
+        )
+    return JSONResponse({"code": 0, "msg": "ok", "data": {"checks": checks}}, status_code=200)
 
 
 @router.get("/metrics")
 async def metrics() -> Response:
+    """Prometheus metrics exposition endpoint."""
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @router.get("/api/v1/ai/meta")
-async def ai_meta() -> dict:
-    """白名单元数据（静态只读，无 LLM 调用；前端表单渲染/订阅映射契约，docs/04 §6）。"""
-    return {"code": 0, "msg": "ok", "data": build_meta(include_extended=True)}
+async def ai_meta() -> dict[str, Any]:
+    """Return canonical screener metadata (20 condition types, 16 sort options)."""
+    return {"code": 0, "msg": "ok", "data": build_meta()}
 
 
 @router.post("/api/v1/ai/parse")
 async def ai_parse(req: ParseReq, request: Request) -> Response:
-    """仅自然语言 → 条件解析（跳过 CK 查询，供前端编排器填充后单次直查，docs/14 P1-1）。"""
+    """Parse natural language into a validated condition without querying ClickHouse."""
     try:
         data = await get_service(request).parse_only(req.q, client_ip=_client_ip(request))
     except UnknownCondition as exc:
@@ -229,22 +286,30 @@ async def ai_parse(req: ParseReq, request: Request) -> Response:
     except LLMError as exc:
         if exc.status == 429:
             return JSONResponse(
-                {"code": 42901, "msg": str(exc)}, status_code=429,
+                {"code": 42901, "msg": str(exc)},
+                status_code=429,
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
+        log.exception("ai_parse llm failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     except FilterBackendUnavailableError:
         return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001
+        log.exception("ai_parse unexpected failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}
 
 
 @router.post("/api/v1/ai/query")
 async def ai_query(req: QueryReq, request: Request) -> Response:
+    """Parse a natural-language query and run a live ClickHouse stock screen."""
     try:
         data = await get_service(request).query(
-            req.q, req.limit, client_ip=_client_ip(request), market=req.market, sort_by=req.sort_by,
+            req.q,
+            req.limit,
+            client_ip=_client_ip(request),
+            market=req.market,
+            sort_by=req.sort_by,
         )
     except UnknownCondition as exc:
         return JSONResponse({"code": 42201, "msg": f"unsupported condition: {exc}"}, status_code=422)
@@ -253,31 +318,23 @@ async def ai_query(req: QueryReq, request: Request) -> Response:
     except LLMError as exc:
         if exc.status == 429:
             return JSONResponse(
-                {"code": 42901, "msg": str(exc)}, status_code=429,
+                {"code": 42901, "msg": str(exc)},
+                status_code=429,
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
+        log.exception("ai_query llm failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     except FilterBackendUnavailableError:
         return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
-    except Exception:  # noqa: BLE001 LLM/CK 上游故障降级为 5xxxx
+    except Exception:  # noqa: BLE001
+        log.exception("ai_query unexpected failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
-    # UNKNOWN 结果（explain/off_topic/unsupported）：HTTP 200 code=0，前端展示 explain
     return {"code": 0, "msg": "ok", "data": data}
-
-
-class ChatReq(BaseModel):
-    q: str = Field(min_length=1, max_length=500)
-    prev_condition: dict | None = None
-    prev_filters: dict | None = None
-    prev_sort_by: str = Field(default="pct_desc")
-    prev_summary: dict | str | None = None
-    market: str = Field(default="A_SHARE")
-    limit: int = Field(default=50, ge=1, le=200)
 
 
 @router.post("/api/v1/ai/chat")
 async def ai_chat(req: ChatReq, request: Request) -> Response:
-    """多轮对话式选股（docs/14 P2-2）：基于上一轮条件/过滤/排序增量编译并输出客观盘面总结。"""
+    """Run a multi-turn conversational stock screening refinement step."""
     try:
         data = await get_service(request).chat(
             req.q,
@@ -296,28 +353,23 @@ async def ai_chat(req: ChatReq, request: Request) -> Response:
     except LLMError as exc:
         if exc.status == 429:
             return JSONResponse(
-                {"code": 42901, "msg": str(exc)}, status_code=429,
+                {"code": 42901, "msg": str(exc)},
+                status_code=429,
                 headers={"Retry-After": str(exc.retry_after or 60)},
             )
+        log.exception("ai_chat llm failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     except FilterBackendUnavailableError:
         return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
     except Exception:  # noqa: BLE001
+        log.exception("ai_chat unexpected failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}
 
 
-class ScreenReq(BaseModel):
-    condition: dict
-    filters: dict | None = None
-    limit: int = Field(default=50, ge=1, le=200)
-    market: str = Field(default="A_SHARE")
-    sort_by: str = Field(default="pct_desc")
-
-
 @router.post("/api/v1/ai/screen")
 async def ai_screen(req: ScreenReq, request: Request) -> Response:
-    """条件直查（B29 + docs/14 P2 编排器与策略雷达执行口）：跳过 LLM 直接筛 CK + 静态过滤 + 盘面总结。"""
+    """Execute a structured condition directly against ClickHouse without invoking an LLM."""
     if req.market not in MARKET_WHITELIST:
         return JSONResponse({"code": 40001, "msg": f"unsupported market: {req.market}"}, status_code=400)
     if req.sort_by not in EXTENDED_SORT_WHITELIST:
@@ -336,27 +388,25 @@ async def ai_screen(req: ScreenReq, request: Request) -> Response:
         return JSONResponse({"code": 40001, "msg": f"invalid filters: {exc}"}, status_code=400)
     try:
         data = await get_service(request).screen(
-            cond, market=req.market, limit=req.limit, sort_by=req.sort_by, filters=filters,
+            cond,
+            market=req.market,
+            limit=req.limit,
+            sort_by=req.sort_by,
+            filters=filters,
         )
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
     except FilterBackendUnavailableError:
         return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
-    except Exception:  # noqa: BLE001 CK 上游故障降级为 5xxxx
+    except Exception:  # noqa: BLE001
+        log.exception("ai_screen unexpected failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}
 
 
-class PreviewFrequencyReq(BaseModel):
-    condition: dict
-    filters: dict | None = None
-    market: str = Field(default="A_SHARE")
-    days: int = Field(default=30, ge=1, le=120)
-
-
 @router.post("/api/v1/ai/preview-frequency")
 async def ai_preview_frequency(req: PreviewFrequencyReq, request: Request) -> Response:
-    """近 N 个交易日命中频次预览（冻结契约：{days, avg_daily, max_daily, min_daily, recent, note?}）。"""
+    """Return daily historical hit-frequency stats for a structured condition."""
     if req.market not in MARKET_WHITELIST:
         return JSONResponse({"code": 40001, "msg": f"unsupported market: {req.market}"}, status_code=400)
     try:
@@ -373,12 +423,16 @@ async def ai_preview_frequency(req: PreviewFrequencyReq, request: Request) -> Re
         return JSONResponse({"code": 40001, "msg": f"invalid filters: {exc}"}, status_code=400)
     try:
         data = await get_service(request).preview_frequency(
-            cond, market=req.market, days=req.days, filters=filters,
+            cond,
+            market=req.market,
+            days=req.days,
+            filters=filters,
         )
     except ValueError as exc:
         return JSONResponse({"code": 40001, "msg": str(exc)}, status_code=400)
     except FilterBackendUnavailableError:
         return JSONResponse({"code": 50311, "msg": "symbol filter store unavailable"}, status_code=503)
-    except Exception:  # noqa: BLE001 CK 上游故障降级为 5xxxx
+    except Exception:  # noqa: BLE001
+        log.exception("ai_preview_frequency unexpected failure")
         return JSONResponse({"code": 50310, "msg": "ai query unavailable"}, status_code=503)
     return {"code": 0, "msg": "ok", "data": data}

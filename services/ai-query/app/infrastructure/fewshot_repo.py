@@ -1,8 +1,6 @@
-"""fewshot_sample 仓库与检索器（B27 数据飞轮，ADR-042 配套）。
+"""PostgreSQL repository and bigram-Jaccard retriever for ``fewshot_sample``.
 
-- 检索默认关键词重合度（字符二元组 Jaccard）；embedding_ref 列为向量库升级预留；
-- 全部方法 best-effort：表未建/DB 不可达静默降级（飞轮失效不影响 NL→条件主链路）；
-- 安全口径：全部参数化查询（%s 占位，禁拼接）；condition_json 仅存白名单规范化 JSON。
+All operations are best-effort so flywheel failures never disrupt the NL-to-condition path.
 """
 from __future__ import annotations
 
@@ -116,10 +114,14 @@ class FewshotRepo:
         try:
             async with self._pool.connection() as conn:
                 async with conn.cursor() as cur:
-                    await cur.execute("UPDATE fewshot_sample SET status = %s WHERE id = %s::uuid",
-                                      (status, sample_id))
-                    self.invalidate()
-                    return True
+                    await cur.execute(
+                        "UPDATE fewshot_sample SET status = %s WHERE id = %s::uuid",
+                        (status, sample_id),
+                    )
+                    updated = bool(cur.rowcount)
+                    if updated:
+                        self.invalidate()
+                    return updated
         except Exception:  # noqa: BLE001
             return False
 
@@ -131,9 +133,12 @@ class FewshotRepo:
                 async with conn.cursor() as cur:
                     await cur.execute(
                         "UPDATE fewshot_sample SET condition_json = %s::jsonb, status = 'PENDING' WHERE id = %s::uuid",
-                        (condition_json, sample_id))
-                    self.invalidate()
-                    return True
+                        (condition_json, sample_id),
+                    )
+                    updated = bool(cur.rowcount)
+                    if updated:
+                        self.invalidate()
+                    return updated
         except Exception:  # noqa: BLE001
             return False
 

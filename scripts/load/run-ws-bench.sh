@@ -4,7 +4,7 @@
 #   scripts/load/run-ws-bench.sh [--addr ws://127.0.0.1:23024/ws] [--users 300] [--symbols 5]
 #                                [--duration 40s] [--secret dev-jwt-secret] [--token dev-token-]
 #                                [--channels "kline@1m,quote@3s"] [--output FILE]
-# 说明：对应 docs/05 S3/S3b；--users 为并发连接数，多实例/多源 IP 需在 K8s 侧按 pod 拆分（见 docs/ops/load-test.md）。
+# 说明：--users 为并发连接数，多实例/多源 IP 需在 K8s 侧按 pod 拆分（见 docs/ops/runbooks/load-test.md）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

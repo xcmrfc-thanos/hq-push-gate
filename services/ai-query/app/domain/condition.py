@@ -1,23 +1,17 @@
-"""白名单条件模型 v2（domain 层，ADR-042：以 docs/10 §11 为权威 schema 的三方对齐版）。
+"""Whitelist condition model (domain layer, docs/architecture/03-data-and-contracts.md).
 
-v2 变更（B25）：
-- 公共叠加字段 once/session/expire_at：None=未指定（dump 时省略，旧 JSON 形态保持兼容），
-  执行端默认语义见 docs/10 §11.0（Flink 实时路径当前未强制，属登记项）；
-- PCT_CHANGE 规范形 = 正幅值 threshold + direction(up/down/both)；解析层接受负数输入并归一化
-  （负值 ≡ direction=down），保证下发的条件永远与 Flink matchPctChange（幅值+方向）语义一致；
-- limit=true（涨跌停预警）要求显式 direction ∈ {up,down}（Flink limit 分支无 both 语义）；
-- ConditionGroup(all/any) 接入 parse_condition：递归深度限 2、单组 1~10 项；
-  组合仅查询侧使用（规则侧扁平，RuleConditions.match 不解释 all/any）。
-
-安全口径不变：LLM 输出必须落在本模块结构内才能进入查询（防提示注入 → SQL 注入的传导）；
-数值字段限 float 且必须有界；查询 SQL 由「类型 → 固片段 + {name:Type} 占位」映射生成，
-用户文本永不进入 SQL。
+Canonical contracts:
+- Common overlay fields ``once`` / ``session`` / ``expire_at`` are omitted when unset.
+- ``PCT_CHANGE`` normalizes negative thresholds into positive magnitude + ``direction="down"``.
+- ``limit=true`` requires an explicit direction (``up`` or ``down``).
+- ``ConditionGroup`` (``all`` / ``any``) allows nesting depth up to 2 and 1..10 items per group.
+- LLM output must parse into these bounded models before reaching SQL compilers.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal, Union
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -32,7 +26,7 @@ Session = Literal["open", "close", "all"]
 
 
 class _Overlay(BaseModel):
-    """公共叠加字段（docs/10 §11.0，所有类型可叠加；None=未指定，下游按默认执行）。"""
+    """Common optional overlay fields applicable to any condition type."""
 
     once: bool | None = None
     session: Session | None = None
@@ -78,7 +72,7 @@ class PctChange(_Overlay):
         return v
 
     @model_validator(mode="after")
-    def _canonicalize(self) -> "PctChange":
+    def _canonicalize(self) -> PctChange:
         # 负值 ≡ 跌幅别名：归一化为正幅值 + direction=down（与 Flink 幅值+方向语义对齐）
         if self.threshold < 0:
             if self.direction == "up":
@@ -93,7 +87,7 @@ class PctChange(_Overlay):
 class VolumeAbove(_Overlay):
     type: Literal["VOLUME_ABOVE"] = "VOLUME_ABOVE"
     threshold: float = Field(gt=0, le=MAX_VOLUME)
-    # 规则侧映射（B26 订阅转换用）：ruleType=INDICATOR, condition={"indicator":"VOLUME","op":">","value":threshold}
+    # Rule mapping: ruleType=INDICATOR, condition={"indicator":"VOLUME","op":">","value":threshold}
 
 
 class VolumeBelow(_Overlay):
@@ -108,7 +102,7 @@ class PctRange(_Overlay):
     direction: Direction | None = None
 
     @model_validator(mode="after")
-    def _check_range(self) -> "PctRange":
+    def _check_range(self) -> PctRange:
         if self.low_pct >= self.high_pct:
             raise ValueError("low_pct must be less than high_pct")
         return self
@@ -119,7 +113,7 @@ class AmountAbove(_Overlay):
     threshold: float = Field(gt=0, le=MAX_AMOUNT)
 
 
-# ---- Phase 2（docs/14 P2-2）：日频技术指标/形态白名单条件（查询侧，关联 stock_daily_indicator） ----
+# Daily technical indicator / pattern conditions (backed by stock_daily_indicator)
 
 class MaBull(_Overlay):
     """均线多头排列（MA5 > MA10 > MA20 且收盘站上 MA5）。"""
@@ -208,7 +202,7 @@ BoardCode = Literal["MAIN", "CHINEXT", "STAR", "BSE"]
 
 
 class ScreenFilters(BaseModel):
-    """静态/基本面/板块/资金流/概念过滤白名单（docs/14 P2-2 + PG V2；作用于 symbol_meta，全参数化绑定）。"""
+    """Parameterized static, fundamental, board, concept, and fund-flow filters."""
 
     exclude_st: bool | None = None
     boards: list[BoardCode] | None = Field(default=None, max_length=4)
@@ -282,11 +276,11 @@ class ConditionShapeError(ValueError):
     """条件结构畸形（如组合组元素不是 JSON 对象）：属于客户端输入错误（400）。"""
 
 
-Condition = Union[
-    PriceAbove, PriceBelow, PriceRange, PctChange, VolumeAbove, VolumeBelow, PctRange, AmountAbove,
-    MaBull, MacdGolden, RsiBelow, RsiAbove, NewHigh, ConsecUp,
-    AboveMa, VolRatioAbove, AmplitudeAbove, ConsecDown, MacdDeath, LimitUp,
-]
+Condition = (
+    PriceAbove | PriceBelow | PriceRange | PctChange | VolumeAbove | VolumeBelow | PctRange | AmountAbove
+    | MaBull | MacdGolden | RsiBelow | RsiAbove | NewHigh | ConsecUp
+    | AboveMa | VolRatioAbove | AmplitudeAbove | ConsecDown | MacdDeath | LimitUp
+)
 
 _DAILY_INDICATOR_TYPES = frozenset({
     "MA_BULL", "MACD_GOLDEN", "RSI_BELOW", "RSI_ABOVE", "NEW_HIGH", "CONSEC_UP",
@@ -297,11 +291,11 @@ _DAILY_INDICATOR_TYPES = frozenset({
 class ConditionGroup(BaseModel):
     """组合条件树：all/any 二选一；子项为叶子或再嵌一层组合（深度限制在 parse_condition 强制）。"""
 
-    all: list["ConditionNode"] | None = None
-    any: list["ConditionNode"] | None = None  # noqa: PIE796
+    all: list[ConditionNode] | None = None
+    any: list[ConditionNode] | None = None  # noqa: PIE796
 
 
-ConditionNode = Union[Condition, ConditionGroup]
+ConditionNode = Condition | ConditionGroup
 ConditionGroup.model_rebuild()
 
 _LEAF_MODELS = {
@@ -336,7 +330,15 @@ def has_indicator_condition(cond: ConditionNode) -> bool:
     return cond.type in _DAILY_INDICATOR_TYPES
 
 
-def parse_condition(raw: str | dict) -> "Condition | ConditionGroup | UnknownResult":
+def has_amplitude_condition(cond: ConditionNode) -> bool:
+    """Return True if ``AMPLITUDE_ABOVE`` appears anywhere inside ``cond``."""
+    if isinstance(cond, ConditionGroup):
+        children = cond.all if cond.all is not None else (cond.any or [])
+        return any(has_amplitude_condition(c) for c in children)
+    return isinstance(cond, AmplitudeAbove)
+
+
+def parse_condition(raw: str | dict) -> Condition | ConditionGroup | UnknownResult:
     """解析并校验 LLM 输出；UNKNOWN 返回 UnknownResult（不进查询），其余越界抛 ValueError。"""
     if isinstance(raw, str):
         raw = _extract_json(raw)
@@ -345,7 +347,7 @@ def parse_condition(raw: str | dict) -> "Condition | ConditionGroup | UnknownRes
     return _parse_node(raw, depth=1)
 
 
-def _parse_node(raw: dict, depth: int) -> "Condition | ConditionGroup | UnknownResult":
+def _parse_node(raw: dict, depth: int) -> Condition | ConditionGroup | UnknownResult:
     if not isinstance(raw, dict):
         raise ConditionShapeError("group element must be a JSON object")
     if "type" in raw and ("all" in raw or "any" in raw):
@@ -366,7 +368,7 @@ def _parse_node(raw: dict, depth: int) -> "Condition | ConditionGroup | UnknownR
     raise ValueError("condition must contain 'type' or 'all'/'any'")
 
 
-def _parse_leaf(raw: dict) -> "Condition | UnknownResult":
+def _parse_leaf(raw: dict) -> Condition | UnknownResult:
     ctype = raw.get("type")
     if ctype == "UNKNOWN":
         mode = raw.get("mode", "unsupported")
@@ -382,11 +384,11 @@ def _parse_leaf(raw: dict) -> "Condition | UnknownResult":
 
 
 def cache_key(question: str) -> str:
-    """aicond:v2:{sha256(question)}（v2：schema 对齐后与 v1 语义隔离，ADR-042）。"""
+    """Return the canonical Redis cache key for a natural-language question."""
     return "aicond:v2:" + hashlib.sha256(question.strip().encode("utf-8")).hexdigest()
 
 
-def to_json(cond: "Condition | ConditionGroup") -> str:
+def to_json(cond: Condition | ConditionGroup) -> str:
     return cond.model_dump_json(exclude_none=True)
 
 

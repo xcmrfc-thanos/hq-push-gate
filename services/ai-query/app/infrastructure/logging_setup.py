@@ -1,16 +1,11 @@
-"""ai-query 结构化 JSON 日志（含 trace_id/span_id 与业务上下文字段）。
-
-- 输出单行 JSON 到 stdout：ts/level/logger/msg/trace_id/span_id + extra 字段 + exc；
-- trace_id/span_id 来自 tracing.contextvars，中间件/span 自动注入，无需逐处传参；
-- 单测通过 `JsonFormatter` 直接校验输出；生产启动调用 `configure_logging()`。
-"""
+"""Structured JSON logging for ai-query with automatic trace and span context."""
 from __future__ import annotations
 
 import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from .tracing import current_span_id, current_trace_id
@@ -30,7 +25,7 @@ class JsonFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
-            "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "ts": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "level": record.levelname,
             "service": self.service,
             "logger": record.name,
@@ -75,5 +70,5 @@ def configure_logging(level: int | str | None = None, service: str = "ai-query",
     root.setLevel(log_level)
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter(service))
-    setattr(handler, "_ai_json", True)
+    handler._ai_json = True
     root.handlers[:] = [handler]

@@ -1,0 +1,6 @@
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+httpx==0.29.0
+confluent-kafka==2.10.0
+baostock==0.8.9
+cryptography==51.0.1

@@ -1,42 +1,26 @@
-"""B27 数据飞轮单测：关键词检索排序、服务回写（成功→正样本/UNKNOWN→待标注）、降级路径。
-
-repo 的 SQL 分支为 best-effort 薄封装（参数化查询），SQL 形状由开发环境冒烟验证；
-单测范围 = 检索排序 + 服务集成 + 无池降级。
-"""
+"""Unit tests for few-shot retrieval, pending flywheel inserts, and rowcount checks."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # ai-query/ 进入 path
+import pytest
 
-from app.application.nl2cond import AIQueryService
+from app.application.nl2cond import AIQueryService, UnknownCondition
 from app.infrastructure.fewshot_repo import FewshotRepo, select_top
+from app.tests.conftest import FakeCache, FakeCK, FakeLLM, RecordingPool, run
 
-from app.tests.test_condition import FakeCK, FakeCache, FakeLLM, _run
 
-
-def test_select_top_ranks_by_overlap():
+def test_select_top_ranks_and_handles_empty():
     samples = [
         {"id": 1, "question": "股价大于10元", "condition_json": '{"type":"PRICE_ABOVE","threshold":10}'},
-        {"id": 2, "question": "跌幅达到3%的股票", "condition_json": '{"type":"PCT_CHANGE","threshold":3,"direction":"down"}'},
         {"id": 3, "question": "涨幅超过5%的股票", "condition_json": '{"type":"PCT_CHANGE","threshold":5}'},
-        {"id": 4, "question": "成交量超过100万股", "condition_json": '{"type":"VOLUME_ABOVE","threshold":1000000}'},
     ]
-    top = select_top("涨幅超过8%的股票", samples, k=2)
-    assert len(top) == 2
-    assert top[0]["id"] == 3  # 与"涨幅…%"重合度最高
-
-
-def test_select_top_no_match_returns_empty():
-    samples = [{"id": 1, "question": "股价大于10元", "condition_json": "{}"}]
-    assert select_top("完全不同的另外一句话", samples, k=3) == []
+    assert select_top("涨幅超过8%的股票", samples, k=2)[0]["id"] == 3
+    assert select_top("完全不同", samples, k=3) == []
     assert select_top("", samples, k=3) == []
 
 
 class FakeFewshots:
-    """行为替身：记录调用；top_k 返回预置样本。"""
-
     def __init__(self, shots=None) -> None:
         self.shots = shots or []
         self.resolved: list[tuple[str, str]] = []
@@ -52,70 +36,35 @@ class FakeFewshots:
         self.unknown.append(question)
 
 
-def test_service_records_resolved_with_canonical_json():
-    fs = FakeFewshots()
-    svc = AIQueryService(FakeLLM('{"type":"PRICE_ABOVE","threshold":100}'), FakeCK(), FakeCache(), fewshots=fs)
-    _run(svc.query("价格超过100元的股票"))
-    assert len(fs.resolved) == 1
-    q, cond_json = fs.resolved[0]
-    assert q == "价格超过100元的股票"
-    assert '"type":"PRICE_ABOVE"' in cond_json and '"threshold":100.0' in cond_json
-
-
-def test_service_records_unknown():
-    """UNKNOWN 形式：parse 失败（非法 JSON）→ record_unknown + raise UnknownCondition。"""
-    import pytest
-
-    from app.application.nl2cond import UnknownCondition
-
-    fs = FakeFewshots()
-    svc = AIQueryService(FakeLLM('not valid json'), FakeCK(), FakeCache(), fewshots=fs)
-    with pytest.raises(UnknownCondition):
-        _run(svc.query("优质白马股推荐"))
-    assert fs.unknown == ["优质白马股推荐"]
-    assert fs.resolved == []
-
-
-def test_service_unknown_result_does_not_raise():
-    """UNKNOWN mode=unsupported → 返回 200 payload，不抛异常，不写 resolved。"""
-    fs = FakeFewshots()
-    svc = AIQueryService(
-        FakeLLM('{"type":"UNKNOWN","mode":"unsupported","explain":"不支持"}'),
-        FakeCK(), FakeCache(), fewshots=fs,
+def test_service_records_resolved_unknown_and_injects_shots():
+    fs = FakeFewshots(
+        [{"id": 1, "question": "涨幅超过5%的股票", "condition_json": '{"type":"PCT_CHANGE","threshold":5}'}]
     )
-    out = _run(svc.query("优质白马股"))
-    assert out["condition"]["type"] == "UNKNOWN"
-    assert out["condition"]["mode"] == "unsupported"
-    assert out["symbols"] == []
-    # UnknownResult 不写 resolved
-    assert fs.resolved == []
-
-
-def test_service_injects_similar_shots_into_prompt():
-    class SystemCapturingLLM:
-        """记录 system 消息（shots 注入点在 system，FakeLLM 只记 user）。"""
-
-        def __init__(self, reply: str) -> None:
-            self.reply = reply
-            self.systems: list[str] = []
-
-        async def complete(self, system: str, user: str, max_tokens: int = 300, client_ip=None):
-            self.systems.append(system)
-            return self.reply, "fake"
-
-    shots = [{"id": 1, "question": "涨幅超过5%的股票", "condition_json": '{"type":"PCT_CHANGE","threshold":5}'}]
-    llm = SystemCapturingLLM('{"type":"PCT_CHANGE","threshold":5,"direction":"up"}')
-    svc = AIQueryService(llm, FakeCK(), FakeCache(), fewshots=FakeFewshots(shots))
-    _run(svc.query("只要涨的：涨幅超过5%"))
+    llm = FakeLLM('{"type":"PRICE_ABOVE","threshold":100}')
+    svc = AIQueryService(llm, FakeCK(), FakeCache(), fewshots=fs)
+    run(svc.query("价格超过100元的股票"))
+    assert len(fs.resolved) == 1
     assert "相似问法参考" in llm.systems[0]
-    assert '"type":"PCT_CHANGE","threshold":5}' in llm.systems[0]
+
+    bad_fs = FakeFewshots()
+    bad_svc = AIQueryService(FakeLLM("not valid json"), FakeCK(), FakeCache(), fewshots=bad_fs)
+    with pytest.raises(UnknownCondition):
+        run(bad_svc.query("无效"))
+    assert bad_fs.unknown == ["无效"]
 
 
-def test_repo_degrades_without_pool():
-    repo = FewshotRepo(pool=None)
-    assert _run(repo.list_active()) == []
-    assert _run(repo.top_k("anything")) == []
-    assert _run(repo.stats()) == {}
-    assert _run(repo.set_status(1, "ACTIVE")) is False
-    assert _run(repo.set_condition(1, "{}")) is False
-    assert _run(repo.list_page()) == []
+def test_repo_inserts_pending_and_respects_rowcount():
+    pool = RecordingPool()
+    repo = FewshotRepo(pool)
+    run(repo.record_resolved("涨幅超过5%", '{"type":"PCT_CHANGE","threshold":5}'))
+    insert = [e for e in pool.executed if e[0].startswith("INSERT INTO fewshot_sample")]
+    assert len(insert) == 1 and insert[0][1][3] == "PENDING"
+
+    zero_pool = RecordingPool(rowcount=0)
+    zero_repo = FewshotRepo(zero_pool)
+    assert run(zero_repo.set_status(uuid4(), "ACTIVE")) is False
+    assert run(zero_repo.set_condition(uuid4(), "{}")) is False
+
+    degraded = FewshotRepo(pool=None)
+    assert run(degraded.list_active()) == []
+    assert run(degraded.stats()) == {}

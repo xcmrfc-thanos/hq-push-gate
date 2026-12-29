@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""NL2Condition 回归 runner（docs/12 B20；branch-queue B5 回归集修复）：
-读取 scripts/daily/regression_set.json，逐条用真实 LLM 解析并比对白名单条件。
+"""NL2Condition regression runner executing ``scripts/daily/regression_set.json`` against a live LLM.
 
-用法：HQ_MASTER_KEYS=... py -3 scripts/daily/run_regression.py [--channel-env] [--verbose]
-默认走 DB 渠道（llm_provider/llm_model）；--channel-env 走 env 单渠道（LLM_*）调试。
-退出码：0=全部通过，1=存在失败。零通过阈值可经 LLM_MIN_ACCEPT 调整（默认 0.85）。
+Usage:
+  HQ_MASTER_KEYS=... python3 scripts/daily/run_regression.py [--channel-env] [--verbose]
+Exit code: 0 if acceptance rate >= ``LLM_MIN_ACCEPT`` (default 0.85), else 1.
 """
 from __future__ import annotations
 
@@ -14,25 +13,33 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
+
+import httpx
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT / "services" / "ai-query"))
 
 from app.application.nl2cond import SYSTEM_PROMPT, UnknownCondition  # noqa: E402
-from app.domain.condition import parse_condition, to_json  # noqa: E402
-from app.infrastructure.llm import channel_from_env, complete_once  # noqa: E402
-from app.infrastructure.llm_gateway import ChannelState, GatewayConfig, LLMGateway, Quota  # noqa: E402
+from app.domain.condition import UnknownResult, parse_condition, to_json  # noqa: E402
+from app.infrastructure.llm_gateway import (  # noqa: E402
+    CircuitBreakerState,
+    DailyQuotaLimiter,
+    GatewayConfig,
+    LLMGateway,
+)
 from app.infrastructure.llm_repo import ChannelRepo  # noqa: E402
 from app.infrastructure.secrets import load_keys  # noqa: E402
 
 MIN_ACCEPT = float(os.environ.get("LLM_MIN_ACCEPT", "0.85"))
 
 
-async def _open_channels(use_env: bool) -> tuple[ChannelRepo, object | None]:
+async def _open_channels(use_env: bool) -> tuple[ChannelRepo, Any]:
     if use_env:
         return ChannelRepo(pool=None, env=os.environ), None
-    from psycopg_pool import AsyncConnectionPool
     from app.main import _pg_conninfo
+    from psycopg_pool import AsyncConnectionPool
+
     conninfo = _pg_conninfo()
     if not conninfo:
         return ChannelRepo(pool=None), None
@@ -43,32 +50,45 @@ async def _open_channels(use_env: bool) -> tuple[ChannelRepo, object | None]:
     return ChannelRepo(pool), pool
 
 
-async def run(use_env: bool, verbose: bool) -> tuple[list, float]:
+def evaluate_case_output(raw_text: str) -> dict[str, Any] | None:
+    """Parse LLM output into a canonical condition dict, returning ``None`` for ``UnknownResult``."""
+    try:
+        cond = parse_condition(raw_text)
+    except (UnknownCondition, ValueError):
+        return None
+    if isinstance(cond, UnknownResult):
+        return None
+    return json.loads(to_json(cond))  # type: ignore[no-any-return]
+
+
+async def run(use_env: bool, verbose: bool) -> tuple[list[dict[str, Any]], float]:
     data_path = _REPO_ROOT / "scripts" / "daily" / "regression_set.json"
     cases = json.loads(data_path.read_text(encoding="utf-8"))
 
     repo, pool = await _open_channels(use_env)
-    http = __import__("httpx").AsyncClient(timeout=30.0)
-    gw = LLMGateway(repo, http, ChannelState(None), Quota(None, 0, 0),
-                    GatewayConfig(max_attempts=3))
-    results: list[dict] = []
+    http = httpx.AsyncClient(timeout=30.0)
+    gw = LLMGateway(
+        repo,
+        http,
+        CircuitBreakerState(None),
+        DailyQuotaLimiter(None, 0, 0),
+        GatewayConfig(max_attempts=3),
+    )
+    results: list[dict[str, Any]] = []
     try:
         for c in cases:
             q = c["question"]
             try:
-                text, channel = await gw.complete(SYSTEM_PROMPT, q)
-                cond = parse_condition(text)
-                got = json.loads(to_json(cond))
-            except (UnknownCondition, ValueError):
-                got = None
-            except Exception as exc:  # noqa: BLE001 上游故障按失败计（不影响跑完）
+                text, _channel = await gw.complete(SYSTEM_PROMPT, q)
+                got = evaluate_case_output(text)
+            except Exception as exc:  # noqa: BLE001 record upstream error and continue
                 results.append({"question": q, "error": str(exc)})
                 continue
             exp = c.get("expected")
             ok = got == exp
             results.append({"question": q, "expected": exp, "got": got, "ok": ok})
             if verbose:
-                print(("✅" if ok else "❌"), q, "->", got)
+                print(("PASS" if ok else "FAIL"), q, "->", got)
     finally:
         await http.aclose()
         if pool is not None:
@@ -79,24 +99,25 @@ async def run(use_env: bool, verbose: bool) -> tuple[list, float]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--channel-env", action="store_true", help="走 env 单渠道（LLM_*），默认 DB 渠道")
+    ap = argparse.ArgumentParser(description="Run NL2Condition regression suite.")
+    ap.add_argument("--channel-env", action="store_true", help="Use LLM_* env fallback channel")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
     if not args.channel_env:
-        load_keys()  # DB 渠道解密必须
+        load_keys()
     results, rate = asyncio.run(run(args.channel_env, args.verbose))
 
-    print("\n== NL2Condition 回归汇总 ==")
+    print("\n== NL2Condition regression summary ==")
     for r in results:
         if r.get("error"):
-            print("⚠️", r["question"], "上游错误:", r["error"])
+            print("ERROR", r["question"], r["error"])
         elif not r["ok"]:
-            print("❌", r["question"], "期望", r["expected"], "实际", r["got"])
-    print(f"通过率 {rate:.0%}（{sum(1 for r in results if r.get('ok'))}/{len(results)}，阈值 {MIN_ACCEPT:.0%}）")
+            print("FAIL", r["question"], "expected", r["expected"], "got", r["got"])
+    passed = sum(1 for r in results if r.get("ok"))
+    print(f"pass_rate={rate:.0%} ({passed}/{len(results)}, threshold={MIN_ACCEPT:.0%})")
     return 0 if rate >= MIN_ACCEPT else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -1,49 +1,54 @@
-"""LLM 传输层：OpenAI 兼容 chat/completions 单发（docs/12 B16-A2）。
-
-上层 LLMGateway（llm_gateway.py）负责多渠道加权轮询/冷却熔断/日配额/预热；
-本模块只负责"对单个渠道发一次请求"，以及 PostgreSQL 无渠道/不可达时的 env 单渠道回退。
-保留仓库根 .env 的 LLM_* 键加载（os.environ 优先，K8s Secret 注入不经 .env）。
-"""
+"""OpenAI-compatible LLM transport layer (single-channel completion via os.environ)."""
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from typing import Any
 
 import httpx
 
-from .tracing import current_trace_id, current_traceparent
+from .tracing import current_traceparent
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
-
-DEFAULT_USER_AGENT = "claude-cli/2.0.14 (external, cli)"
+DEFAULT_USER_AGENT = "hq-push-gate/1.0.0"
 
 
-def load_env() -> dict[str, str]:
-    """解析仓库根 .env（仅 LLM_* 键；# 注释行忽略）。
+@dataclass(frozen=True)
+class Settings:
+    """Environment-only LLM settings (no ``.env`` file loading in containers)."""
 
-    环境变量始终优先（K8s envFrom/Secret 注入的容器环境没有 .env 文件）。
-    """
-    out: dict[str, str] = {}
-    path = _REPO_ROOT / ".env"
-    if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, _, v = line.partition("=")
-            k, v = k.strip(), v.strip().strip('"')
-            if k.startswith("LLM_"):
-                out.setdefault(k, v)
-    for k, v in os.environ.items():
-        if k.startswith("LLM_") and v.strip():
-            out[k] = v
-    return out
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    provider: str = ""
+    user_agent: str = DEFAULT_USER_AGENT
+    thinking: bool | None = None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
+        src = env if env is not None else os.environ
+        provider = (src.get("LLM_PROVIDER") or "").strip()
+        thinking: bool | None = None
+        if provider == "ark":
+            thinking = (src.get("LLM_THINKING") or "true").strip().lower() != "false"
+        return cls(
+            base_url=(src.get("LLM_BASE_URL") or "").strip().rstrip("/"),
+            api_key=(src.get("LLM_API_KEY") or "").strip(),
+            model=(src.get("LLM_MODEL") or "").strip(),
+            provider=provider,
+            user_agent=(src.get("LLM_USER_AGENT") or DEFAULT_USER_AGENT).strip() or DEFAULT_USER_AGENT,
+            thinking=thinking,
+        )
+
+
+def llm_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return all non-empty ``LLM_*`` variables from the environment."""
+    src = env if env is not None else os.environ
+    return {k: v for k, v in src.items() if k.startswith("LLM_") and v.strip()}
 
 
 class LLMError(RuntimeError):
-    """LLM 调用失败（网络/上游/空响应）。status>0 表示拿到了上游 HTTP 状态码。
-    retry_after>0 时 HTTP 429 响应下发 Retry-After 头（docs/11 §3）。"""
+    """Raised on LLM network, upstream, or malformed response failures."""
 
     def __init__(self, msg: str, status: int = 0, retry_after: int = 0) -> None:
         super().__init__(msg)
@@ -53,39 +58,32 @@ class LLMError(RuntimeError):
 
 @dataclass
 class Channel:
-    """轮询渠道 = provider×model（llm_model 行 + 关联 llm_provider 解密凭据）。"""
+    """Resolved LLM routing channel (provider x model)."""
 
-    model_db_id: str            # llm_model.id（UUIDv7 字符串），熔断/配额键（env 回退渠道恒为 "env"）
-    name: str                   # 展示名 provider/model_id 或 env:provider
+    model_db_id: str
+    name: str
     base_url: str
     api_key: str
     model_id: str
     weight: int = 1
     user_agent: str = DEFAULT_USER_AGENT
-    thinking: bool | None = None    # 火山方舟思考开关；None=不传该字段
+    thinking: bool | None = None
     max_tokens_cap: int = 2048
 
 
-def channel_from_env(env: dict[str, str] | None = None) -> Channel | None:
-    """env 单渠道回退（兼容现网 .env/K8s Secret 部署；未配置返回 None）。"""
-    cfg = env or load_env()
-    base_url = cfg.get("LLM_BASE_URL", "").strip().rstrip("/")
-    api_key = cfg.get("LLM_API_KEY", "").strip()
-    model = cfg.get("LLM_MODEL", "").strip()
-    if not (base_url and api_key and model):
+def channel_from_env(env: Mapping[str, str] | None = None) -> Channel | None:
+    """Build a fallback single channel from ``LLM_*`` environment variables."""
+    cfg = Settings.from_env(env)
+    if not (cfg.base_url and cfg.api_key and cfg.model):
         return None
-    provider = cfg.get("LLM_PROVIDER", "")
-    thinking: bool | None = None
-    if provider == "ark":
-        thinking = cfg.get("LLM_THINKING", "true").lower() != "false"
     return Channel(
         model_db_id="env",
-        name=f"env:{provider or 'default'}",
-        base_url=base_url,
-        api_key=api_key,
-        model_id=model,
-        user_agent=cfg.get("LLM_USER_AGENT", DEFAULT_USER_AGENT),
-        thinking=thinking,
+        name=f"env:{cfg.provider or 'default'}",
+        base_url=cfg.base_url,
+        api_key=cfg.api_key,
+        model_id=cfg.model,
+        user_agent=cfg.user_agent,
+        thinking=cfg.thinking,
     )
 
 
@@ -96,8 +94,8 @@ async def complete_once(
     user: str,
     max_tokens: int = 300,
 ) -> str:
-    """对单渠道发一次 chat/completions，返回 content；失败抛 LLMError（带上游状态码）。"""
-    body: dict = {
+    """Send a single chat/completions request and propagate W3C ``traceparent``."""
+    body: dict[str, Any] = {
         "model": ch.model_id,
         "messages": [
             {"role": "system", "content": system},
@@ -106,15 +104,12 @@ async def complete_once(
         "max_tokens": max(16, min(max_tokens, ch.max_tokens_cap)),
         "temperature": 0,
     }
-    if ch.thinking is not None:  # 火山方舟思考开关；Coding Plan 端点按编码工具 UA 放行
+    if ch.thinking is not None:
         body["thinking"] = {"type": "enabled" if ch.thinking else "disabled"}
     headers = {"Authorization": f"Bearer {ch.api_key}", "User-Agent": ch.user_agent}
-    trace_id = current_trace_id()
-    if trace_id:
-        headers["X-Trace-Id"] = trace_id
-        traceparent = current_traceparent()
-        if traceparent:
-            headers["traceparent"] = traceparent
+    traceparent = current_traceparent()
+    if traceparent:
+        headers["traceparent"] = traceparent
     try:
         resp = await http.post(
             f"{ch.base_url}/chat/completions",
@@ -124,15 +119,21 @@ async def complete_once(
     except httpx.HTTPError as exc:
         raise LLMError(f"llm transport error: {exc}") from exc
     if resp.status_code != 200:
-        raise LLMError(f"llm upstream {resp.status_code}: {resp.text[:200]}", status=resp.status_code)
+        raise LLMError(
+            f"llm upstream {resp.status_code}: {resp.text[:200]}",
+            status=resp.status_code,
+        )
     try:
         data = resp.json()
-    except ValueError as exc:  # json.JSONDecodeError 是 ValueError 子类
-        raise LLMError(f"invalid llm response json: {resp.text[:200]}", status=resp.status_code) from exc
+    except ValueError as exc:
+        raise LLMError(
+            f"invalid llm response json: {resp.text[:200]}",
+            status=resp.status_code,
+        ) from exc
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise LLMError(f"bad llm response shape: {data}") from exc
     if not content:
         raise LLMError("empty llm content")
-    return content
+    return str(content)

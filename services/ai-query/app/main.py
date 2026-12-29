@@ -1,48 +1,51 @@
-"""ai-query 进程入口：NL2Condition 自然语言筛选（docs/04 §6 / docs/09 §5.1 Branch 5；B16-A2 lifespan 化）。
+"""ai-query FastAPI entrypoint for natural-language stock screening.
 
-启动：py -3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041（工作目录 ai-query/）
-
-装配链（全部可降级，见各模块回退链）：
-- PostgreSQL（HQ_PG_* 配齐才建池）：llm_provider/llm_model/fewshot_sample/symbol_meta 数据源；未配或不可达 → LLM_* env 单渠道
-- Redis（HQ_REDIS_URL）：熔断态/日配额/条件缓存；不可用 → 进程内兜底
-- LLM 预热：启动 + 每 60s GET {base_url}/models 建 TLS 连接入池
+Run: ``python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041`` (cwd: ``services/ai-query``).
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import os
-import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from typing import Any
 
 import httpx
 import redis.asyncio as aioredis
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg.conninfo import make_conninfo
 from psycopg_pool import AsyncConnectionPool
 
-from .api.internal import router as internal_router
 from .api.internal import fewshot_router
+from .api.internal import router as internal_router
 from .api.routes import router
 from .application.nl2cond import AIQueryService
 from .infrastructure.clickhouse import ClickHouseReader
 from .infrastructure.fewshot_repo import FewshotRepo
-from .infrastructure.llm_gateway import ChannelState, GatewayConfig, LLMGateway, Quota
+from .infrastructure.llm_gateway import (
+    CircuitBreakerState,
+    DailyQuotaLimiter,
+    GatewayConfig,
+    LLMGateway,
+)
 from .infrastructure.llm_repo import ChannelRepo
 from .infrastructure.logging_setup import configure_logging
 from .infrastructure.redis_cache import CondCache
 from .infrastructure.symbol_repo import SymbolMetaRepo
 from .infrastructure.tracing import (
     current_traceparent,
+    format_traceparent,
+    new_span_id,
+    new_trace_id,
     parse_traceparent,
     reset_client_ip,
     reset_user_id,
     set_client_ip,
     set_user_id,
     start_span,
-    trace_id_from_headers,
 )
 from .infrastructure.trusted_proxy import (
     DEFAULT_TRUSTED_PROXIES,
@@ -58,22 +61,38 @@ configure_logging()
 _is_prod = os.environ.get("HQ_PROFILE", "").strip() == "prod"
 app = FastAPI(
     title="hq-push-gate ai-query",
-    version="0.3.0",
-    # 生产环境关闭 Swagger / ReDoc / OpenAPI 文档面（docs/13 一「文档站」& docs/14 P1-1）
+    version="1.0.0",
     docs_url=None if _is_prod else "/docs",
     redoc_url=None if _is_prod else "/redoc",
     openapi_url=None if _is_prod else "/openapi.json",
 )
 
+# Optional CORS configuration for lite/local browser development.
+_cors_raw = os.environ.get("AI_CORS_ORIGINS", "").strip()
+if _cors_raw:
+    _cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip()]
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["traceparent"],
+    )
+
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
-    """FastAPI 参数校验错误统一收口为 {code, msg} 信封（docs/11 §2.2 & docs/14 P1-1）。"""
+    """Normalize validation errors into the unified ``{code, msg}`` envelope."""
     errs = exc.errors()
     if errs:
         first = errs[0]
         loc = ".".join(str(x) for x in first.get("loc", []) if x != "body")
-        msg = f"{loc}: {first.get('msg', 'invalid parameter')}" if loc else str(first.get("msg", "invalid parameter"))
+        msg = (
+            f"{loc}: {first.get('msg', 'invalid parameter')}"
+            if loc
+            else str(first.get("msg", "invalid parameter"))
+        )
     else:
         msg = "invalid request parameters"
     return JSONResponse({"code": 40001, "msg": msg}, status_code=400)
@@ -83,17 +102,11 @@ app.include_router(router)
 app.include_router(internal_router)
 app.include_router(fewshot_router)
 
-
-def _trace_id_from_headers(headers) -> str:
-    """读取 X-Trace-Id 或 W3C traceparent 的 trace-id（ADR-045）。"""
-    return trace_id_from_headers(headers)
-
-
 _TRUSTED_PROXY_CACHE: tuple[str, TrustedProxyConfig] | None = None
 
 
 def _trusted_proxy_config() -> TrustedProxyConfig:
-    """按 HQ_TRUSTED_PROXIES 环境变量值缓存解析结果（monkeypatch 环境变量即时生效）。"""
+    """Cache parsed ``HQ_TRUSTED_PROXIES`` keyed by raw env value."""
     global _TRUSTED_PROXY_CACHE
     raw = os.environ.get("HQ_TRUSTED_PROXIES")
     key = raw if raw is not None else DEFAULT_TRUSTED_PROXIES
@@ -103,10 +116,10 @@ def _trusted_proxy_config() -> TrustedProxyConfig:
 
 
 @app.middleware("http")
-async def trace_middleware(request: Request, call_next):
-    """trace_id 贯穿 + 可信代理 IP/用户身份解析 + OpenTelemetry 兼容 span/JSON 日志上下文。"""
-    tid = _trace_id_from_headers(request.headers) or uuid.uuid4().hex[:16]
+async def trace_middleware(request: Request, call_next: Any) -> Any:
+    """Propagate pure W3C ``traceparent`` and resolve trusted proxy client IP / identity."""
     incoming = parse_traceparent(request.headers.get("traceparent"))
+    tid = incoming[0] if incoming else new_trace_id()
     parent_span = incoming[1] if incoming else None
 
     trust = _trusted_proxy_config()
@@ -117,8 +130,9 @@ async def trace_middleware(request: Request, call_next):
     rdb = getattr(request.app.state, "rdb", None)
     if await identity_revoked(rdb, ident.uid, ident.jti):
         return JSONResponse(
-            {"code": 40101, "msg": "unauthorized"}, status_code=401,
-            headers={"X-Trace-Id": tid},
+            {"code": 40101, "msg": "unauthorized"},
+            status_code=401,
+            headers={"traceparent": format_traceparent(tid, new_span_id())},
         )
 
     request.state.trace_id = tid
@@ -137,14 +151,17 @@ async def trace_middleware(request: Request, call_next):
             "user.id": user_id or "",
         },
     ) as span:
+        tp = current_traceparent(span_id=span.span_id)
         t_ip, t_user = set_client_ip(client_ip), set_user_id(user_id)
         try:
             response = await call_next(request)
+        except Exception:  # noqa: BLE001 attach traceparent even on unhandled 500s
+            log.exception("unhandled exception during %s %s", request.method, request.url.path)
+            response = JSONResponse({"code": 50000, "msg": "internal server error"}, status_code=500)
         finally:
             reset_user_id(t_user)
             reset_client_ip(t_ip)
-        response.headers["X-Trace-Id"] = tid
-        response.headers["traceparent"] = current_traceparent(span_id=span.span_id)
+        response.headers["traceparent"] = tp
         return response
 
 
@@ -153,7 +170,7 @@ def _env(name: str, default: str = "") -> str:
 
 
 def _pg_conninfo() -> str | None:
-    """HQ_PG_HOST 配齐才启用 DB 渠道源；密码无默认值（docs/11 §7.2 零字面量）。"""
+    """Build PostgreSQL conninfo when ``HQ_PG_HOST`` and ``HQ_PG_PASSWORD`` are configured."""
     host = _env("HQ_PG_HOST")
     if not host:
         return None
@@ -171,26 +188,25 @@ def _pg_conninfo() -> str | None:
 
 
 def _prod_gate() -> None:
-    """prod 凭据与安全门禁（docs/12 §1.1 #18）：弱/缺凭据 fail-fast 拒绝启动。"""
+    """Fail fast in ``prod`` when required secrets or credentials are missing or weak."""
     if _env("HQ_PROFILE") != "prod":
         return
-    missing = []
-    if not (_env("HQ_MASTER_KEYS") or _env("HQ_MASTER_KEY")) and not _env("LLM_API_KEY"):
-        missing.append("HQ_MASTER_KEYS（DB 渠道解密）或 LLM_API_KEY（env 回退渠道）")
+    missing: list[str] = []
+    if not _env("HQ_MASTER_KEYS") and not _env("LLM_API_KEY"):
+        missing.append("HQ_MASTER_KEYS or LLM_API_KEY")
     if not _env("INTERNAL_TOKEN"):
-        missing.append("INTERNAL_TOKEN（渠道 admin 鉴权）")
-    if not (_env("HQ_JWT_SECRET") or _env("HQ_JWT_KEYS")):
-        missing.append("HQ_JWT_SECRET（或 HQ_JWT_KEYS，JWT 验签密钥）")
+        missing.append("INTERNAL_TOKEN")
+    if not (_env("HQ_JWT_KEYS") or _env("HQ_JWT_SECRET")):
+        missing.append("HQ_JWT_KEYS or HQ_JWT_SECRET")
     ck_password = os.environ.get("HQ_CLICKHOUSE_PASSWORD", "")
     if not ck_password or ck_password == "hqpush":
-        missing.append("HQ_CLICKHOUSE_PASSWORD（默认/空密码禁用）")
+        missing.append("HQ_CLICKHOUSE_PASSWORD")
     if missing:
         raise RuntimeError(f"prod profile missing credentials: {'; '.join(missing)}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # prod 凭据门禁（docs/12 §1.1 #18）：弱/缺凭据 fail-fast 拒绝启动
     _prod_gate()
 
     pool = None
@@ -205,7 +221,7 @@ async def lifespan(app: FastAPI):
                 open=False,
             )
             await pool.open(wait=True, timeout=5.0)
-        except Exception as exc:  # noqa: BLE001 DB 不可达 → env 回退，服务照常起
+        except Exception as exc:  # noqa: BLE001 degrade to env fallback if DB is unreachable
             log.warning("postgres pool disabled: %s", exc)
             if pool is not None:
                 await pool.close()
@@ -227,8 +243,8 @@ async def lifespan(app: FastAPI):
     gw = LLMGateway(
         repo=repo,
         http=http,
-        state=ChannelState(rdb),
-        quota=Quota(
+        state=CircuitBreakerState(rdb),
+        quota=DailyQuotaLimiter(
             rdb,
             daily_global=int(_env("LLM_DAILY_GLOBAL", "2000")),
             daily_per_ip=int(_env("LLM_DAILY_PER_IP", "50")),
@@ -242,7 +258,11 @@ async def lifespan(app: FastAPI):
     ck = ClickHouseReader()
     cache = CondCache(rdb=rdb) if rdb is not None else CondCache()
     app.state.svc = AIQueryService(
-        llm=gw, ck=ck, cache=cache, fewshots=fewshots, symbol_meta=symbol_meta,
+        llm=gw,
+        ck=ck,
+        cache=cache,
+        fewshots=fewshots,
+        symbol_meta=symbol_meta,
     )
     app.state.gw = gw
     app.state.pool = pool
@@ -255,7 +275,9 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         prewarm_task.cancel()
-        ck.close()
+        with suppress(asyncio.CancelledError):
+            await prewarm_task
+        await ck.aclose()
         await cache.aclose()
         await http.aclose()
         if pool is not None:

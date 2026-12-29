@@ -3,7 +3,7 @@
 # 用法：
 #   scripts/load/run-tick-source.sh [--rate 1000] [--duration 60] [--gateway-url http://127.0.0.1:23021]
 #                                   [--symbols 20] [--batch-size 100] [--markets A_SHARE] [--output FILE]
-# 说明：对应 docs/05 S1/S2/S5 压测；--duration 0 表示持续运行直到 Ctrl-C。
+# 说明：对应 docs/ops/runbooks/load-test.md；--duration 0 表示持续运行直到 Ctrl-C。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

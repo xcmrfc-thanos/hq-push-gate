@@ -1,4 +1,4 @@
-// tick-source 模拟源：按目标速率生成标准化 tick 并批量推送 hq-gateway（docs/04 §6 /admin/bench 模拟源）。
+// tick-source generates synthetic ticks at a configured rate and posts batches to hq-gateway /ingest/ticks.
 package main
 
 import (
@@ -58,7 +58,14 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
+	if cfg.Rate <= 0 || cfg.Rate > 1e9 {
+		log.Error("invalid tick source rate", "rate", cfg.Rate)
+		os.Exit(2)
+	}
 	interval := time.Duration(float64(time.Second) / cfg.Rate)
+	if interval <= 0 {
+		interval = time.Nanosecond
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

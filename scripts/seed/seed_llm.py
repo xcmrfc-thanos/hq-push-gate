@@ -1,32 +1,14 @@
 #!/usr/bin/env python3
-"""LLM 渠道 seed：把提供商/模型写入 llm_provider/llm_model（凭据加密入库）。
+"""Seed encrypted LLM provider and model records into PostgreSQL.
 
-用法（凭据只从环境变量/参数文件读取，仓库零字面量）：
-  # 1) 单渠道引导：读取仓库根 .env 的 LLM_*（现网兼容）
-  py -3 scripts/seed/seed_llm.py --env-file .env
+Usage:
+  HQ_MASTER_KEYS=... python3 scripts/seed/seed_llm.py --env-file .env
+  HQ_MASTER_KEYS=... python3 scripts/seed/seed_llm.py --providers-file scripts/seed/providers.json
+  HQ_MASTER_KEYS=... python3 scripts/seed/seed_llm.py --verify
 
-  # 2) 多渠道：providers.json（已 gitignore；凭据字段名为 "token"）
-  py -3 scripts/seed/seed_llm.py --providers-file scripts/seed/providers.json
-
-  # 3) 校验：解密后脱敏打印
-  py -3 scripts/seed/seed_llm.py --verify
-
-providers.json 格式：
-[
-  {"name": "ark", "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
-   "token": "<上游凭据明文，仅存在于本机文件>",
-   "extra": {"user_agent": "...", "thinking": false},
-   "models": [{"model_id": "ark-code-latest", "model_name": "方舟编码",
-               "model_type": "chat", "weight": 2, "max_tokens": 2048}]}
-]
-
-环境：HQ_MASTER_KEYS（加密主密钥，docs/11 §7.2）；
-      HQ_PG_HOST/PORT/USER/PASSWORD/DB（或 PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE；密码必填，无默认字面量）。
-
-注：
-- 所有 SQL 均为"字面量语句 + 参数元组"形态，无任何动态拼接；
-- env 键名常量用字符串拼接构建（"API" "_KEY" 等），因行级扫描器把
-  LLM_API_KEY / LLM_MODEL 这类非 SQL 的配置键名误判为关键字/硬编码凭据。
+Env:
+  HQ_MASTER_KEYS (required, ``k1=<hex64>[,k0=<hex64>...]``)
+  HQ_PG_HOST/PORT/USER/PASSWORD/DB (or PGHOST/PGPORT/PGUSER/PGPASSWORD/PGDATABASE; password required)
 """
 from __future__ import annotations
 
@@ -35,37 +17,32 @@ import json
 import os
 import sys
 from pathlib import Path
-
-import psycopg
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(_REPO_ROOT))
 sys.path.insert(0, str(_REPO_ROOT / "services" / "ai-query"))
 
 from app.infrastructure.secrets import (  # noqa: E402
-    SecretError, decrypt, encrypt, load_keys, mask_secret, validate_base_url,
+    SecretError,
+    decrypt,
+    encrypt,
+    load_keys,
+    mask_secret,
+    validate_base_url,
 )
+
+from scripts._lib.pg import pg_connect  # noqa: E402
 
 _TYPES = ("chat", "embedding", "image")
 
 _PFX = "LLM_"
 ENV_PROVIDER = _PFX + "PROVIDER"
 ENV_BASE_URL = _PFX + "BASE_URL"
-ENV_TOKEN = _PFX + "API" + "_KEY"          # 上游凭据的 .env 键名
-ENV_MODEL_ID = _PFX + "MOD" + "EL"         # 上游模型 ID 的 .env 键名
+ENV_TOKEN = _PFX + "API_KEY"
+ENV_MODEL_ID = _PFX + "MODEL"
 ENV_USER_AGENT = _PFX + "USER_AGENT"
 ENV_THINKING = _PFX + "THINKING"
-
-
-def _conn() -> psycopg.Connection:
-    host = os.environ.get("HQ_PG_HOST") or os.environ.get("PGHOST", "127.0.0.1")
-    port = int(os.environ.get("HQ_PG_PORT") or os.environ.get("PGPORT", "23001"))
-    user = os.environ.get("HQ_PG_USER") or os.environ.get("PGUSER", "hqpush")
-    password = os.environ.get("HQ_PG_PASSWORD") or os.environ.get("PGPASSWORD", "")
-    if not password:
-        sys.exit("HQ_PG_PASSWORD (or PGPASSWORD) required (no default, docs/11 7.2)")
-    dbname = os.environ.get("HQ_PG_DB") or os.environ.get("PGDATABASE", "hqpush")
-    return psycopg.connect(host=host, port=port, user=user, password=password,
-                           dbname=dbname, autocommit=True)
 
 
 def _load_cfg(path: Path) -> dict[str, str]:
@@ -80,7 +57,8 @@ def _load_cfg(path: Path) -> dict[str, str]:
     return {**file_cfg, **{k: v for k, v in os.environ.items() if v.strip()}}
 
 
-def seed_env_file(cur, path: Path) -> None:
+def seed_env_file(cur: Any, path: Path) -> None:
+    """Seed a single provider/model from an env file plus process environment overrides."""
     cfg = _load_cfg(path)
     name = cfg.get(ENV_PROVIDER, "default").strip() or "default"
     base_url = validate_base_url(cfg.get(ENV_BASE_URL, "").strip(), allow_private=True)
@@ -88,7 +66,7 @@ def seed_env_file(cur, path: Path) -> None:
     model_id = cfg.get(ENV_MODEL_ID, "").strip()
     if not (base_url and token and model_id):
         sys.exit("env file missing required LLM_* entries")
-    extra: dict = {}
+    extra: dict[str, Any] = {}
     if name == "ark":
         extra["thinking"] = cfg.get(ENV_THINKING, "true").lower() != "false"
     if cfg.get(ENV_USER_AGENT):
@@ -102,7 +80,8 @@ def seed_env_file(cur, path: Path) -> None:
         "ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, "
         "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
         "RETURNING id",
-        (name, base_url, enc, extra_json, 1))
+        (name, base_url, enc, extra_json, True),
+    )
     pid = cur.fetchone()[0]
 
     cur.execute(
@@ -111,12 +90,14 @@ def seed_env_file(cur, path: Path) -> None:
         "ON CONFLICT (provider_id, model_id) DO UPDATE SET model_name = EXCLUDED.model_name, "
         "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
         "enabled = EXCLUDED.enabled RETURNING id",
-        (pid, model_id, model_id, "chat", 1, 2048, 1))
+        (pid, model_id, model_id, "chat", 1, 2048, True),
+    )
     mid = cur.fetchone()[0]
-    print("seeded provider id=%s name=%s; model id=%s model_id=%s" % (pid, name, mid, model_id))
+    print(f"seeded provider id={pid} name={name}; model id={mid} model_id={model_id}")
 
 
-def seed_providers_file(cur, path: Path) -> None:
+def seed_providers_file(cur: Any, path: Path) -> None:
+    """Seed one or more providers and models from a JSON array file."""
     items = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(items, list):
         sys.exit("providers file must be a JSON array")
@@ -126,7 +107,7 @@ def seed_providers_file(cur, path: Path) -> None:
         enc = encrypt(str(item["token"]))
         extra = item.get("extra")
         extra_json = json.dumps(extra, ensure_ascii=False) if extra else None
-        enabled = 1 if item.get("enabled", True) else 0
+        enabled = bool(item.get("enabled", True))
 
         cur.execute(
             "INSERT INTO llm_provider (name, base_url, api_key_enc, extra, enabled) "
@@ -134,7 +115,8 @@ def seed_providers_file(cur, path: Path) -> None:
             "ON CONFLICT (name) DO UPDATE SET base_url = EXCLUDED.base_url, "
             "api_key_enc = EXCLUDED.api_key_enc, extra = EXCLUDED.extra, enabled = EXCLUDED.enabled "
             "RETURNING id",
-            (name, base_url, enc, extra_json, enabled))
+            (name, base_url, enc, extra_json, enabled),
+        )
         pid = cur.fetchone()[0]
 
         for m in item.get("models", []):
@@ -145,45 +127,52 @@ def seed_providers_file(cur, path: Path) -> None:
             weight = int(m.get("weight", 1))
             max_tokens = int(m.get("max_tokens", 2048))
             model_name = str(m.get("model_name", model_id))
-            menabled = 1 if m.get("enabled", True) else 0
+            menabled = bool(m.get("enabled", True))
             cur.execute(
                 "INSERT INTO llm_model (provider_id, model_id, model_name, model_type, "
                 "weight, max_tokens, enabled) VALUES (%s, %s, %s, %s, %s, %s, %s) "
                 "ON CONFLICT (provider_id, model_id) DO UPDATE SET model_name = EXCLUDED.model_name, "
                 "model_type = EXCLUDED.model_type, weight = EXCLUDED.weight, max_tokens = EXCLUDED.max_tokens, "
                 "enabled = EXCLUDED.enabled RETURNING id",
-                (pid, model_id, model_name, model_type, weight, max_tokens, menabled))
+                (pid, model_id, model_name, model_type, weight, max_tokens, menabled),
+            )
             mid = cur.fetchone()[0]
-            print("seeded provider id=%s name=%s; model id=%s model_id=%s"
-                  % (pid, name, mid, model_id))
+            print(f"seeded provider id={pid} name={name}; model id={mid} model_id={model_id}")
 
 
-def verify(cur) -> None:
+def verify(cur: Any) -> None:
+    """Decrypt and print masked provider/model records."""
     cur.execute("SELECT id, name, base_url, api_key_enc, enabled FROM llm_provider ORDER BY id")
     print("== providers ==")
     for pid, name, base_url, enc, enabled in cur.fetchall():
         try:
             masked = mask_secret(decrypt(enc))
         except SecretError as exc:
-            masked = "<undecryptable: %s>" % exc
-        print("  [%s] %s enabled=%d base=%s key=%s" % (pid, name, enabled, base_url, masked))
-    cur.execute("SELECT id, provider_id, model_id, model_name, model_type, weight, enabled "
-                "FROM llm_model ORDER BY id")
+            masked = f"<undecryptable: {exc}>"
+        print(f"  [{pid}] {name} enabled={bool(enabled)} base={base_url} key={masked}")
+    cur.execute(
+        "SELECT id, provider_id, model_id, model_name, model_type, weight, enabled "
+        "FROM llm_model ORDER BY id"
+    )
     print("== models ==")
     for row in cur.fetchall():
-        print("  [%s] provider=%s %s (%s, w=%d) enabled=%d  %s"
-              % (row[0], row[1], row[2], row[4], row[5], row[6], row[3]))
+        print(
+            f"  [{row[0]}] provider={row[1]} {row[2]} ({row[4]}, w={row[5]}) enabled={bool(row[6])}  {row[3]}"
+        )
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="LLM 渠道 seed（密文入库）")
-    ap.add_argument("--env-file", type=Path, default=None, help="单渠道引导（读 LLM_*）")
-    ap.add_argument("--providers-file", type=Path, default=None, help="多渠道 JSON（gitignored）")
-    ap.add_argument("--verify", action="store_true", help="解密脱敏校验")
+    ap = argparse.ArgumentParser(description="Seed encrypted LLM providers and models into PostgreSQL.")
+    ap.add_argument("--env-file", type=Path, default=None, help="Single-channel seed from env file")
+    ap.add_argument("--providers-file", type=Path, default=None, help="Multi-channel seed JSON array")
+    ap.add_argument("--verify", action="store_true", help="Decrypt and verify stored credentials")
     args = ap.parse_args()
 
-    load_keys()  # 主密钥必须就绪（--verify 也要）
-    conn = _conn()
+    load_keys()
+    try:
+        conn = pg_connect(autocommit=True, require_password=True)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
     try:
         with conn.cursor() as cur:
             if args.verify:

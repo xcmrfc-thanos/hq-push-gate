@@ -1,5 +1,6 @@
-# LLM 提示词 few-shot 示例（Branch 15，docs/10 §11 选股体验第 2 步）。
-# 覆盖 20 类白名单条件与 16 种排序选项，提升 LLM 解析准确率。
+"""Built-in few-shot examples covering all 20 condition types and 16 sort options."""
+from __future__ import annotations
+
 FEW_SHOTS = """以下是从自然语言到筛选条件的映射示例：
 
 "股价大于10元" → {"type":"PRICE_ABOVE","threshold":10}

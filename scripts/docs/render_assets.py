@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
-"""将 docs/assets/*.svg 渲染为 2400px 级 Retina 2x 超清动效 APNG 与静态 PNG（Gitee / GitHub 原生支持）。
-
-关键优化：
-1. `--force-device-scale-factor=2` 真 2x Retina 渲染，中文小字与发光曲线边缘彻底告别模糊；
-2. `--window-size=W,(H+120)` 留足底部安全边距后精确裁切，彻底消除 macOS Chrome 底部瓦片回绕闪烁；
-3. `memoryview('I')` 32 位整像素极速差分 + `DISPOSE_OP_PREVIOUS` / `BLEND_OP_OVER`，
-   兼顾 2400px Retina 锐利度与紧凑文件体积。
-"""
+"""Render ``docs/assets/*.svg`` into 2x Retina APNG and static PNG assets via headless Chrome."""
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import pathlib
 import shutil
 import struct
@@ -20,7 +14,21 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ASSETS = ROOT / "docs" / "assets"
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+_DEFAULT_MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def find_chrome() -> str | None:
+    """Resolve headless Chrome from ``CHROME_BIN``, ``PATH``, or the default macOS bundle."""
+    env_bin = os.environ.get("CHROME_BIN", "").strip()
+    if env_bin:
+        return env_bin if pathlib.Path(env_bin).exists() else shutil.which(env_bin)
+    for candidate in ("google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    if pathlib.Path(_DEFAULT_MAC_CHROME).exists():
+        return _DEFAULT_MAC_CHROME
+    return None
 
 # (svg_name, out_stem, css_w, css_h, dpr, frames, duration_sec)
 # css_w=1200 @ dpr=2 => 2400px 物理像素（Retina 屏 1:1 点对点锐利，且 README 展示比例紧凑不占整屏）
@@ -136,7 +144,12 @@ def encode_rgba_none(rows: list[bytearray]) -> bytes:
     return zlib.compress(bytes(raw), level=9)
 
 
-def diff_bbox_rgba(base_rows: list[bytearray], cur_rows: list[bytearray], w: int, h: int) -> tuple[int, int, int, int, list[bytearray]]:
+def diff_bbox_rgba(
+    base_rows: list[bytearray],
+    cur_rows: list[bytearray],
+    w: int,
+    h: int,
+) -> tuple[int, int, int, int, list[bytearray]]:
     """32-bit 整像素极速求最小变更包围盒并生成透明差分帧。"""
     top, bottom = h, -1
     left, right = w, -1
@@ -182,8 +195,17 @@ def diff_bbox_rgba(base_rows: list[bytearray], cur_rows: list[bytearray], w: int
     return left, top, bw, bh, sub_rows
 
 
-def render_frame(svg_text: str, css_w: int, css_h: int, dpr: int, t: float,
-                 out_png: pathlib.Path, workdir: pathlib.Path, idx: int) -> None:
+def render_frame(
+    chrome_bin: str,
+    svg_text: str,
+    css_w: int,
+    css_h: int,
+    dpr: int,
+    t: float,
+    out_png: pathlib.Path,
+    workdir: pathlib.Path,
+    idx: int,
+) -> None:
     html = (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<style>html,body{margin:0;padding:0;overflow:hidden;background:#050814;}"
@@ -198,7 +220,7 @@ def render_frame(svg_text: str, css_w: int, css_h: int, dpr: int, t: float,
     prof_dir = workdir / f"prof_{idx:03d}"
     html_path.write_text(html, encoding="utf-8")
     cmd = [
-        CHROME,
+        chrome_bin,
         "--headless=new",
         "--no-sandbox",
         "--hide-scrollbars",
@@ -212,7 +234,16 @@ def render_frame(svg_text: str, css_w: int, css_h: int, dpr: int, t: float,
     shutil.rmtree(prof_dir, ignore_errors=True)
 
 
-def build_apng(svg_name: str, out_stem: str, css_w: int, css_h: int, dpr: int, frames: int, duration_sec: float) -> None:
+def build_apng(
+    chrome_bin: str,
+    svg_name: str,
+    out_stem: str,
+    css_w: int,
+    css_h: int,
+    dpr: int,
+    frames: int,
+    duration_sec: float,
+) -> None:
     svg_path = ASSETS / svg_name
     svg_text = svg_path.read_text(encoding="utf-8")
     phys_w, phys_h = css_w * dpr, css_h * dpr
@@ -226,7 +257,7 @@ def build_apng(svg_name: str, out_stem: str, css_w: int, css_h: int, dpr: int, f
         print(f"[{out_stem}] rendering {frames} frames ({phys_w}x{phys_h} @ {dpr}x Retina)...")
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             futs = [
-                pool.submit(render_frame, svg_text, css_w, css_h, dpr, times[i], pngs[i], workdir, i)
+                pool.submit(render_frame, chrome_bin, svg_text, css_w, css_h, dpr, times[i], pngs[i], workdir, i)
                 for i in range(frames)
             ]
             for f in futs:
@@ -271,11 +302,12 @@ def build_apng(svg_name: str, out_stem: str, css_w: int, css_h: int, dpr: int, f
 
 
 def main() -> int:
-    if not pathlib.Path(CHROME).exists():
-        print(f"ERROR: Chrome not found at {CHROME}", file=sys.stderr)
+    chrome_bin = find_chrome()
+    if not chrome_bin:
+        print("ERROR: Chrome/Chromium not found (set CHROME_BIN or install Chromium)", file=sys.stderr)
         return 1
     for spec in SPECS:
-        build_apng(*spec)
+        build_apng(chrome_bin, *spec)
     return 0
 
 

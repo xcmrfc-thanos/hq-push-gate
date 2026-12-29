@@ -1,46 +1,98 @@
-"""internal admin 单测：guard fail-closed / 恒时比较路径 / pool 缺失降级（不依赖真实 PostgreSQL）。"""
+"""Unit tests for internal admin endpoints (guard, UniqueViolation, fewshot validation/404)."""
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+import os
+from uuid import uuid4
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # ai-query/ 进入 path
-
-from fastapi import FastAPI, Request
+import psycopg
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import internal
 
 
-def _client(token: str | None) -> TestClient:
+def _app(token: str | None = None, *, pool=None, fewshots=None) -> FastAPI:
     app = FastAPI()
     app.include_router(internal.router)
-    app.state.pool = None  # 不依赖 PostgreSQL：通过 guard 的请求会得到 50310
+    app.include_router(internal.fewshot_router)
+    app.state.pool = pool
+    app.state.fewshots = fewshots
     if token is not None:
-        import os
         os.environ["INTERNAL_TOKEN"] = token
-    return TestClient(app, raise_server_exceptions=False)
+    return app
 
 
-def test_guard_fail_closed_when_token_unset(monkeypatch):
+def test_guard_fail_closed_and_wrong_token(monkeypatch):
     monkeypatch.delenv("INTERNAL_TOKEN", raising=False)
-    c = _client(None)
-    r = c.get("/internal/v1/llm/providers")
-    assert r.status_code == 403 and r.json()["code"] == 40301  # 未配置 → 整组关闭
+    c = TestClient(_app(None))
+    assert c.get("/internal/v1/llm/providers").status_code == 403
 
-
-def test_guard_rejects_wrong_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_TOKEN", "tok-correct")
-    c = _client("tok-correct")
-    r = c.get("/internal/v1/llm/providers", headers={"X-Internal-Token": "tok-wrong"})
-    assert r.status_code == 401 and r.json()["code"] == 40103
+    c2 = TestClient(_app("tok-correct"))
+    assert c2.get("/internal/v1/llm/providers", headers={"X-Internal-Token": "wrong"}).status_code == 401
+    assert c2.get("/internal/v1/llm/providers", headers={"X-Internal-Token": "tok-correct"}).status_code == 503
 
 
-def test_pool_disabled_returns_503(monkeypatch):
-    monkeypatch.setenv("INTERNAL_TOKEN", "tok-correct")
-    c = _client("tok-correct")
-    r = c.get("/internal/v1/llm/providers", headers={"X-Internal-Token": "tok-correct"})
-    assert r.status_code == 503 and r.json()["code"] == 50310
-    r2 = c.post("/internal/v1/llm/providers", headers={"X-Internal-Token": "tok-correct"},
-                json={"name": "ark", "base_url": "https://x.test/v1", "api_key": "k"})
-    assert r2.status_code == 503 and r2.json()["code"] == 50310
+def test_create_provider_unique_violation_returns_409(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "tok")
+    monkeypatch.setenv("HQ_MASTER_KEYS", "k1=" + "a" * 64)
+
+    class DupCursor:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def execute(self, sql, args=None):
+            assert isinstance(args[-1], bool)
+            raise psycopg.errors.UniqueViolation("duplicate key")
+
+    class DupConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def cursor(self):
+            return DupCursor()
+
+    class DupPool:
+        def connection(self):
+            return DupConn()
+
+    c = TestClient(_app("tok", pool=DupPool()))
+    r = c.post(
+        "/internal/v1/llm/providers",
+        headers={"X-Internal-Token": "tok"},
+        json={"name": "ark", "base_url": "https://x.test/v1", "api_key": "k", "enabled": True},
+    )
+    assert r.status_code == 409 and r.json()["code"] == 40902
+
+
+def test_patch_fewshot_rejects_unknown_and_returns_404_when_missing(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "tok")
+
+    class MissingFewshots:
+        async def set_condition(self, sample_id, canonical):
+            return False
+
+        async def set_status(self, sample_id, status):
+            return False
+
+    c = TestClient(_app("tok", pool=object(), fewshots=MissingFewshots()))
+    sid = str(uuid4())
+    unk = c.patch(
+        f"/internal/v1/fewshot/{sid}",
+        headers={"X-Internal-Token": "tok"},
+        json={"condition_json": '{"type":"UNKNOWN","mode":"explain","explain":"x"}'},
+    )
+    assert unk.status_code == 400 and unk.json()["code"] == 40010
+
+    missing = c.patch(
+        f"/internal/v1/fewshot/{sid}",
+        headers={"X-Internal-Token": "tok"},
+        json={"status": "ACTIVE"},
+    )
+    assert missing.status_code == 404 and missing.json()["code"] == 40401

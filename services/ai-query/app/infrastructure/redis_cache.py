@@ -1,7 +1,7 @@
-"""Redis 适配器：aicond:{hash} 条件解析缓存 30min（docs/04 §5）。redis.asyncio（B16-A2 async 化）。
+"""Async Redis cache storing normalized NL-to-condition results (30 min TTL).
 
-安全口径：缓存仅存 NL -> 规范化条件对象 / UnknownResult（不含行情快照与用户原文），
-保证行情价格实时、limit/sort_by/market 永远生效；写入值只含已通过白名单校验的结构化数据。
+Only validated condition objects and ``UnknownResult`` entries are cached; market quotes
+are always queried live from ClickHouse.
 """
 from __future__ import annotations
 

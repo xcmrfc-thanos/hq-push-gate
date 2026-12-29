@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
-"""死信与失败投递重放工具（收口 docs/12 死信重放尾项 & docs/14 P3-3）。
+"""Controlled DLQ and failed delivery inspection/replay tool.
 
-支持两类受控重放（默认 --dry-run 仅预览，需显式 --apply 才落库）：
-1. outbox：将 PostgreSQL outbox_event 中 FAILED/DEAD 记录重置为 PENDING + retry_count=0，交 outbox-publisher 重推 rule_bcast；
-2. radar：扫描 radar_trigger_log 中 delivered=0 的记录并打印详情（重放可走 REST POST /api/v1/radars/{id}/logs/{logId}/replay）。
+Defaults to ``--dry-run``; pass ``--apply`` to requeue failed/dead outbox events.
 
-用法：
+Usage:
   python3 scripts/ops/replay_dlq.py --mode outbox --limit 50 --dry-run
   python3 scripts/ops/replay_dlq.py --mode outbox --limit 50 --apply
+  python3 scripts/ops/replay_dlq.py --mode radar --limit 50
 """
 from __future__ import annotations
 
 import argparse
-import os
 import sys
+from pathlib import Path
+from typing import Any
 
-import psycopg
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
-
-def connect_pg():
-    return psycopg.connect(
-        host=os.environ.get("HQ_PG_HOST", "127.0.0.1"),
-        port=int(os.environ.get("HQ_PG_PORT", "23001")),
-        user=os.environ.get("HQ_PG_USER", "hqpush"),
-        password=os.environ.get("HQ_PG_PASSWORD", "hqpush"),
-        dbname=os.environ.get("HQ_PG_DB", "hqpush"),
-    )
+from scripts._lib.pg import pg_connect  # noqa: E402
 
 
-def replay_outbox(conn, limit: int, apply: bool) -> int:
+def replay_outbox(conn: Any, limit: int, apply: bool) -> int:
+    """List (and optionally requeue) FAILED/DEAD rows in ``outbox_event``."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT id, aggregate_id, event_type, status, retry_count, COALESCE(last_error, '') "
@@ -49,14 +44,15 @@ def replay_outbox(conn, limit: int, apply: bool) -> int:
         )
         conn.commit()
         print(f"[outbox] requeued {cur.rowcount} rows -> PENDING")
-        return cur.rowcount
+        return int(cur.rowcount)
 
 
-def inspect_radar_failures(conn, limit: int) -> int:
+def inspect_radar_failures(conn: Any, limit: int) -> int:
+    """List undelivered rows in ``radar_trigger_log``."""
     with conn.cursor() as cur:
         cur.execute(
             "SELECT id, radar_id, user_id, channel, COALESCE(status_code, 0), COALESCE(error_msg, ''), triggered_at "
-            "FROM radar_trigger_log WHERE delivered = 0 ORDER BY id DESC LIMIT %s",
+            "FROM radar_trigger_log WHERE delivered = FALSE ORDER BY id DESC LIMIT %s",
             (limit,),
         )
         rows = cur.fetchall()
@@ -66,23 +62,30 @@ def inspect_radar_failures(conn, limit: int) -> int:
         return len(rows)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Inspect and replay failed outbox/radar deliveries.")
     ap.add_argument("--mode", choices=["outbox", "radar"], default="outbox")
     ap.add_argument("--limit", type=int, default=50)
-    ap.add_argument("--apply", action="store_true", help="真正执行状态重置（默认仅 dry-run 预览）")
-    args = ap.parse_args()
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", dest="apply", action="store_false", help="Preview only (default)")
+    mode.add_argument("--apply", dest="apply", action="store_true", help="Requeue outbox rows to PENDING")
+    ap.set_defaults(apply=False)
+    return ap
 
-    conn = connect_pg()
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    conn = pg_connect()
     try:
+        limit = max(1, min(args.limit, 1000))
         if args.mode == "outbox":
-            replay_outbox(conn, max(1, min(args.limit, 1000)), args.apply)
+            replay_outbox(conn, limit, bool(args.apply))
         else:
-            inspect_radar_failures(conn, max(1, min(args.limit, 1000)))
+            inspect_radar_failures(conn, limit)
     finally:
         conn.close()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

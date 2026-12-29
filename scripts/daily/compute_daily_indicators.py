@@ -1,40 +1,33 @@
 #!/usr/bin/env python3
-"""收盘日频技术指标宽表计算回填脚本（stock_daily -> stock_daily_indicator，ClickHouse V3）。
+"""Compute end-of-day technical indicators from ``stock_daily`` into ``stock_daily_indicator``.
 
-用途：
-  每日收盘后拉取全市场（或指定标的）近 ~120 交易日日线，计算：
-  - MA5 / MA10 / MA20 / MA60 与 ma_bull（多头排列：MA5 > MA10 > MA20 且 close >= MA5）
-  - MACD（EMA12/EMA26/DEA9/HIST）与 macd_cross（1=金叉 / -1=死叉 / 0=无交叉）
-  - RSI14（14 日相对强弱指标）
-  - vol_ratio_5d（当日量 / 前 5 日均量）
-  - high_20d / high_60d / is_new_high_20d / is_new_high_60d
-  - consec_up_days / consec_down_days（连续涨跌天数）
-  通过 ClickHouse HTTP JSONEachRow 幂等写入 stock_daily_indicator（ReplacingMergeTree(ingest_version)）。
-
-用法：
+Usage:
   python3 scripts/daily/compute_daily_indicators.py --market A_SHARE --days 5
   python3 scripts/daily/compute_daily_indicators.py --symbols 600519,000001 --dry-run
-  python3 scripts/daily/compute_daily_indicators.py --rollup-kline --days 3  # 先从 1m kline_local 聚合补齐 stock_daily
+  python3 scripts/daily/compute_daily_indicators.py --rollup-kline --days 3
 
-环境：
-  HQ_CLICKHOUSE_URL（默认 http://127.0.0.1:23004）
-  HQ_CLICKHOUSE_USER（默认 hqpush）
-  HQ_CLICKHOUSE_PASSWORD（默认空/hqpush）
+Env:
+  HQ_CLICKHOUSE_URL (default: http://127.0.0.1:23004)
+  HQ_CLICKHOUSE_USER (default: hqpush)
+  HQ_CLICKHOUSE_PASSWORD (default: hqpush)
 """
 from __future__ import annotations
 
 import argparse
-import base64
 import datetime
 import json
 import os
 import sys
 import time
-import urllib.parse
-import urllib.request
+from pathlib import Path
 from typing import Any
 
-# 允许纯计算函数被 pytest 直接 import，不强依赖 ClickHouse 网络连接
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts._lib.ck import ck_insert_body, ck_post_query  # noqa: E402
+
 DEFAULT_LOOKBACK_CALENDAR_DAYS = 200
 MIN_BARS_FOR_FULL_INDICATORS = 60
 
@@ -54,28 +47,21 @@ def _rsi14_series(closes: list[float], period: int = 14) -> list[float]:
     out = [0.0] * n
     if n <= period:
         return out
-    gains: list[float] = []
-    losses: list[float] = []
-    for i in range(1, period + 1):
-        delta = closes[i] - closes[i - 1]
-        gains.append(max(delta, 0.0))
-        losses.append(max(-delta, 0.0))
+    gains = [max(closes[i] - closes[i - 1], 0.0) for i in range(1, period + 1)]
+    losses = [max(closes[i - 1] - closes[i], 0.0) for i in range(1, period + 1)]
     avg_gain = sum(gains) / period
     avg_loss = sum(losses) / period
 
-    def _to_rsi(g: float, l: float) -> float:
-        if l == 0.0:
+    def _to_rsi(g: float, loss: float) -> float:
+        if loss == 0.0:
             return 100.0 if g > 0.0 else 50.0
-        rs = g / l
-        return round(100.0 - 100.0 / (1.0 + rs), 2)
+        return round(100.0 - 100.0 / (1.0 + g / loss), 2)
 
     out[period] = _to_rsi(avg_gain, avg_loss)
     for i in range(period + 1, n):
         delta = closes[i] - closes[i - 1]
-        g = max(delta, 0.0)
-        l = max(-delta, 0.0)
-        avg_gain = (avg_gain * (period - 1) + g) / period
-        avg_loss = (avg_loss * (period - 1) + l) / period
+        avg_gain = (avg_gain * (period - 1) + max(delta, 0.0)) / period
+        avg_loss = (avg_loss * (period - 1) + max(-delta, 0.0)) / period
         out[i] = _to_rsi(avg_gain, avg_loss)
     return out
 
@@ -87,7 +73,7 @@ def compute_indicators_for_symbol(
     emit_last_n: int = 1,
     ingest_version: int | None = None,
 ) -> list[dict[str, Any]]:
-    """对单只标的按 date 升序的日线列表计算指标行，返回最近 emit_last_n 个交易日记录。"""
+    """Compute indicator rows for ascending daily bars of a single symbol."""
     if not bars:
         return []
     ordered = sorted(bars, key=lambda b: str(b["date"]))
@@ -99,12 +85,10 @@ def compute_indicators_for_symbol(
 
     ema12 = _ema_series(closes, 12)
     ema26 = _ema_series(closes, 26)
-    dif = [a - b for a, b in zip(ema12, ema26)]
+    dif = [a - b for a, b in zip(ema12, ema26, strict=True)]
     dea = _ema_series(dif, 9)
     rsi14 = _rsi14_series(closes, 14)
 
-    # 预先计算连续涨跌天数（以 pct_chg > 0 / < 0 为主，pct_chg == 0 时回落与前收盘比较）
-    # 边界精确：上涨清零连跌计数、下跌清零连涨计数、平盘两者均归零。
     consec_up = [0] * n
     consec_down = [0] * n
     for i in range(n):
@@ -117,9 +101,6 @@ def compute_indicators_for_symbol(
         elif p < 0.0:
             consec_down[i] = (consec_down[i - 1] + 1) if i > 0 else 1
             consec_up[i] = 0
-        else:
-            consec_up[i] = 0
-            consec_down[i] = 0
 
     ver = ingest_version if ingest_version is not None else int(time.time() * 1000)
     start_idx = max(0, n - max(emit_last_n, 1))
@@ -128,10 +109,10 @@ def compute_indicators_for_symbol(
     for i in range(start_idx, n):
         c = closes[i]
 
-        def _sma(win: int) -> float:
-            if i + 1 < win:
+        def _sma(win: int, idx: int = i) -> float:
+            if idx + 1 < win:
                 return 0.0
-            return round(sum(closes[i + 1 - win : i + 1]) / win, 4)
+            return round(sum(closes[idx + 1 - win : idx + 1]) / win, 4)
 
         ma5 = _sma(5)
         ma10 = _sma(10)
@@ -139,11 +120,8 @@ def compute_indicators_for_symbol(
         ma60 = _sma(60)
         ma_bull = 1 if (i + 1 >= 20 and ma5 > ma10 > ma20 and c >= ma5) else 0
 
-        d_now = round(dif[i], 4)
-        e_now = round(dea[i], 4)
-        h_now = round((dif[i] - dea[i]) * 2.0, 4)
         macd_cross = 0
-        if i + 1 >= 26:  # 至少走完慢线 EMA26 周期（26 根 bar）再判金叉/死叉
+        if i + 1 >= 26:
             if dif[i - 1] <= dea[i - 1] and dif[i] > dea[i]:
                 macd_cross = 1
             elif dif[i - 1] >= dea[i - 1] and dif[i] < dea[i]:
@@ -162,103 +140,123 @@ def compute_indicators_for_symbol(
         is_new_high_20d = 1 if (i >= 19 and c >= prev19_close_max and highs[i] >= high_20d) else 0
         is_new_high_60d = 1 if (i >= 59 and c >= prev59_close_max and highs[i] >= high_60d) else 0
 
-        rows.append({
-            "market": market,
-            "symbol": symbol,
-            "date": str(ordered[i]["date"]),
-            "close": round(c, 4),
-            "pct_chg": round(pcts[i], 4),
-            "volume": round(volumes[i], 2),
-            "amount": round(float(ordered[i].get("amount", 0.0)), 2),
-            "ma5": ma5,
-            "ma10": ma10,
-            "ma20": ma20,
-            "ma60": ma60,
-            "ma_bull": ma_bull,
-            "macd_dif": d_now,
-            "macd_dea": e_now,
-            "macd_hist": h_now,
-            "macd_cross": macd_cross,
-            "rsi14": rsi14[i],
-            "vol_ratio_5d": vol_ratio_5d,
-            "high_20d": high_20d,
-            "high_60d": high_60d,
-            "is_new_high_20d": is_new_high_20d,
-            "is_new_high_60d": is_new_high_60d,
-            "consec_up_days": consec_up[i],
-            "consec_down_days": consec_down[i],
-            "ingest_version": ver,
-        })
+        rows.append(
+            {
+                "market": market,
+                "symbol": symbol,
+                "date": str(ordered[i]["date"]),
+                "close": round(c, 4),
+                "pct_chg": round(pcts[i], 4),
+                "volume": round(volumes[i], 2),
+                "amount": round(float(ordered[i].get("amount", 0.0)), 2),
+                "ma5": ma5,
+                "ma10": ma10,
+                "ma20": ma20,
+                "ma60": ma60,
+                "ma_bull": ma_bull,
+                "macd_dif": round(dif[i], 4),
+                "macd_dea": round(dea[i], 4),
+                "macd_hist": round((dif[i] - dea[i]) * 2.0, 4),
+                "macd_cross": macd_cross,
+                "rsi14": rsi14[i],
+                "vol_ratio_5d": vol_ratio_5d,
+                "high_20d": high_20d,
+                "high_60d": high_60d,
+                "is_new_high_20d": is_new_high_20d,
+                "is_new_high_60d": is_new_high_60d,
+                "consec_up_days": consec_up[i],
+                "consec_down_days": consec_down[i],
+                "ingest_version": ver,
+            }
+        )
     return rows
 
 
-def compute_indicators_for_series(
-    bars: list[dict[str, Any]],
-    market: str = "A_SHARE",
-    symbol: str = "",
-) -> dict[str, Any] | None:
-    """兼容单日最新行接口（返回序列最后一日的指标字典；空序列返回 None）。"""
-    rows = compute_indicators_for_symbol(market, symbol, bars, emit_last_n=1)
-    return rows[-1] if rows else None
-
-
 class CHClient:
-    def __init__(self, url: str, user: str, password: str) -> None:
+    """ClickHouse HTTP client using POST queries and header-based Basic Auth."""
+
+    def __init__(self, url: str, user: str, password: str, allow_cluster: bool | None = None) -> None:
         self.url = url.rstrip("/")
-        self.headers: dict[str, str] = {}
-        if password:
-            tok = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
-            self.headers["Authorization"] = f"Basic {tok}"
+        self.user = user
+        self.password = password
+        self.allow_cluster = allow_cluster
 
     def query_json(self, sql: str, params: dict[str, str]) -> list[dict[str, Any]]:
-        qs = {"query": sql}
-        for k, v in params.items():
-            qs[f"param_{k}"] = v
-        req = urllib.request.Request(
-            f"{self.url}/?{urllib.parse.urlencode(qs)}", headers=self.headers, method="GET"
+        data = ck_post_query(
+            self.url,
+            sql,
+            params,
+            user=self.user,
+            password=self.password,
+            allow_cluster=self.allow_cluster,
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode("utf-8")).get("data", [])
+        rows = data.get("data", [])
+        return list(rows) if isinstance(rows, list) else []
 
     def execute(self, sql: str, body: bytes | None = None, params: dict[str, str] | None = None) -> None:
-        qs = {"query": sql}
-        if params:
-            for k, v in params.items():
-                qs[f"param_{k}"] = v
-        headers = {**self.headers, "Content-Type": "application/json; charset=utf-8"}
-        req = urllib.request.Request(
-            f"{self.url}/?{urllib.parse.urlencode(qs)}",
-            data=body if body is not None else b"",
-            headers=headers,
-            method="POST",
+        ck_insert_body(
+            self.url,
+            sql,
+            body if body is not None else b"",
+            params=params,
+            user=self.user,
+            password=self.password,
+            allow_cluster=self.allow_cluster,
         )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            resp.read()
 
 
 def rollup_kline_to_daily(ch: CHClient, market: str, since_date: str) -> None:
-    """可选：从 kline_local 1m K 线聚合补齐 stock_daily（适配无单独日线回填任务场景）。"""
+    """Roll up 1m bars into ``stock_daily`` using the prior trading day's close as ``pre_close``."""
     ver = str(int(time.time() * 1000))
     sql = """
-INSERT INTO stock_daily (market, symbol, date, open, high, low, close, pre_close, pct_chg, volume, amount, ingest_version)
+INSERT INTO stock_daily (
+  market, symbol, date, open, high, low, close, pre_close, pct_chg, volume, amount, ingest_version
+)
 SELECT
   market,
   symbol,
-  toDate(toDateTime(intDiv(begin_ts, 1000), 'Asia/Shanghai')) AS date,
-  argMin(open, begin_ts) AS open,
-  max(high) AS high,
-  min(low) AS low,
-  argMax(close, begin_ts) AS close,
-  argMin(open, begin_ts) AS pre_close,
-  if(argMin(open, begin_ts) > 0,
-     (argMax(close, begin_ts) - argMin(open, begin_ts)) / argMin(open, begin_ts) * 100.0, 0.0) AS pct_chg,
-  sum(volume) AS volume,
-  sum(amount) AS amount,
+  date,
+  open,
+  high,
+  low,
+  close,
+  if(prev_close > 0, prev_close, open) AS pre_close,
+  if(if(prev_close > 0, prev_close, open) > 0,
+     (close - if(prev_close > 0, prev_close, open)) / if(prev_close > 0, prev_close, open) * 100.0,
+     0.0) AS pct_chg,
+  volume,
+  amount,
   {ver:UInt64} AS ingest_version
-FROM kline_local
-WHERE market = {mkt:String} AND period_min = 1
-  AND toDate(toDateTime(intDiv(begin_ts, 1000), 'Asia/Shanghai')) >= {d0:Date}
-GROUP BY market, symbol, date
+FROM (
+  SELECT
+    market,
+    symbol,
+    date,
+    open,
+    high,
+    low,
+    close,
+    lagInFrame(close) OVER (PARTITION BY market, symbol ORDER BY date) AS prev_close,
+    volume,
+    amount
+  FROM (
+    SELECT
+      market,
+      symbol,
+      toDate(toDateTime(intDiv(begin_ts, 1000), 'Asia/Shanghai')) AS date,
+      argMin(open, begin_ts) AS open,
+      max(high) AS high,
+      min(low) AS low,
+      argMax(close, begin_ts) AS close,
+      sum(volume) AS volume,
+      sum(amount) AS amount
+    FROM kline_local
+    WHERE market = {mkt:String} AND period_min = 1
+      AND toDate(toDateTime(intDiv(begin_ts, 1000), 'Asia/Shanghai')) >= {d0:Date} - 7
+    GROUP BY market, symbol, date
+  )
+)
+WHERE date >= {d0:Date}
 """
     ch.execute(sql, params={"mkt": market, "d0": since_date, "ver": ver})
 
@@ -268,7 +266,7 @@ def detect_missing(
     by_symbol: dict[str, list[dict[str, Any]]],
     min_bars: int = MIN_BARS_FOR_FULL_INDICATORS,
 ) -> dict[str, Any]:
-    """识别覆盖缺口与历史不足告警（用于结构化日志摘要）。"""
+    """Identify missing symbols, short histories, and incomplete bars."""
     missing_symbols: list[str] = []
     insufficient: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -276,27 +274,42 @@ def detect_missing(
     for sym in requested_symbols:
         if not by_symbol.get(sym):
             missing_symbols.append(sym)
-            warnings.append({"type": "missing_symbol", "symbol": sym,
-                             "message": "no stock_daily rows in requested window"})
+            warnings.append(
+                {
+                    "type": "missing_symbol",
+                    "symbol": sym,
+                    "message": "no stock_daily rows in requested window",
+                }
+            )
     for sym, bars in sorted(by_symbol.items()):
         if not bars:
             if sym not in missing_symbols:
                 missing_symbols.append(sym)
-                warnings.append({"type": "missing_symbol", "symbol": sym,
-                                 "message": "empty bar series"})
+                warnings.append({"type": "missing_symbol", "symbol": sym, "message": "empty bar series"})
             continue
         if len(bars) < min_bars:
             item = {"symbol": sym, "bars": len(bars), "required": min_bars}
             insufficient.append(item)
-            warnings.append({"type": "insufficient_history", **item,
-                             "message": "insufficient bars for full MA60/MACD window"})
+            warnings.append(
+                {
+                    "type": "insufficient_history",
+                    **item,
+                    "message": "insufficient bars for full MA60/MACD window",
+                }
+            )
         for bar in bars:
-            missing_fields = [k for k in ("date", "open", "high", "low", "close", "volume")
-                              if bar.get(k) is None]
+            missing_fields = [
+                k for k in ("date", "open", "high", "low", "close", "volume") if bar.get(k) is None
+            ]
             if missing_fields:
-                warnings.append({"type": "missing_fields", "symbol": sym,
-                                 "date": str(bar.get("date")),
-                                 "fields": missing_fields})
+                warnings.append(
+                    {
+                        "type": "missing_fields",
+                        "symbol": sym,
+                        "date": str(bar.get("date")),
+                        "fields": missing_fields,
+                    }
+                )
                 break
     if not by_symbol:
         warnings.append({"type": "no_data", "message": "no symbols covered in requested window"})
@@ -322,7 +335,7 @@ def build_indicator_summary(
     rollup_since: str | None = None,
     samples: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """生成计算耗时/覆盖标的数/缺失告警结构化摘要。"""
+    """Build a canonical structured JSON summary without duplicate keys."""
     missing_info = missing or {"missing_symbols": [], "insufficient_history": [], "warnings": []}
     warnings = list(missing_info.get("warnings", []))
     summary: dict[str, Any] = {
@@ -333,11 +346,9 @@ def build_indicator_summary(
         "dry_run": bool(dry_run),
         "symbols_requested": len(symbols_requested),
         "symbols_covered": symbols_covered,
-        "covered_symbols": symbols_covered,
         "rows_computed": rows_computed,
         "rows_written": rows_written,
         "elapsed_ms": elapsed_ms,
-        "duration_ms": elapsed_ms,
         "compute_elapsed_ms": compute_elapsed_ms,
         "missing_symbols": missing_info.get("missing_symbols", []),
         "insufficient_history": missing_info.get("insufficient_history", []),
@@ -352,14 +363,15 @@ def build_indicator_summary(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="收盘计算日频技术指标宽表写入 stock_daily_indicator")
+    ap = argparse.ArgumentParser(description="Compute daily technical indicators into stock_daily_indicator.")
     ap.add_argument("--market", default="A_SHARE")
-    ap.add_argument("--symbols", default="", help="逗号分隔标的代码（留空=全市场）")
-    ap.add_argument("--days", type=int, default=1, help="重算最近 N 个交易日并落库（默认 1=最新交易日）")
-    ap.add_argument("--lookback", type=int, default=DEFAULT_LOOKBACK_CALENDAR_DAYS, help="拉取日线自然日窗口")
-    ap.add_argument("--rollup-kline", action="store_true", help="先从 kline_local 1m 聚合补齐 stock_daily")
+    ap.add_argument("--symbols", default="", help="Comma-separated symbols (empty = full market)")
+    ap.add_argument("--days", type=int, default=1, help="Recompute latest N trading days")
+    ap.add_argument("--lookback", type=int, default=DEFAULT_LOOKBACK_CALENDAR_DAYS, help="Calendar-day window")
+    ap.add_argument("--rollup-kline", action="store_true", help="Roll up 1m kline_local into stock_daily first")
+    ap.add_argument("--allow-cluster", action="store_true", help="Allow non-loopback ClickHouse host")
     ap.add_argument("--batch-size", type=int, default=1000)
-    ap.add_argument("--dry-run", action="store_true", help="仅计算打印前 5 条，不写入 ClickHouse")
+    ap.add_argument("--dry-run", action="store_true", help="Compute and print samples without writing")
     args = ap.parse_args()
 
     started = time.monotonic()
@@ -368,6 +380,7 @@ def main() -> int:
         url=os.environ.get("HQ_CLICKHOUSE_URL", "http://127.0.0.1:23004"),
         user=os.environ.get("HQ_CLICKHOUSE_USER", "hqpush"),
         password=os.environ.get("HQ_CLICKHOUSE_PASSWORD", ""),
+        allow_cluster=True if args.allow_cluster else None,
     )
     d1 = datetime.date.today().isoformat()
     d0 = (datetime.date.today() - datetime.timedelta(days=max(args.lookback, 90))).isoformat()
@@ -376,14 +389,13 @@ def main() -> int:
         rollup_since = (datetime.date.today() - datetime.timedelta(days=max(args.days * 2, 7))).isoformat()
         rollup_kline_to_daily(ch, args.market, rollup_since)
 
-    params = {"mkt": args.market, "d0": d0, "d1": d1}
+    params: dict[str, str] = {"mkt": args.market, "d0": d0, "d1": d1}
     sym_filter = ""
     requested_symbols: list[str] = []
     if args.symbols.strip():
         syms = [s.strip() for s in args.symbols.split(",") if s.strip()]
         requested_symbols = [s for s in syms if s.replace(".", "").replace("-", "").isalnum()]
-        safe_syms = requested_symbols
-        params["syms"] = "[" + ",".join(f"'{s}'" for s in safe_syms) + "]"
+        params["syms"] = "[" + ",".join(f"'{s}'" for s in requested_symbols) + "]"
         sym_filter = " AND symbol IN {syms:Array(String)}"
 
     sql = (
@@ -404,12 +416,15 @@ def main() -> int:
     ver = int(time.time() * 1000)
     out_rows: list[dict[str, Any]] = []
     for sym, bars in by_sym.items():
-        out_rows.extend(compute_indicators_for_symbol(args.market, sym, bars, emit_last_n=args.days, ingest_version=ver))
+        out_rows.extend(
+            compute_indicators_for_symbol(args.market, sym, bars, emit_last_n=args.days, ingest_version=ver)
+        )
 
     rows_written = 0
     if not args.dry_run:
-        for i in range(0, len(out_rows), max(args.batch_size, 100)):
-            batch = out_rows[i : i + max(args.batch_size, 100)]
+        step = max(args.batch_size, 100)
+        for i in range(0, len(out_rows), step):
+            batch = out_rows[i : i + step]
             payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in batch) + "\n").encode("utf-8")
             ch.execute("INSERT INTO stock_daily_indicator FORMAT JSONEachRow", body=payload)
             rows_written += len(batch)
@@ -436,4 +451,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

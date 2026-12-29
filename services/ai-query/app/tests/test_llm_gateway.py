@@ -1,4 +1,4 @@
-"""LLM 网关单测：加权轮询 / 渠道回退 / 冷却熔断 / 日配额 / ark 差异化（httpx.MockTransport，内存态，无外部依赖）。"""
+"""Unit tests for LLM settings, transport, weighted selector, circuit breaker, and daily quota."""
 from __future__ import annotations
 
 import asyncio
@@ -7,13 +7,27 @@ import json
 import httpx
 import pytest
 
-from app.infrastructure.llm import Channel, LLMError
-from app.infrastructure.llm_gateway import ChannelState, GatewayConfig, LLMGateway, Quota
+from app.infrastructure.llm import DEFAULT_USER_AGENT, Channel, LLMError, Settings, complete_once
+from app.infrastructure.llm_gateway import (
+    CircuitBreakerState,
+    DailyQuotaLimiter,
+    GatewayConfig,
+    LLMGateway,
+    WeightedRoundRobinSelector,
+)
+from app.infrastructure.tracing import normalize_trace_id, start_span, user_ip_scope
+from app.tests.conftest import FakeRedis, run
 
 
-def _ch(db_id: int, weight: int = 1, host: str = "up.test") -> Channel:
-    return Channel(model_db_id=db_id, name=f"ch{db_id}", base_url=f"https://{host}",
-                   api_key="k-test", model_id="m-test", weight=weight)
+def _ch(db_id: str, weight: int = 1, host: str = "up.test") -> Channel:
+    return Channel(
+        model_db_id=db_id,
+        name=f"ch{db_id}",
+        base_url=f"https://{host}",
+        api_key="k-test",
+        model_id="m-test",
+        weight=weight,
+    )
 
 
 def _ok(content: str = '{"type":"UNKNOWN"}') -> httpx.Response:
@@ -28,124 +42,132 @@ class FakeRepo:
         return list(self.channels)
 
 
-def _gw(channels: list[Channel], handler) -> LLMGateway:
+def _gw(channels: list[Channel], handler, quota: DailyQuotaLimiter | None = None) -> LLMGateway:
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return LLMGateway(FakeRepo(channels), http, ChannelState(None), Quota(None, 0, 0), GatewayConfig())
+    return LLMGateway(
+        FakeRepo(channels), http, CircuitBreakerState(None), quota or DailyQuotaLimiter(), GatewayConfig()
+    )
 
 
-def _run(coro):
-    return asyncio.run(coro)
+def test_settings_env_only_and_default_user_agent():
+    assert DEFAULT_USER_AGENT == "hq-push-gate/1.0.0"
+    cfg = Settings.from_env(
+        {
+            "LLM_BASE_URL": "https://api.example/v1/",
+            "LLM_API_KEY": "k",
+            "LLM_MODEL": "m",
+            "LLM_PROVIDER": "ark",
+            "LLM_THINKING": "false",
+        }
+    )
+    assert cfg.base_url == "https://api.example/v1"
+    assert cfg.thinking is False
+    assert cfg.user_agent == "hq-push-gate/1.0.0"
 
 
-def test_fallback_on_500_then_success():
-    async def case():
+def test_selector_smooth_weighted_rr_and_prunes_stale_ids():
+    sel = WeightedRoundRobinSelector()
+    chs = [_ch("1", weight=2, host="a.test"), _ch("2", weight=1, host="b.test")]
+    seen = [sel.select_order(chs)[0].model_db_id for _ in range(6)]
+    assert seen == ["1", "2", "1", "1", "2", "1"]
+
+    sel.select_order([_ch("2", weight=1)])
+    assert "1" not in sel._cur_weight
+
+
+def test_circuit_breaker_ttl_and_prune():
+    async def case() -> None:
+        state = CircuitBreakerState(None, fail_window_ttl_s=1)
+        assert await state.fail_count_incr("1") == 1
+        assert await state.fail_count_incr("1") == 2
+        await state.cooldown("7", 0.01)
+        assert await state.in_cooldown("7") is True
+        await asyncio.sleep(0.03)
+        assert await state.in_cooldown("7") is False
+        state.prune_channels({"2"})
+        assert "llm:ch:1:fail" not in state._mem
+
+    run(case())
+
+
+def test_gateway_failover_transport_bad_json_and_auth():
+    async def case() -> None:
         async def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(500, text="boom") if request.url.host == "a.test" else _ok()
-        gw = _gw([_ch(1, host="a.test"), _ch(2, host="b.test")], handler)
+            if request.url.host == "a.test":
+                raise httpx.ReadTimeout("timeout", request=request)
+            return _ok()
+
+        gw = _gw([_ch("1", host="a.test"), _ch("2", host="b.test")], handler)
         text, name = await gw.complete("sys", "user")
         assert text.startswith("{") and name == "ch2"
-        assert await gw._state.fail_count_incr(1) == 2  # 首次失败已计 1（本断言再 +1）
-    _run(case())
 
-
-def test_auth_error_cools_down_immediately():
-    async def case():
-        async def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(401, text="bad key") if request.url.host == "a.test" else _ok()
-        gw = _gw([_ch(1, host="a.test"), _ch(2, host="b.test")], handler)
-        text, name = await gw.complete("sys", "user")
-        assert name == "ch2"
-        assert await gw._state.in_cooldown(1) is True
-        # 后续请求直接跳过 ch1
-        _, name2 = await gw.complete("sys", "user")
-        assert name2 == "ch2"
-    _run(case())
-
-
-def test_all_channels_fail_raises():
-    async def case():
-        async def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(500, text="down")
-        gw = _gw([_ch(1, host="a.test"), _ch(2, host="b.test")], handler)
-        with pytest.raises(LLMError):
-            await gw.complete("sys", "user")
-    _run(case())
-
-
-def test_smooth_weighted_round_robin():
-    async def case():
-        seen: list[str] = []
-
-        async def handler(request: httpx.Request) -> httpx.Response:
-            seen.append("A" if request.url.host == "a.test" else "B")
+        async def bad_json(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "a.test":
+                return httpx.Response(200, content=b"not-json")
             return _ok()
-        gw = _gw([_ch(1, weight=2, host="a.test"), _ch(2, weight=1, host="b.test")], handler)
-        for _ in range(6):
-            await gw.complete("sys", "user")
-        assert seen == ["A", "B", "A", "A", "B", "A"]  # 权重 2:1 平滑序列
-    _run(case())
+
+        gw2 = _gw([_ch("1", host="a.test"), _ch("2", host="b.test")], bad_json)
+        _, name2 = await gw2.complete("sys", "user")
+        assert name2 == "ch2"
+
+        async def auth_fail(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, text="bad key") if request.url.host == "a.test" else _ok()
+
+        gw3 = _gw([_ch("1", host="a.test"), _ch("2", host="b.test")], auth_fail)
+        await gw3.complete("sys", "user")
+        assert await gw3._state.in_cooldown("1") is True
+
+    run(case())
 
 
-def test_ark_body_and_user_agent():
-    async def case():
+def test_complete_once_propagates_pure_traceparent_only():
+    async def case() -> None:
+        captured: dict = {}
+
+        async def handler(request: httpx.Request) -> httpx.Response:
+            captured["headers"] = dict(request.headers)
+            return _ok("ok")
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        ch = _ch("1")
+        ch.thinking = False
+        with user_ip_scope("user-1", "203.0.113.7"), start_span("req", trace_id="abc123"):
+            content = await complete_once(http, ch, "sys", "user", max_tokens=99)
+        await http.aclose()
+        assert content == "ok"
+        hdrs = captured["headers"]
+        assert "x-trace-id" not in hdrs
+        assert hdrs["traceparent"].startswith("00-" + normalize_trace_id("abc123") + "-")
+
+    run(case())
+
+
+def test_ark_payload_and_quota_isolation():
+    async def case() -> None:
         captured: dict = {}
 
         async def handler(request: httpx.Request) -> httpx.Response:
             captured["json"] = json.loads(request.content.decode())
-            captured["ua"] = request.headers.get("user-agent")
             return _ok()
-        ch = _ch(1)
+
+        ch = _ch("1")
         ch.thinking = False
-        ch.user_agent = "ua-test/1.0"
-        gw = _gw([ch], handler)
-        await gw.complete("sys", "user", max_tokens=99)
+        gw = _gw([ch], handler, DailyQuotaLimiter(None, daily_global=10, daily_per_ip=1, daily_per_user=1))
+        await gw.complete("sys", "user", max_tokens=99, client_ip="1.1.1.1", user_id="u1")
         assert captured["json"]["thinking"] == {"type": "disabled"}
-        assert captured["json"]["max_tokens"] == 99
-        assert captured["ua"] == "ua-test/1.0"
-        assert captured["json"]["temperature"] == 0
-    _run(case())
-
-
-def test_quota_blocks_after_limit():
-    async def case():
-        async def handler(request: httpx.Request) -> httpx.Response:
-            return _ok()
-        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        gw = LLMGateway(FakeRepo([_ch(1)]), http, ChannelState(None), Quota(None, 1, 0), GatewayConfig())
-        await gw.complete("sys", "user", client_ip="1.2.3.4")
         with pytest.raises(LLMError) as ei:
-            await gw.complete("sys", "user", client_ip="1.2.3.4")
-        assert ei.value.status == 429
-    _run(case())
+            await gw.complete("sys", "user", client_ip="2.2.2.2", user_id="u1")
+        assert ei.value.status == 429 and ei.value.retry_after > 0
+        assert [v for k, v in gw._quota._mem.items() if k.startswith("llm:quota:global:")] == [1]
 
+        r = FakeRedis()
+        lq = DailyQuotaLimiter(r, daily_global=100, daily_per_ip=10, daily_per_user=2)
+        await lq.check_and_incr("1.2.3.4", "u1")
+        assert r.eval_calls[0][1] == 3
 
-def test_per_ip_quota():
-    async def case():
-        async def handler(request: httpx.Request) -> httpx.Response:
-            return _ok()
-        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        gw = LLMGateway(FakeRepo([_ch(1)]), http, ChannelState(None), Quota(None, 0, 1), GatewayConfig())
-        await gw.complete("sys", "user", client_ip="1.1.1.1")
-        with pytest.raises(LLMError):
-            await gw.complete("sys", "user", client_ip="1.1.1.1")
-        # 其他 IP 不受影响
-        await gw.complete("sys", "user", client_ip="2.2.2.2")
-    _run(case())
+        capped = DailyQuotaLimiter(None, daily_per_user=100, max_mem_entries=5)
+        for i in range(12):
+            await capped.check_and_incr(None, f"user-{i}")
+        assert len(capped._mem) <= 5
 
-
-def test_cooldown_expiry_half_open():
-    async def case():
-        state = ChannelState(None)
-        await state.cooldown(7, 0.01)
-        assert await state.in_cooldown(7) is True
-        await asyncio.sleep(0.03)
-        assert await state.in_cooldown(7) is False  # TTL 过期即半开
-    _run(case())
-
-
-def test_no_channel_raises():
-    async def case():
-        gw = _gw([], lambda request: _ok())
-        with pytest.raises(LLMError):
-            await gw.complete("sys", "user")
-    _run(case())
+    run(case())

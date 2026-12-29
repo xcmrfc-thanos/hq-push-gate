@@ -1,15 +1,10 @@
-"""LLM 网关（docs/12 B16-A2）：平滑加权轮询 + 冷却熔断 + 日配额 + 并发帽 + TLS 预热。
-
-熔断口径（状态存 Redis 跨副本共享，键 llm:ch:{id}:fail / llm:ch:{id}:cooldown；Redis 不可用降级进程内）：
-- 连续失败 ≥5 → 冷却 60s×2^n（封顶 600s），冷却 TTL 过期即半开放行；
-- 401/403（坏凭据）直接冷却 300s；429 冷却 60s；成功清零。
-日配额（防刷量，缺陷 #22）：llm:quota:global:{date} 与 llm:quota:ip:{ip}:{date}，CST 午夜过期；
-per-user 配额待 B17 统一转发 uid 后升级（docs/12 §1.1）。
-"""
+"""LLM gateway: smooth weighted round-robin, circuit breaker state machine, and daily quotas."""
 from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import time
+from typing import Any
 
 import httpx
 from prometheus_client import Counter, Histogram
@@ -22,25 +17,33 @@ CST = _dt.timezone(_dt.timedelta(hours=8))
 FAIL_THRESHOLD = 5
 COOLDOWN_BASE_S = 60
 COOLDOWN_MAX_S = 600
-AUTH_COOLDOWN_S = 300      # 401/403 坏凭据：短期重试无意义
-RATE_COOLDOWN_S = 60       # 429：歇一分钟再回来
-MAX_ATTEMPTS = 3           # 单请求最多试 3 个不同渠道
+AUTH_COOLDOWN_S = 300
+RATE_COOLDOWN_S = 60
+MAX_ATTEMPTS = 3
+FAIL_WINDOW_TTL_S = 300
 
-_REQS = Counter("llm_upstream_requests_total", "LLM 渠道请求结果数", ["channel", "result"])
-_LAT = Histogram("llm_upstream_seconds", "LLM 渠道请求耗时秒", ["channel"],
-                 buckets=(0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30))
+_REQS = Counter("llm_upstream_requests_total", "LLM channel request outcomes", ["channel", "result"])
+_LAT = Histogram(
+    "llm_upstream_seconds",
+    "LLM channel request latency in seconds",
+    ["channel"],
+    buckets=(0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+)
 
 
 class GatewayConfig:
-    def __init__(self, max_attempts: int = MAX_ATTEMPTS, max_concurrency: int = 10,
-                 fail_threshold: int = FAIL_THRESHOLD,
-                 daily_global: int = 2000, daily_per_ip: int = 50,
-                 prewarm_interval: float = 60.0) -> None:
+    """Routing, concurrency, circuit breaker, and prewarm settings for ``LLMGateway``."""
+
+    def __init__(
+        self,
+        max_attempts: int = MAX_ATTEMPTS,
+        max_concurrency: int = 10,
+        fail_threshold: int = FAIL_THRESHOLD,
+        prewarm_interval: float = 60.0,
+    ) -> None:
         self.max_attempts = max_attempts
         self.max_concurrency = max_concurrency
         self.fail_threshold = fail_threshold
-        self.daily_global = daily_global
-        self.daily_per_ip = daily_per_ip
         self.prewarm_interval = prewarm_interval
 
 
@@ -50,33 +53,72 @@ def _cst_midnight_ttl() -> int:
     return max(1, int((nxt - now).total_seconds()))
 
 
-class ChannelState:
-    """失败计数与冷却：Redis SETEX/INCR（跨副本一致），Redis 不可用降级进程内 dict。"""
+class WeightedRoundRobinSelector:
+    """Nginx-style smooth weighted round-robin strategy with stale channel pruning."""
 
-    def __init__(self, rdb=None) -> None:
+    def __init__(self) -> None:
+        self._cur_weight: dict[str, int] = {}
+
+    def select_order(self, channels: list[Channel]) -> list[Channel]:
+        """Return ``channels`` ordered with the selected primary channel first."""
+        if not channels:
+            return []
+        active_ids = {c.model_db_id for c in channels}
+        for stale_id in [cid for cid in self._cur_weight if cid not in active_ids]:
+            self._cur_weight.pop(stale_id, None)
+
+        total = sum(c.weight for c in channels)
+        best = channels[0]
+        for ch in channels:
+            self._cur_weight[ch.model_db_id] = self._cur_weight.get(ch.model_db_id, 0) + ch.weight
+            if self._cur_weight[ch.model_db_id] > self._cur_weight[best.model_db_id]:
+                best = ch
+        self._cur_weight[best.model_db_id] -= total
+        rest = sorted((c for c in channels if c is not best), key=lambda c: (-c.weight, c.model_db_id))
+        return [best, *rest]
+
+
+class CircuitBreakerState:
+    """Per-channel failure/cooldown state machine backed by Redis with TTL-aware memory fallback."""
+
+    def __init__(self, rdb: Any = None, fail_window_ttl_s: int = FAIL_WINDOW_TTL_S) -> None:
         self._rdb = rdb
-        self._mem: dict[str, tuple[int, float]] = {}  # key -> (value, 过期 epoch)；value=0 表冷却标记
+        self._fail_window_ttl_s = max(1, int(fail_window_ttl_s))
+        self._mem: dict[str, tuple[int, float]] = {}
 
-    async def _incr(self, key: str, ttl: int = 0) -> int:
+    def _prune_expired(self, now: float) -> None:
+        for key in [k for k, (_v, exp) in self._mem.items() if exp and now > exp]:
+            self._mem.pop(key, None)
+
+    def prune_channels(self, active_ids: set[str]) -> None:
+        """Remove in-memory entries belonging to deleted or disabled channel IDs."""
+        for key in list(self._mem.keys()):
+            parts = key.split(":")
+            if len(parts) >= 4 and parts[2] not in active_ids:
+                self._mem.pop(key, None)
+
+    async def _incr(self, key: str, ttl: int) -> int:
         if self._rdb is not None:
             try:
                 n = int(await self._rdb.incr(key))
-                if ttl:
+                if ttl > 0:
                     await self._rdb.expire(key, ttl)
                 return n
-            except Exception:  # noqa: BLE001 Redis 降级
+            except Exception:  # noqa: BLE001 fall back to in-memory counters
                 pass
+        now = time.monotonic()
+        self._prune_expired(now)
         val, exp = self._mem.get(key, (0, 0.0))
-        import time as _t
-        if exp and _t.monotonic() > exp:
+        if exp and now > exp:
             val = 0
-        self._mem[key] = (val + 1, exp)
+        new_exp = now + ttl if ttl > 0 else 0.0
+        self._mem[key] = (val + 1, new_exp)
         return val + 1
 
     async def fail_count_incr(self, ch_id: str) -> int:
-        return await self._incr(f"llm:ch:{ch_id}:fail")
+        return await self._incr(f"llm:ch:{ch_id}:fail", self._fail_window_ttl_s)
 
-    async def cooldown(self, ch_id: str, seconds: int) -> None:
+    async def cooldown(self, ch_id: str, seconds: float) -> None:
         key = f"llm:ch:{ch_id}:cooldown"
         if self._rdb is not None:
             try:
@@ -84,8 +126,9 @@ class ChannelState:
                 return
             except Exception:  # noqa: BLE001
                 pass
-        import time as _t
-        self._mem[key] = (1, _t.monotonic() + max(0.001, seconds))
+        now = time.monotonic()
+        self._prune_expired(now)
+        self._mem[key] = (1, now + max(0.001, float(seconds)))
 
     async def in_cooldown(self, ch_id: str) -> bool:
         key = f"llm:ch:{ch_id}:cooldown"
@@ -94,9 +137,10 @@ class ChannelState:
                 return bool(await self._rdb.exists(key))
             except Exception:  # noqa: BLE001
                 pass
-        import time as _t
+        now = time.monotonic()
+        self._prune_expired(now)
         val, exp = self._mem.get(key, (0, 0.0))
-        return val > 0 and _t.monotonic() <= exp
+        return val > 0 and now <= exp
 
     async def reset(self, ch_id: str) -> None:
         for key in (f"llm:ch:{ch_id}:fail", f"llm:ch:{ch_id}:cooldown"):
@@ -125,17 +169,19 @@ return {1, 0}
 """
 
 
-class Quota:
-    """日配额计数（0=不限）：先到先得，超限抛 LLMError(status=429, retry_after=距 CST 午夜秒)。
-
-    维度顺序：per_user -> per_ip -> global；任一维度超限时不扣减任何维度配额（Redis 原子 Lua /
-    内存模式先全量检查再统一 +1）。user_id 来自可信代理转发的 X-User-Id 或已验签/可信来源 JWT uid claim。
-    """
+class DailyQuotaLimiter:
+    """Atomic per-user, per-IP, and global daily quota limiter (0 disables a dimension)."""
 
     MEM_ENTRY_LIMIT = 10000
 
-    def __init__(self, rdb=None, daily_global: int = 0, daily_per_ip: int = 0,
-                 daily_per_user: int = 0, max_mem_entries: int = MEM_ENTRY_LIMIT) -> None:
+    def __init__(
+        self,
+        rdb: Any = None,
+        daily_global: int = 0,
+        daily_per_ip: int = 0,
+        daily_per_user: int = 0,
+        max_mem_entries: int = MEM_ENTRY_LIMIT,
+    ) -> None:
         self._rdb = rdb
         self.daily_global = daily_global
         self.daily_per_ip = daily_per_ip
@@ -145,7 +191,6 @@ class Quota:
         self._max_mem_entries = max(1, int(max_mem_entries))
 
     def _prune_mem(self, date: str) -> None:
-        """清理历史日期键并按上限淘汰最旧条目，避免 Redis 降级时内存无界增长。"""
         suffix = f":{date}"
         for key in [k for k in self._mem if not k.endswith(suffix)]:
             self._mem.pop(key, None)
@@ -155,6 +200,7 @@ class Quota:
                 self._mem.pop(key, None)
 
     async def check_and_incr(self, client_ip: str | None = None, user_id: str | None = None) -> None:
+        """Check all enabled quota dimensions and increment atomically only if all pass."""
         date = _dt.datetime.now(CST).strftime("%Y%m%d")
         ttl = _cst_midnight_ttl()
         if self._mem_date != date:
@@ -162,16 +208,14 @@ class Quota:
             self._mem_date = date
         elif len(self._mem) > self._max_mem_entries:
             self._prune_mem(date)
+
         dims: list[tuple[str, int, str]] = []
         if self.daily_per_user > 0 and user_id:
-            dims.append((f"llm:quota:user:{user_id}:{date}", self.daily_per_user,
-                         "llm user daily quota exceeded"))
+            dims.append((f"llm:quota:user:{user_id}:{date}", self.daily_per_user, "llm user daily quota exceeded"))
         if self.daily_per_ip > 0 and client_ip:
-            dims.append((f"llm:quota:ip:{client_ip}:{date}", self.daily_per_ip,
-                         "llm ip daily quota exceeded"))
+            dims.append((f"llm:quota:ip:{client_ip}:{date}", self.daily_per_ip, "llm ip daily quota exceeded"))
         if self.daily_global > 0:
-            dims.append((f"llm:quota:global:{date}", self.daily_global,
-                         "llm daily quota exceeded"))
+            dims.append((f"llm:quota:global:{date}", self.daily_global, "llm daily quota exceeded"))
         if not dims:
             return
 
@@ -179,8 +223,7 @@ class Quota:
             try:
                 keys = [d[0] for d in dims]
                 limits = [str(d[1]) for d in dims]
-                res = await self._rdb.eval(_QUOTA_CHECK_AND_INCR_LUA, len(keys),
-                                           *keys, str(ttl), *limits)
+                res = await self._rdb.eval(_QUOTA_CHECK_AND_INCR_LUA, len(keys), *keys, str(ttl), *limits)
                 ok = int(res[0]) if isinstance(res, (list, tuple)) else int(res)
                 if not ok:
                     idx = int(res[1]) if isinstance(res, (list, tuple)) and len(res) > 1 else 1
@@ -188,7 +231,7 @@ class Quota:
                 return
             except LLMError:
                 raise
-            except Exception:  # noqa: BLE001 Redis 降级到进程内
+            except Exception:  # noqa: BLE001 fall back to in-memory counters
                 pass
 
         for key, limit, msg in dims:
@@ -201,36 +244,49 @@ class Quota:
 
 
 class LLMGateway:
-    def __init__(self, repo, http: httpx.AsyncClient, state: ChannelState | None = None,
-                 quota: Quota | None = None, cfg: GatewayConfig | None = None) -> None:
+    """Multi-channel LLM gateway combining selection strategy, circuit breaking, and quotas."""
+
+    def __init__(
+        self,
+        repo: Any,
+        http: httpx.AsyncClient,
+        state: CircuitBreakerState | None = None,
+        quota: DailyQuotaLimiter | None = None,
+        cfg: GatewayConfig | None = None,
+        selector: WeightedRoundRobinSelector | None = None,
+    ) -> None:
         self._repo = repo
         self._http = http
-        self._state = state or ChannelState(None)
-        self._quota = quota or Quota(None, 0, 0)
+        self._state = state or CircuitBreakerState(None)
+        self._quota = quota or DailyQuotaLimiter(None, 0, 0)
         self._cfg = cfg or GatewayConfig()
+        self._selector = selector or WeightedRoundRobinSelector()
         self._sem = asyncio.Semaphore(self._cfg.max_concurrency)
-        self._cur_weight: dict[str, int] = {}  # 平滑加权轮询游标（nginx 算法）
 
-    async def complete(self, system: str, user: str, max_tokens: int = 300,
-                       client_ip: str | None = None, user_id: str | None = None) -> tuple[str, str]:
-        """返回 (content, channel_name)；全部渠道失败抛最后一个 LLMError。
-
-        client_ip/user_id 缺省时从请求上下文（可信代理解析后的 contextvar）读取，透传异步链路。
-        """
+    async def complete(
+        self,
+        system: str,
+        user: str,
+        max_tokens: int = 300,
+        client_ip: str | None = None,
+        user_id: str | None = None,
+    ) -> tuple[str, str]:
+        """Execute completion with failover across healthy channels; returns ``(content, channel_name)``."""
         if client_ip is None:
             client_ip = current_client_ip() or None
         if user_id is None:
             user_id = current_user_id() or None
         await self._quota.check_and_incr(client_ip, user_id)
-        channels = [
-            c for c in await self._repo.list_channels("chat")
-            if not await self._state.in_cooldown(c.model_db_id)
-        ]
+
+        all_channels = await self._repo.list_channels("chat")
+        self._state.prune_channels({c.model_db_id for c in all_channels})
+        channels = [c for c in all_channels if not await self._state.in_cooldown(c.model_db_id)]
         if not channels:
             raise LLMError("no available llm channel")
+
         tried_ids: set[str] = set()
         last_err: LLMError | None = None
-        for ch in self._order(channels):
+        for ch in self._selector.select_order(channels):
             if len(tried_ids) >= self._cfg.max_attempts:
                 break
             if ch.model_db_id in tried_ids:
@@ -238,15 +294,19 @@ class LLMGateway:
             tried_ids.add(ch.model_db_id)
             try:
                 async with self._sem:
-                    import time as _t
-                    t0 = _t.monotonic()
-                    with start_span("llm.complete", kind="client", attributes={
-                        "llm.channel": ch.name, "llm.model": ch.model_id,
-                        "llm.endpoint": ch.model_db_id,
-                    }) as span:
+                    t0 = time.monotonic()
+                    with start_span(
+                        "llm.complete",
+                        kind="client",
+                        attributes={
+                            "llm.channel": ch.name,
+                            "llm.model": ch.model_id,
+                            "llm.endpoint": ch.model_db_id,
+                        },
+                    ) as span:
                         text = await complete_once(self._http, ch, system, user, max_tokens)
                         span.set_attribute("llm.channel.selected", ch.model_db_id)
-                    _LAT.labels(ch.name).observe(_t.monotonic() - t0)
+                    _LAT.labels(ch.name).observe(time.monotonic() - t0)
                 _REQS.labels(ch.name, "ok").inc()
                 await self._state.reset(ch.model_db_id)
                 return text, ch.name
@@ -255,20 +315,6 @@ class LLMGateway:
                 last_err = exc
                 await self._penalize(ch, exc)
         raise last_err or LLMError("all llm channels failed")
-
-    def _order(self, channels: list[Channel]) -> list[Channel]:
-        """平滑加权轮询选中队首，其余按权重降序作 fallback 序。"""
-        if not channels:
-            return channels
-        total = sum(c.weight for c in channels)
-        best = channels[0]
-        for c in channels:
-            self._cur_weight[c.model_db_id] = self._cur_weight.get(c.model_db_id, 0) + c.weight
-            if self._cur_weight[c.model_db_id] > self._cur_weight[best.model_db_id]:
-                best = c
-        self._cur_weight[best.model_db_id] -= total
-        rest = sorted((c for c in channels if c is not best), key=lambda c: (-c.weight, c.model_db_id))
-        return [best, *rest]
 
     async def _penalize(self, ch: Channel, err: LLMError) -> None:
         if err.status in (401, 403):
@@ -283,17 +329,18 @@ class LLMGateway:
             await self._state.cooldown(ch.model_db_id, cd)
 
     async def prewarm(self) -> None:
-        """GET {base_url}/models：提前完成 DNS/TCP/TLS 握手入连接池（TTFT 优化）。"""
+        """Warm DNS/TCP/TLS connections for all configured chat channels."""
         for ch in await self._repo.list_channels("chat"):
             try:
                 await self._http.get(
                     f"{ch.base_url}/models",
                     headers={"Authorization": f"Bearer {ch.api_key}", "User-Agent": ch.user_agent},
                 )
-            except Exception:  # noqa: BLE001 预热失败不影响服务
+            except Exception:  # noqa: BLE001 prewarm failures are non-fatal
                 pass
 
     async def prewarm_loop(self, interval: float | None = None) -> None:
+        """Periodically prewarm channel connections until cancelled."""
         while True:
             await self.prewarm()
             await asyncio.sleep(interval or self._cfg.prewarm_interval)

@@ -1,8 +1,8 @@
-// e2e 数据面验证工具（联调用）：读 topic 末尾 offset / tail 解码消息。
-// 用法：
+// e2e inspects Kafka topic offsets and tails messages (proto-decoding alert_event).
+// Usage:
 //
 //	go run ./scripts/e2e offsets <topic>
-//	go run ./scripts/e2e tail <topic> <秒数>     # tail alert_event 用 proto 解码，其余按字符串
+//	go run ./scripts/e2e tail <topic> <seconds>
 package main
 
 import (
@@ -10,23 +10,43 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"google.golang.org/protobuf/proto"
 
 	hqv1 "github.com/hqpush/gate/packages/contract/go/hq/v1"
-	"google.golang.org/protobuf/proto"
 )
+
+func kafkaBrokers() []string {
+	raw := strings.TrimSpace(os.Getenv("KAFKA_BROKERS"))
+	if raw == "" {
+		return []string{"127.0.0.1:23003"}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"127.0.0.1:23003"}
+	}
+	return out
+}
 
 func main() {
 	if len(os.Args) < 3 {
 		fmt.Println("usage: e2e offsets <topic> | e2e tail <topic> <seconds>")
 		os.Exit(2)
 	}
+	brokers := kafkaBrokers()
 	topic := os.Args[2]
 	switch os.Args[1] {
 	case "offsets":
-		cl := &kafka.Client{Addr: kafka.TCP("127.0.0.1:23003")}
+		cl := &kafka.Client{Addr: kafka.TCP(brokers...)}
 		res, err := cl.Metadata(context.Background(), &kafka.MetadataRequest{Topics: []string{topic}})
 		if err != nil {
 			fmt.Println("metadata:", err)
@@ -34,7 +54,7 @@ func main() {
 		}
 		for _, t := range res.Topics {
 			for _, p := range t.Partitions {
-				conn, err := kafka.DialLeader(context.Background(), "tcp", "127.0.0.1:23003", t.Name, int(p.ID))
+				conn, err := kafka.DialLeader(context.Background(), "tcp", brokers[0], t.Name, int(p.ID))
 				if err != nil {
 					fmt.Printf("%s[%d] err=%v\n", t.Name, p.ID, err)
 					continue
@@ -45,13 +65,21 @@ func main() {
 			}
 		}
 	case "tail":
-		secs, _ := strconv.Atoi(os.Args[3])
+		if len(os.Args) < 4 {
+			fmt.Println("usage: e2e tail <topic> <seconds>")
+			os.Exit(2)
+		}
+		secs, err := strconv.Atoi(os.Args[3])
+		if err != nil || secs <= 0 {
+			fmt.Println("tail seconds must be a positive integer")
+			os.Exit(2)
+		}
 		start := kafka.LastOffset
 		if os.Getenv("E2E_FROM") == "earliest" {
 			start = kafka.FirstOffset
 		}
 		r := kafka.NewReader(kafka.ReaderConfig{
-			Brokers:     []string{"127.0.0.1:23003"},
+			Brokers:     brokers,
 			Topic:       topic,
 			GroupID:     fmt.Sprintf("e2e-%d", time.Now().UnixNano()),
 			StartOffset: start,
@@ -81,6 +109,9 @@ func main() {
 			_ = r.CommitMessages(ctx, m)
 		}
 		fmt.Printf("tailed %d messages in %ds\n", n, secs)
+	default:
+		fmt.Println("usage: e2e offsets <topic> | e2e tail <topic> <seconds>")
+		os.Exit(2)
 	}
 }
 

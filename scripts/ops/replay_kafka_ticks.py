@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""受控 Kafka 行情回放脚本（ADR-047 待办 #1）。
+"""Controlled Kafka tick replay script with isolated ``replay-`` consumer groups.
 
-安全约束：
-- 默认 ``--dry-run`` 安全模式：只输出回放计划与审计摘要，不连接 Kafka、不生产消息；
-- 需要真实回放时显式传 ``--apply``（或 ``--no-dry-run``）；
-- 消费组强制以 ``replay-`` 开头，避免与实时链路消费组混用/提交生产 offset；
-- 支持时间窗、限速、条数上限与结构化 JSON 审计摘要。
+Safety defaults:
+- ``--dry-run`` is the default mode (no Kafka connection, emits audit JSON only).
+- Pass ``--apply`` to consume from the source topic and produce to the target topic.
+- Consumer groups are always forced to start with ``replay-``.
 
-用法：
+Usage:
   python3 scripts/ops/replay_kafka_ticks.py --dry-run
-  python3 scripts/ops/replay_kafka_ticks.py --apply --topic tick_raw \
+  python3 scripts/ops/replay_kafka_ticks.py --apply --topic tick_raw \\
       --from-ts 1767225600000 --to-ts 1767312000000 --group audit --limit 1000 --rate 200
 """
 from __future__ import annotations
@@ -19,20 +18,19 @@ import dataclasses
 import datetime as _dt
 import json
 import os
-import sys
 import time
-from typing import Any, Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any
 
 DEFAULT_TOPIC = "tick_raw"
 DEFAULT_BROKERS = os.environ.get("KAFKA_BROKERS", "127.0.0.1:23003")
 GROUP_PREFIX = "replay-"
+DEFAULT_IDLE_TIMEOUT_S = 5.0
 
 
 def ensure_replay_group(group: str | None, topic: str = DEFAULT_TOPIC) -> str:
-    """强制隔离消费组前缀：任何消费组最终都必须以 ``replay-`` 开头。"""
-    raw = (group or "").strip()
-    if not raw:
-        raw = (topic or DEFAULT_TOPIC).strip() or DEFAULT_TOPIC
+    """Enforce the ``replay-`` prefix on any consumer group name."""
+    raw = (group or "").strip() or (topic or DEFAULT_TOPIC).strip() or DEFAULT_TOPIC
     if not raw.startswith(GROUP_PREFIX):
         raw = GROUP_PREFIX + raw
     if raw == GROUP_PREFIX:
@@ -45,7 +43,7 @@ def _group_arg(value: str) -> str:
 
 
 def parse_timestamp_ms(value: Any, *, end_of_day: bool = False) -> int | None:
-    """解析毫秒/秒时间戳或 ISO-8601 时间，统一返回毫秒；空值返回 None。"""
+    """Parse millisecond/second epoch or ISO-8601 string into epoch milliseconds."""
     if value is None:
         return None
     if isinstance(value, bool):
@@ -54,32 +52,23 @@ def parse_timestamp_ms(value: Any, *, end_of_day: bool = False) -> int | None:
         num = float(value)
         if num < 0:
             raise ValueError(f"timestamp must be non-negative: {value}")
-        # 10_000_000_000 秒约为公元 2286 年，10^10 以下按秒处理，否则按毫秒
-        if abs(num) < 1e10:
-            return int(round(num * 1000.0))
-        return int(round(num))
+        return int(round(num * 1000.0)) if abs(num) < 1e10 else int(round(num))
     text = str(value).strip()
     if not text:
         return None
     try:
-        num = float(text)
+        return parse_timestamp_ms(float(text))
     except ValueError:
-        num = None
-    if num is not None:
-        return parse_timestamp_ms(num)
-    iso = text
-    if iso.endswith("Z") or iso.endswith("z"):
-        iso = iso[:-1] + "+00:00"
+        pass
+    iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         if len(iso) == 10:
             day = _dt.date.fromisoformat(iso)
-            hour, minute, second, micro = (23, 59, 59, 999999) if end_of_day else (0, 0, 0, 0)
-            dt = _dt.datetime(day.year, day.month, day.day, hour, minute, second, micro)
+            h, m, s, us = (23, 59, 59, 999999) if end_of_day else (0, 0, 0, 0)
+            parsed_dt = _dt.datetime(day.year, day.month, day.day, h, m, s, us)
         else:
-            dt = _dt.datetime.fromisoformat(iso)
-        if dt.tzinfo is None:
-            return int(round(dt.timestamp() * 1000.0))
-        return int(round(dt.timestamp() * 1000.0))
+            parsed_dt = _dt.datetime.fromisoformat(iso)
+        return int(round(parsed_dt.timestamp() * 1000.0))
     except ValueError as exc:
         raise ValueError(f"invalid timestamp: {value!r}") from exc
 
@@ -97,9 +86,9 @@ def should_replay(timestamp_ms: int | None, from_ms: int | None, to_ms: int | No
 
 
 class RateLimiter:
-    """简单令牌间隔限速器（默认按 msg/s 匀速发送）。"""
+    """Simple fixed-interval rate limiter in messages per second."""
 
-    def __init__(self, rate: float | None):
+    def __init__(self, rate: float | None) -> None:
         if rate is not None and rate <= 0:
             raise ValueError("rate must be > 0")
         self.rate = float(rate) if rate is not None else 0.0
@@ -134,6 +123,7 @@ class ReplayConfig:
     limit: int = 1000
     dry_run: bool = True
     brokers: str = DEFAULT_BROKERS
+    idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
 
     def effective_target(self) -> str:
         return (self.target_topic or self.topic).strip() or self.topic
@@ -145,11 +135,11 @@ class ReplayConfig:
             raise ValueError("limit must be >= 0")
         if self.rate is not None and self.rate <= 0:
             raise ValueError("rate must be > 0")
+        if self.idle_timeout_s <= 0:
+            raise ValueError("idle-timeout must be > 0")
         if self.from_ms is not None and self.to_ms is not None and self.from_ms > self.to_ms:
             raise ValueError("from-ts must be <= to-ts")
         self.group = ensure_replay_group(self.group, self.topic)
-        if not self.group.startswith(GROUP_PREFIX):
-            raise ValueError(f"group must start with {GROUP_PREFIX}")
 
 
 @dataclasses.dataclass
@@ -198,10 +188,10 @@ def _normalize_message(msg: Any) -> ReplayMessage:
 
 
 def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
-    """通过 confluent-kafka 消费源 topic（仅真实回放路径触发）。"""
+    """Consume messages until all assigned partitions hit EOF or ``idle_timeout_s`` elapses."""
     try:
-        from confluent_kafka import Consumer, KafkaError  # type: ignore
-    except Exception as exc:  # noqa: BLE001
+        from confluent_kafka import Consumer, KafkaError  # type: ignore[import-not-found]
+    except Exception as exc:
         raise RuntimeError(
             "confluent-kafka is required for live replay; use --dry-run for safe audit"
         ) from exc
@@ -211,22 +201,31 @@ def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
             "bootstrap.servers": config.brokers,
             "group.id": config.group,
             "enable.auto.commit": False,
+            "enable.partition.eof": True,
             "auto.offset.reset": "earliest",
         }
     )
     consumer.subscribe([config.topic])
+    eof_partitions: set[int] = set()
+    last_msg_at = time.monotonic()
     try:
         while True:
             raw = consumer.poll(1.0)
             if raw is None:
+                if (time.monotonic() - last_msg_at) >= config.idle_timeout_s:
+                    break
                 continue
             err = raw.error()
             if err is not None:
                 if getattr(err, "code", lambda: None)() == KafkaError._PARTITION_EOF:
+                    eof_partitions.add(int(raw.partition()))
+                    assigned = consumer.assignment()
+                    if assigned and len(eof_partitions) >= len(assigned):
+                        break
                     continue
                 raise RuntimeError(f"kafka consume error: {err}")
+            last_msg_at = time.monotonic()
             ts_type, ts_ms = raw.timestamp()
-            # confluent_kafka.TIMESTAMP_NOT_AVAILABLE == 0
             if ts_type == 0:
                 ts_ms = None
             yield ReplayMessage(
@@ -242,10 +241,10 @@ def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
 
 
 def kafka_producer_sink(brokers: str) -> tuple[Callable[[ReplayMessage, str], None], Callable[[], None]]:
-    """创建真实 Kafka 生产者 sink，返回 (produce_fn, flush_fn)。"""
+    """Create a Kafka producer sink returning ``(produce_fn, flush_fn)``."""
     try:
-        from confluent_kafka import Producer  # type: ignore
-    except Exception as exc:  # noqa: BLE001
+        from confluent_kafka import Producer  # type: ignore[import-not-found]
+    except Exception as exc:
         raise RuntimeError(
             "confluent-kafka is required for live replay; use --dry-run for safe audit"
         ) from exc
@@ -278,9 +277,9 @@ def execute_replay(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
-    """执行受控回放并返回结构化审计摘要（纯逻辑，可注入消息与 sink 单测）。"""
+    """Execute replay logic and return a canonical structured audit summary."""
     config.validate()
-    started_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    started_iso = _dt.datetime.now(_dt.UTC).isoformat()
     started = clock()
     limiter = RateLimiter(config.rate)
     target = config.effective_target()
@@ -298,7 +297,6 @@ def execute_replay(
     elif messages is not None:
         source = messages
     elif config.dry_run:
-        # 默认安全模式：离线输出计划，不触碰 Kafka
         source = []
     else:
         source = consume_kafka_messages(config)
@@ -341,7 +339,7 @@ def execute_replay(
     elif status != "error":
         status = "ok"
 
-    finished_iso = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    finished_iso = _dt.datetime.now(_dt.UTC).isoformat()
     audit: dict[str, Any] = {
         "event": "replay_audit",
         "status": status,
@@ -365,7 +363,6 @@ def execute_replay(
         "started_at": started_iso,
         "finished_at": finished_iso,
         "elapsed_ms": elapsed_ms,
-        "duration_ms": elapsed_ms,
     }
     if config.dry_run:
         audit["note"] = "dry-run safety mode: no Kafka connection and no production"
@@ -374,46 +371,31 @@ def execute_replay(
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="受控 Kafka 行情回放（默认 dry-run 安全模式，消费组强制 replay- 前缀隔离）"
+        description="Controlled Kafka tick replay (defaults to --dry-run; enforces replay- group prefix)."
     )
-    ap.add_argument("--topic", default=DEFAULT_TOPIC, help="源 topic（默认 tick_raw）")
-    ap.add_argument("--target-topic", default=None, help="目标 topic（默认与 --topic 相同）")
-    ap.add_argument("--from-ts", default=None, help="起始事件时间（毫秒/秒时间戳或 ISO-8601）")
-    ap.add_argument("--to-ts", default=None, help="结束事件时间（毫秒/秒时间戳或 ISO-8601）")
+    ap.add_argument("--topic", default=DEFAULT_TOPIC, help="Source topic (default: tick_raw)")
+    ap.add_argument("--target-topic", default=None, help="Target topic (default: same as --topic)")
+    ap.add_argument("--from-ts", default=None, help="Start event time (epoch ms/s or ISO-8601)")
+    ap.add_argument("--to-ts", default=None, help="End event time (epoch ms/s or ISO-8601)")
     ap.add_argument(
         "--group",
         type=_group_arg,
         default=ensure_replay_group(None, DEFAULT_TOPIC),
-        help="隔离消费组（自动强制 replay- 前缀，默认 replay-tick_raw）",
+        help="Consumer group (forced replay- prefix)",
     )
-    ap.add_argument("--rate", type=float, default=None, help="限速 msg/s（默认不限速）")
-    ap.add_argument("--limit", type=int, default=1000, help="最多回放条数（默认 1000）")
-    ap.add_argument(
-        "--brokers",
-        default=DEFAULT_BROKERS,
-        help="Kafka bootstrap servers（默认 KAFKA_BROKERS 或 127.0.0.1:23003）",
-    )
+    ap.add_argument("--rate", type=float, default=None, help="Rate limit in msg/s")
+    ap.add_argument("--limit", type=int, default=1000, help="Maximum messages to replay")
+    ap.add_argument("--idle-timeout", type=float, default=DEFAULT_IDLE_TIMEOUT_S, help="Stop after idle seconds")
+    ap.add_argument("--brokers", default=DEFAULT_BROKERS, help="Kafka bootstrap servers")
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--dry-run",
-        dest="dry_run",
-        action="store_true",
-        help="安全模式：仅输出审计计划，不连接 Kafka、不生产消息（默认）",
-    )
-    mode.add_argument(
-        "--no-dry-run",
-        "--apply",
-        dest="dry_run",
-        action="store_false",
-        help="真实回放：从源 topic 消费并写入目标 topic",
-    )
+    mode.add_argument("--dry-run", dest="dry_run", action="store_true", help="Plan only (default)")
+    mode.add_argument("--apply", dest="dry_run", action="store_false", help="Execute live replay")
     ap.set_defaults(dry_run=True)
     return ap
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = build_parser()
-    args = ap.parse_args(argv)
+    args = build_parser().parse_args(argv)
     try:
         from_ms = parse_timestamp_ms(args.from_ts)
         to_ms = parse_timestamp_ms(args.to_ts, end_of_day=True)
@@ -427,6 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             dry_run=bool(args.dry_run),
             brokers=args.brokers,
+            idle_timeout_s=args.idle_timeout,
         )
         cfg.validate()
     except ValueError as exc:
@@ -439,4 +422,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
