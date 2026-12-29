@@ -1,12 +1,12 @@
-import type { AlertRule, KlineBar } from "@hq/shared";
+import type { KlinePush } from "@hq/api-client";
+import type { AlertRule, KlineBar, SymbolScore } from "@hq/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App as AntdApp } from "antd";
 import type { KLineData } from "klinecharts";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/shared/api";
-import { dispatchKlineFrame } from "../model/use-kline-stream";
+import { api, realtime } from "@/shared/api";
 import { ChartPage } from "./chart-page";
 
 const { chartMock, initMock, disposeMock } = vi.hoisted(() => {
@@ -42,8 +42,48 @@ function renderPage() {
 
 const bars: KlineBar[] = [{ t: 1_700_000_040_000, o: 10, h: 10.5, l: 9.8, c: 10.25, v: 1000 }];
 
-describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭合帧", () => {
+const MOCK_SCORE: SymbolScore = {
+  market: "A_SHARE",
+  symbol: "600000",
+  name: "浦发银行",
+  trade_date: "2026-12-29",
+  total_score: 72.5,
+  fundamental_score: 80,
+  capital_score: 70,
+  news_score: 60,
+  behavior_score: 80,
+  factors: {
+    fundamental: { roe: 11.2, pe_ttm: 6.5, sub_scores: { roe: 76.5, pe_ttm: 88.0 } },
+    capital: { vol_ratio_5d: 1.35, turnover_rate: 0.85, sub_scores: { vol_ratio_5d: 71.0 } },
+    news: { event_count: 1, positive_count: 1, negative_count: 0, neutral_count: 0, citations: [] },
+    behavior: { volatility: 1.25, max_drawdown: 8.5, sub_scores: { volatility: 81.2 } },
+  },
+  history: [
+    {
+      trade_date: "2026-12-28",
+      total_score: 70,
+      fundamental_score: 78,
+      capital_score: 68,
+      news_score: 60,
+      behavior_score: 74,
+    },
+    {
+      trade_date: "2026-12-29",
+      total_score: 72.5,
+      fundamental_score: 80,
+      capital_score: 70,
+      news_score: 60,
+      behavior_score: 80,
+    },
+  ],
+};
+
+describe("ChartPage 叠加指标、预警横线、防拖拽误触、实时条与单例 onKline 闭合帧", () => {
+  let klineHandler: ((frame: KlinePush) => void) | null = null;
+
   beforeEach(() => {
+    klineHandler = null;
+    realtime.store.setState({ quotes: {} });
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
@@ -56,6 +96,14 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
         removeEventListener: vi.fn(),
         dispatchEvent: vi.fn(),
       })),
+    });
+    Object.defineProperty(window, "ResizeObserver", {
+      configurable: true,
+      value: class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
     });
     vi.spyOn(api, "listRules").mockResolvedValue([
       {
@@ -79,17 +127,23 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
     ]);
     vi.spyOn(api, "kline").mockResolvedValue(bars);
     vi.spyOn(api, "snapshot").mockResolvedValue([]);
+    vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(MOCK_SCORE);
+    vi.spyOn(realtime, "subscribeKline").mockImplementation((_sym, _period, handler) => {
+      klineHandler = handler;
+      return vi.fn();
+    });
   });
 
   afterEach(() => {
     cleanup();
+    realtime.store.setState({ quotes: {} });
     vi.restoreAllMocks();
     for (const fn of Object.values(chartMock)) fn.mockReset();
     initMock.mockImplementation(() => chartMock);
     disposeMock.mockReset();
   });
 
-  it("默认叠加 MA5/10/20/60 主图均线与成交量副图，切换副图为 MACD", async () => {
+  it("默认叠加 MA5/10/20/60 主图均线与成交量副图，切换副图为 MACD，并展示四维客观画像", async () => {
     renderPage();
     await waitFor(() =>
       expect(chartMock.createIndicator).toHaveBeenCalledWith(
@@ -98,6 +152,7 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
       ),
     );
     expect(chartMock.createIndicator).toHaveBeenCalledWith({ name: "VOL" }, false);
+    expect(await screen.findByText("四维客观画像")).toBeTruthy();
 
     fireEvent.click(screen.getByText("MACD"));
     await waitFor(() => expect(chartMock.createIndicator).toHaveBeenCalledWith({ name: "MACD" }, false));
@@ -167,7 +222,7 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
     );
   });
 
-  it("接收匹配标的与周期的 onKline 闭合帧并增量推送至图表，忽略其它周期/标的", async () => {
+  it("通过单例 realtime.subscribeKline 接收匹配闭合帧，并由顶部实时行情条独立响应 tick", async () => {
     const barCallback = vi.fn<(bar: KLineData) => void>();
     chartMock.setDataLoader.mockImplementation(
       (loader: { subscribeBar?: (opts: { callback: (bar: KLineData) => void }) => void }) => {
@@ -177,10 +232,29 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
 
     renderPage();
     await waitFor(() => expect(chartMock.setDataLoader).toHaveBeenCalled());
+    await waitFor(() => expect(klineHandler).not.toBeNull());
+
+    // 实时 tick 更新顶部独立行情条并直接推入图表聚合回调
+    act(() => {
+      realtime.store.setState({
+        quotes: {
+          "A_SHARE:600000": {
+            symbol: "A_SHARE:600000",
+            last: 10.66,
+            pct: 2.35,
+            vol: 15000,
+            ts: 1_700_000_050_000,
+          },
+        },
+      });
+    });
+    expect(await screen.findByText("10.6600")).toBeTruthy();
+    expect(screen.getByText("+2.35%")).toBeTruthy();
+    barCallback.mockClear();
 
     act(() => {
       // 不匹配的周期（5m）与不匹配的标的应被过滤
-      dispatchKlineFrame({
+      klineHandler?.({
         symbol: "A_SHARE:600000",
         period: 5,
         begin_ts: 1_700_000_100_000,
@@ -191,7 +265,7 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
         volume: 500,
         amount: 5250,
       });
-      dispatchKlineFrame({
+      klineHandler?.({
         symbol: "A_SHARE:600519",
         period: 1,
         begin_ts: 1_700_000_100_000,
@@ -206,7 +280,7 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触与 onKline 闭
     expect(barCallback).not.toHaveBeenCalled();
 
     act(() => {
-      dispatchKlineFrame({
+      klineHandler?.({
         symbol: "A_SHARE:600000",
         period: 1,
         begin_ts: 1_700_000_100_000,

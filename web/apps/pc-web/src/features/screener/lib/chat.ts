@@ -1,11 +1,4 @@
-import type {
-  AIChatPrevSummary,
-  AIChatPrevSymbol,
-  AIQueryResp,
-  CondNode,
-  ScreenFilters,
-  ScreenSummary,
-} from "@hq/shared";
+import type { AIQueryResp, CondNode, ScreenFilters, ScreenSummary } from "@hq/shared";
 
 /** 气泡对话消息（user / assistant）。 */
 export interface ChatBubble {
@@ -42,31 +35,6 @@ export function compactSummaryText(summary: ScreenSummary | null | undefined): s
   const firstHighlight = summary.highlights?.[0];
   if (firstHighlight) parts.push(firstHighlight);
   return parts.join("；").slice(0, 240);
-}
-
-/** 组装结构化白名单 prev_summary（前 5 只标的精简字段，控制多轮上下文体积）。 */
-export function compactSummary(
-  result: Pick<AIQueryResp, "summary" | "symbols"> | null | undefined,
-): AIChatPrevSummary | undefined {
-  const summary = result?.summary;
-  if (!summary) return undefined;
-  const symbols: AIChatPrevSymbol[] = (result.symbols ?? []).slice(0, 5).map((row) => {
-    const snap: AIChatPrevSymbol = { symbol: row.symbol };
-    if (row.name) snap.name = row.name;
-    if (row.industry) snap.industry = row.industry;
-    const board = row.board ?? row.market_board;
-    if (board) snap.board = board;
-    if (typeof row.pct === "number" && Number.isFinite(row.pct)) snap.pct = row.pct;
-    if (typeof row.last === "number" && Number.isFinite(row.last)) snap.last = row.last;
-    if (typeof row.amount === "number" && Number.isFinite(row.amount)) snap.amount = row.amount;
-    return snap;
-  });
-  return {
-    total: summary.total,
-    avg_pct: Number(summary.avg_pct.toFixed(2)),
-    top_industries: (summary.top_industries ?? []).slice(0, 3).map(({ name, count }) => ({ name, count })),
-    symbols,
-  };
 }
 
 /** 对话成功后的 AI 气泡文案：变更说明 + 精简盘面汇总 + 客观解释。 */

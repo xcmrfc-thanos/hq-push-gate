@@ -49,10 +49,11 @@ export const useRadarLogs = (radarId: string | null) =>
 export const useReplayRadarLog = (radarId: string) =>
   useInvalidatingMutation((logId: string) => api.replayRadarLog(radarId, logId), [queryKeys.radarLogs(radarId)]);
 
-export const useHookEndpoints = () =>
+export const useHookEndpoints = (enabled = true) =>
   useQuery({
     queryKey: queryKeys.hookEndpoints(),
     queryFn: ({ signal }) => api.listHookEndpoints({ signal }),
+    enabled,
   });
 
 export const useCreateHookEndpoint = () =>

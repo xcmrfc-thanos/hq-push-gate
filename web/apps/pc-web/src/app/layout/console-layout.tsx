@@ -1,3 +1,4 @@
+import { ErrorBoundary } from "@hq/web-core";
 import { Badge, Button, Layout, Menu, Modal, Typography } from "antd";
 import { useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
@@ -5,7 +6,6 @@ import { ThemeSwitch } from "@/features/preferences";
 import { ConnectionState } from "@/features/realtime";
 import { api, queryClient, session, useConnectionState, useUnreadAlertCount } from "@/shared/api";
 import { consoleRoutes } from "../router/route-manifest";
-import { ErrorBoundary } from "../ui/error-boundary";
 
 const { Header, Sider, Content } = Layout;
 

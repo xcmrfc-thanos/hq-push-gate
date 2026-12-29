@@ -1,26 +1,30 @@
 import {
   type AIQueryResp,
   type CondNode,
+  compactPrevSummary,
   conditionToRuleInput,
+  DEFAULT_SCORE_WEIGHTS,
   describeCondition,
   describeScreenFilters,
-  FALLBACK_SORTS,
   hasDailyIndicator,
   isUnknownCondition,
   joinSymbol,
+  type ScoreWeights,
   type ScreenFilters,
   validateCondition,
 } from "@hq/shared";
 import { downloadTextFile, watchlistStore } from "@hq/web-core";
+import { useQueryClient } from "@tanstack/react-query";
 import { Form } from "antd";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCreateRadar, useHookEndpoints } from "@/features/hooks";
 import { useCreateRule } from "@/features/rules";
 import { useNotify } from "@/shared/ui/notify";
 import { RESULT_LIMIT, useAIChat, useAIMeta, useFrequencyPreview, useScreen } from "../api/screener";
-import { type ChatBubble, type ChatSnapshot, compactSummary, describeAssistantReply } from "../lib/chat";
+import { type ChatBubble, type ChatSnapshot, describeAssistantReply } from "../lib/chat";
 import { assessFrequency } from "../lib/frequency";
 import { filterEnabledEndpoints } from "../lib/radar";
+import { isCustomScoreWeights, mergeScoreSortOptions, rankScreenerSymbols } from "../lib/score-ranking";
 import { autoVisibleColumnKeys, buildScreenerCsv, type ExtraColumnKey } from "../lib/table-columns";
 import type { ScreenerTemplatePayload } from "../ui/template-gallery";
 
@@ -37,15 +41,15 @@ export interface RadarDraftForm {
   tradingHoursOnly?: boolean;
 }
 
-/** AI 选股工作台 Headless 控制器：统一管理多轮对话、条件编排、动态列、批量自选与雷达保存。 */
+/** AI 选股工作台 Headless 控制器：统一管理多轮对话、条件编排、四维权重重排、动态列与雷达保存。 */
 export function useScreenerWorkbench() {
   const notify = useNotify();
+  const qc = useQueryClient();
   const meta = useAIMeta();
   const screen = useScreen();
   const chat = useAIChat();
   const createRule = useCreateRule();
   const createRadar = useCreateRadar();
-  const hookEndpoints = useHookEndpoints();
 
   const [cond, setCond] = useState<CondNode | null>(null);
   const [filters, setFilters] = useState<ScreenFilters>({});
@@ -57,19 +61,46 @@ export function useScreenerWorkbench() {
   const [snapshots, setSnapshots] = useState<ChatSnapshot[]>([]);
   const [explain, setExplain] = useState<ExplainNotice | null>(null);
   const [result, setResult] = useState<AIQueryResp | null>(null);
+  const [scoreWeights, setScoreWeights] = useState<ScoreWeights>({ ...DEFAULT_SCORE_WEIGHTS });
   const [visibleExtraKeys, setVisibleExtraKeys] = useState<ExtraColumnKey[]>([]);
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [radarOpen, setRadarOpen] = useState(false);
   const [radarForm] = Form.useForm<RadarDraftForm>();
   const bubbleSeq = useRef(0);
 
+  // 仅打开保存策略雷达弹窗时按需拉取 Hook 端点，避免 /ai 首屏无谓请求
+  const hookEndpoints = useHookEndpoints(radarOpen);
   const enabledEndpoints = filterEnabledEndpoints(hookEndpoints.data);
   const frequency = useFrequencyPreview(cond, filters, market, radarOpen && cond !== null);
   const freqAssessment = frequency.data ? assessFrequency(frequency.data) : null;
   const errs = cond && meta.data ? validateCondition(cond, meta.data) : [];
-  const sortOptions = meta.data?.sort_options ?? [...FALLBACK_SORTS];
+  const sortOptions = useMemo(() => mergeScoreSortOptions(meta.data?.sort_options), [meta.data?.sort_options]);
   const resultHasDaily = result ? hasDailyIndicator(result.condition) : false;
   const activeFilterEntries = describeScreenFilters(filters);
+  const customScoreWeights = isCustomScoreWeights(scoreWeights);
+  const rankedSymbols = useMemo(
+    () => rankScreenerSymbols(result?.symbols ?? [], scoreWeights, sortBy),
+    [result?.symbols, scoreWeights, sortBy],
+  );
+
+  // 弹窗关闭或组件卸载时中止未完成的频次预览请求（触发 AbortSignal）
+  useEffect(() => {
+    if (!radarOpen) {
+      void qc.cancelQueries({ queryKey: ["ai", "preview-frequency"] });
+    }
+    return () => {
+      void qc.cancelQueries({ queryKey: ["ai", "preview-frequency"] });
+    };
+  }, [qc, radarOpen]);
+
+  const resetScoreWeights = useCallback(() => {
+    setScoreWeights({ ...DEFAULT_SCORE_WEIGHTS });
+  }, []);
+
+  const closeSaveRadar = useCallback(() => {
+    setRadarOpen(false);
+    void qc.cancelQueries({ queryKey: ["ai", "preview-frequency"] });
+  }, [qc]);
 
   const nextBubbleId = () => {
     bubbleSeq.current += 1;
@@ -115,7 +146,7 @@ export function useScreenerWorkbench() {
         prevCondition: cond,
         prevFilters: filters,
         prevSortBy: sortBy,
-        prevSummary: compactSummary(result),
+        prevSummary: compactPrevSummary(result),
         market,
         limit,
       },
@@ -222,10 +253,10 @@ export function useScreenerWorkbench() {
     if (!result) return;
     downloadTextFile(
       `ai-screener-${result.market ?? market}.csv`,
-      buildScreenerCsv(result.symbols, visibleExtraKeys),
+      buildScreenerCsv(rankedSymbols, visibleExtraKeys),
       "text/csv;charset=utf-8",
     );
-    notify.success(`已导出 ${result.symbols.length} 条 CSV`);
+    notify.success(`已导出 ${rankedSymbols.length} 条 CSV`);
   };
 
   const addSelectedToWatchlist = () => {
@@ -234,7 +265,7 @@ export function useScreenerWorkbench() {
     const state = watchlistStore.getState();
     const targetGroup = state.groups.find((g) => g.id === state.activeGroupId) ?? state.groups[0];
     if (!targetGroup) return notify.warning("暂无可用自选分组");
-    const keys = result.symbols
+    const keys = rankedSymbols
       .filter((s) => selected.has(s.symbol))
       .map((s) => joinSymbol(result.market ?? market, s.symbol));
     watchlistStore.getState().addSymbols(targetGroup.id, keys);
@@ -282,7 +313,7 @@ export function useScreenerWorkbench() {
       },
       {
         onSuccess: () => {
-          setRadarOpen(false);
+          closeSaveRadar();
           notify.success("策略雷达已保存，可在「Hooks 雷达」页一键试跑或查看推送日志");
         },
         onError: (e) => notify.error(e),
@@ -310,12 +341,18 @@ export function useScreenerWorkbench() {
     explain,
     setExplain,
     result,
+    rankedSymbols,
+    scoreWeights,
+    setScoreWeights,
+    resetScoreWeights,
+    customScoreWeights,
     visibleExtraKeys,
     setVisibleExtraKeys,
     selectedRowKeys,
     setSelectedRowKeys,
     radarOpen,
     setRadarOpen,
+    closeSaveRadar,
     radarForm,
     enabledEndpoints,
     frequency,

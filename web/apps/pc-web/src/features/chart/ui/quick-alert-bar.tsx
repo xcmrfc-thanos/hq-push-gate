@@ -1,28 +1,34 @@
 import { Button, InputNumber, Segmented, Space, Typography } from "antd";
+import { memo } from "react";
+import { useQuote } from "@/shared/api";
 import { ALERT_DIRECTION_OPTIONS, type AlertDirection } from "../lib/price-lines";
 
 export interface QuickAlertBarProps {
+  symbolKey: string;
+  fallbackPrice: number | undefined;
   direction: AlertDirection;
   onDirectionChange: (direction: AlertDirection) => void;
-  currentPrice: number | undefined;
   draftPrice: number | null;
   onDraftPriceChange: (price: number | null) => void;
   submitting: boolean;
   onSubmitPrice: (price: number | null | undefined) => void;
-  onPickCurrentPrice: () => void;
+  onPickPrice: (price: number) => void;
 }
 
-/** 图表底部快捷价格预警工具条（按当前价或点击图表取价一键创建）。 */
-export function QuickAlertBar({
+/** 图表底部快捷价格预警工具条（独立订阅最新价，避免 tick 重渲染图表页）。 */
+export const QuickAlertBar = memo(function QuickAlertBar({
+  symbolKey,
+  fallbackPrice,
   direction,
   onDirectionChange,
-  currentPrice,
   draftPrice,
   onDraftPriceChange,
   submitting,
   onSubmitPrice,
-  onPickCurrentPrice,
+  onPickPrice,
 }: QuickAlertBarProps) {
+  const quote = useQuote(symbolKey);
+  const currentPrice = quote?.last ?? fallbackPrice;
   const validCurrent = Number.isFinite(Number(currentPrice)) && Number(currentPrice) > 0;
   const validDraft = Number.isFinite(Number(draftPrice)) && Number(draftPrice) > 0;
 
@@ -48,9 +54,15 @@ export function QuickAlertBar({
       <Button loading={submitting} disabled={!validDraft} onClick={() => onSubmitPrice(draftPrice)}>
         按价格线建预警
       </Button>
-      <Button size="small" disabled={!validCurrent} onClick={onPickCurrentPrice}>
+      <Button
+        size="small"
+        disabled={!validCurrent}
+        onClick={() => {
+          if (currentPrice !== undefined) onPickPrice(currentPrice);
+        }}
+      >
         取当前价
       </Button>
     </Space>
   );
-}
+});

@@ -36,7 +36,7 @@ export function ScreenerPage() {
               <Select
                 value={wb.sortBy}
                 onChange={wb.changeSortBy}
-                style={{ width: 145 }}
+                style={{ width: 175 }}
                 options={wb.sortOptions}
                 aria-label="结果排序"
               />
@@ -182,14 +182,19 @@ export function ScreenerPage() {
       {wb.result && (
         <ResultsTable
           result={wb.result}
+          symbols={wb.rankedSymbols}
           market={wb.market}
           limit={wb.limit}
           loading={wb.screen.isPending || wb.chat.isPending}
           resultHasDaily={wb.resultHasDaily}
+          scoreWeights={wb.scoreWeights}
+          customScoreWeights={wb.customScoreWeights}
           visibleExtraKeys={wb.visibleExtraKeys}
           selectedRowKeys={wb.selectedRowKeys}
           subscribingSymbol={wb.createRule.isPending ? wb.createRule.variables?.symbol : undefined}
           onLimitChange={wb.changeLimit}
+          onScoreWeightsChange={wb.setScoreWeights}
+          onResetScoreWeights={wb.resetScoreWeights}
           onVisibleExtraKeysChange={wb.setVisibleExtraKeys}
           onSelectedRowKeysChange={wb.setSelectedRowKeys}
           onOpenChart={(symbolKey) => nav(`/chart?symbol=${encodeURIComponent(symbolKey)}`)}
@@ -211,7 +216,7 @@ export function ScreenerPage() {
         frequencyError={wb.frequency.isError}
         frequencyData={wb.frequency.data}
         freqAssessment={wb.freqAssessment}
-        onCancel={() => wb.setRadarOpen(false)}
+        onCancel={wb.closeSaveRadar}
         onFinish={wb.onSaveRadar}
       />
     </Space>

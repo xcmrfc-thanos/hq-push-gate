@@ -60,13 +60,16 @@ export const useFrequencyPreview = (
 ) =>
   useQuery({
     queryKey: ["ai", "preview-frequency", condition, filters, market, days],
-    queryFn: () =>
-      api.aiPreviewFrequency({
-        condition: condition ?? {},
-        filters: Object.keys(filters).length > 0 ? filters : undefined,
-        market,
-        days,
-      }),
+    queryFn: ({ signal }) =>
+      api.aiPreviewFrequency(
+        {
+          condition: condition ?? {},
+          filters: Object.keys(filters).length > 0 ? filters : undefined,
+          market,
+          days,
+        },
+        { signal },
+      ),
     enabled: enabled && condition !== null,
     retry: false,
     staleTime: 0,

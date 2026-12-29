@@ -1,6 +1,6 @@
 import type { AIQueryResp, ScreenSummary } from "@hq/shared";
 import { describe, expect, it } from "vitest";
-import { compactSummary, compactSummaryText, describeAssistantReply } from "./chat";
+import { compactSummaryText, describeAssistantReply } from "./chat";
 
 const summary: ScreenSummary = {
   total: 8,
@@ -25,55 +25,6 @@ describe("screener chat helpers", () => {
     expect(compactSummaryText(null)).toBeUndefined();
     const long = compactSummaryText({ ...summary, highlights: ["x".repeat(500)] });
     expect(long?.length).toBe(240);
-  });
-
-  it("compactSummary 组装结构化白名单 prev_summary 且 symbols 仅取前 5 只", () => {
-    const rows = Array.from({ length: 7 }, (_, i) => ({
-      symbol: `60000${i}`,
-      name: `标的${i}`,
-      board: "MAIN",
-      industry: "白酒",
-      last: 10 + i,
-      pct: 1.5 + i,
-      volume: 100000,
-      amount: 1000000 * (i + 1),
-      pe_ttm: 18.5,
-      roe: 28.4,
-      hit_reason: "涨幅达标",
-    }));
-    const structured = compactSummary({
-      summary: {
-        ...summary,
-        top_industries: [
-          { name: "白酒", count: 5 },
-          { name: "半导体", count: 4 },
-          { name: "医药", count: 3 },
-          { name: "第四行业", count: 1 },
-        ],
-      },
-      symbols: rows,
-    });
-    expect(structured).toMatchObject({
-      total: 8,
-      avg_pct: 2.35,
-      top_industries: [
-        { name: "白酒", count: 5 },
-        { name: "半导体", count: 4 },
-        { name: "医药", count: 3 },
-      ],
-    });
-    expect(structured?.symbols).toHaveLength(5);
-    expect(structured?.symbols?.[0]).toEqual({
-      symbol: "600000",
-      name: "标的0",
-      industry: "白酒",
-      board: "MAIN",
-      pct: 1.5,
-      last: 10,
-      amount: 1000000,
-    });
-    expect(structured?.symbols?.[0]).not.toHaveProperty("pe_ttm");
-    expect(compactSummary(null)).toBeUndefined();
   });
 
   it("describeAssistantReply 组合变更、精简汇总与解释", () => {

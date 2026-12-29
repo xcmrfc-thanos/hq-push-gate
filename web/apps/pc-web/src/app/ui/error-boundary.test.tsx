@@ -1,6 +1,6 @@
+import { ErrorBoundary } from "@hq/web-core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ErrorBoundary } from "./error-boundary";
 
 function Boom({ shouldThrow }: { shouldThrow: boolean }) {
   if (shouldThrow) throw new Error("render boom");

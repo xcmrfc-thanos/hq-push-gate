@@ -167,4 +167,38 @@ describe("useScreenerWorkbench", () => {
     await waitFor(() => expect(screenSpy).toHaveBeenCalledTimes(2));
     expect(screenSpy.mock.calls[1]?.[2]?.filters).toEqual({ exclude_st: true });
   });
+
+  it("首屏不预拉 listHookEndpoints，仅打开雷达弹窗时按需拉取，且关闭弹窗时通过 AbortSignal 取消频次预览", async () => {
+    const endpointsSpy = vi.spyOn(api, "listHookEndpoints").mockResolvedValue([]);
+    vi.spyOn(api, "aiChat").mockResolvedValue(RESP);
+    let capturedSignal: AbortSignal | undefined;
+    const freqSpy = vi.spyOn(api, "aiPreviewFrequency").mockImplementation((_input, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise(() => {});
+    });
+
+    const { result } = renderHook(() => useScreenerWorkbench(), { wrapper: createWrapper() });
+    await waitFor(() => expect(result.current.meta.data).toBeDefined());
+    // 挂载阶段不主动拉取 Hook 端点
+    expect(endpointsSpy).not.toHaveBeenCalled();
+
+    // 合并 5 项评分排序选项
+    expect(result.current.sortOptions.some((o) => o.value === "score_total_desc")).toBe(true);
+    expect(result.current.sortOptions.some((o) => o.value === "score_behavior_desc")).toBe(true);
+
+    act(() => result.current.sendChat("涨幅超过3%"));
+    await waitFor(() => expect(result.current.result).not.toBeNull());
+    expect(endpointsSpy).not.toHaveBeenCalled();
+
+    // 打开保存策略雷达弹窗后才拉取端点并携带 AbortSignal 预览频次
+    act(() => result.current.openSaveRadar());
+    await waitFor(() => expect(endpointsSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(freqSpy).toHaveBeenCalledTimes(1));
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // 关闭弹窗后立即中止未完成的频次预览请求
+    act(() => result.current.closeSaveRadar());
+    await waitFor(() => expect(capturedSignal?.aborted).toBe(true));
+  });
 });

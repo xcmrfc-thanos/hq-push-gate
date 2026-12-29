@@ -6,10 +6,11 @@ import { App as AntdApp } from "antd";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockQuotes, mockRealtimeState, searchQuotesMock } = vi.hoisted(() => ({
+const { mockQuotes, mockRealtimeState, searchQuotesMock, useQuotesSpy } = vi.hoisted(() => ({
   mockQuotes: {} as Record<string, QuotePush | undefined>,
   mockRealtimeState: { connection: "open", lastRttMs: 42 },
   searchQuotesMock: vi.fn().mockResolvedValue([]),
+  useQuotesSpy: vi.fn(),
 }));
 
 vi.mock("@/shared/api", () => ({
@@ -19,7 +20,11 @@ vi.mock("@/shared/api", () => ({
       selector(mockRealtimeState),
   },
   useQuoteSubscription: vi.fn(),
-  useQuotes: (keys: readonly string[]) => keys.map((key) => mockQuotes[key]),
+  useQuote: (key: string) => mockQuotes[key],
+  useQuotes: (keys: readonly string[]) => {
+    useQuotesSpy(keys);
+    return keys.map((key) => mockQuotes[key]);
+  },
 }));
 
 import { MarketPage } from "./market-page";
@@ -87,6 +92,7 @@ describe("MarketPage 自选分组、防抖搜索与 WS 徽章", () => {
     expect(screen.getByText("已连接")).toBeTruthy();
     expect(screen.getByText("RTT 42ms")).toBeTruthy();
     expect(screen.getByText("600000")).toBeTruthy();
+    expect(useQuotesSpy).toHaveBeenLastCalledWith([]);
 
     act(() => {
       watchlistStore.getState().addSymbols(DEFAULT_WATCHLIST_GROUP_ID, ["HK:00700"]);

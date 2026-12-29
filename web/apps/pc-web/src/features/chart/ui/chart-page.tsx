@@ -1,5 +1,5 @@
 import type { KlinePush } from "@hq/api-client";
-import { type AlertRule, DEMO_SYMBOLS, joinSymbol, MARKET_COLORS, splitSymbol } from "@hq/shared";
+import { type AlertRule, DEMO_SYMBOLS, joinSymbol, MARKET_COLORS, type QuotePush, splitSymbol } from "@hq/shared";
 import { errorMessage, klineQuery, queryKeys, rulesQuery, useInvalidatingMutation } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Checkbox, Segmented, Select, Space, Spin, Tag, Typography, theme } from "antd";
@@ -7,7 +7,7 @@ import { type Chart, dispose, init, type KLineData } from "klinecharts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useThemeMode } from "@/features/preferences";
-import { api, useQuote, useQuoteSubscription } from "@/shared/api";
+import { api, realtime, useQuoteSubscription } from "@/shared/api";
 import { DEFAULT_CHART_SYMBOL } from "@/shared/config";
 import { useNotify } from "@/shared/ui/notify";
 import { klineBarToData, MinuteBarAggregator } from "../lib/bar-aggregator";
@@ -31,7 +31,9 @@ import {
   type PriceAlertLine,
 } from "../lib/price-lines";
 import { useKlineStream } from "../model/use-kline-stream";
+import { ChartLiveQuoteStrip } from "./chart-live-quote-strip";
 import { QuickAlertBar } from "./quick-alert-bar";
+import { SymbolScoreCard } from "./symbol-score-card";
 
 const SYMBOL_OPTIONS = DEMO_SYMBOLS.map((s) => ({ value: joinSymbol("A_SHARE", s), label: s }));
 /** 拖拽判定位移阈值（像素）：超过该位移视为拖动平移图表，不触发点击取价。 */
@@ -50,8 +52,8 @@ function roundClickedPrice(value: number): number {
 }
 
 /**
- * K 线页：历史首屏走 REST `/quote/kline`，实时增量由 WS tick 聚合与 `onKline` 闭合帧双重校准。
- * 标的以 URL `?symbol=` 为唯一来源；拖拽平移不误触点图取价。
+ * K 线页：历史首屏走 REST `/quote/kline`，实时增量由 WS store 直推聚合与单例 `subscribeKline` 闭合帧双重校准。
+ * 顶部实时行情条与快捷预警栏拆分为独立 `React.memo` 子组件，高频 tick 不触发整页重渲染。
  */
 export function ChartPage() {
   const [params, setParams] = useSearchParams();
@@ -183,13 +185,22 @@ export function ChartPage() {
 
   const subscription = useMemo(() => [symbolKey], [symbolKey]);
   useQuoteSubscription(subscription);
-  const quote = useQuote(symbolKey);
+  // 仅取布尔存在标记供 Spin 判断（最多翻转一次），避免每次 tick 引发整页重渲染
+  const hasLiveQuote = realtime.store((s) => Boolean(s.quotes[symbolKey]));
 
+  // 高频 tick 直推 klinecharts 命令式回调，绕过 React 重渲染
   useEffect(() => {
-    if (!quote) return;
-    const bar = aggregator.apply(quote);
-    if (bar) barCallback.current?.(bar);
-  }, [aggregator, quote]);
+    const pushQuote = (quote: QuotePush | undefined) => {
+      if (!quote) return;
+      const bar = aggregator.apply(quote);
+      if (bar) barCallback.current?.(bar);
+    };
+    pushQuote(realtime.store.getState().quotes[symbolKey]);
+    return realtime.store.subscribe((state, prev) => {
+      const next = state.quotes[symbolKey];
+      if (next && next !== prev.quotes[symbolKey]) pushQuote(next);
+    });
+  }, [aggregator, symbolKey]);
 
   const handleClosedKline = useCallback(
     (kline: KlinePush) => {
@@ -201,116 +212,131 @@ export function ChartPage() {
   );
   useKlineStream(symbolKey, periodKey, period.minutes, handleClosedKline);
 
-  const waiting = history.isPending || (history.data?.length === 0 && !quote);
+  const waiting = history.isPending || (history.data?.length === 0 && !hasLiveQuote);
   const lastHistoryClose = history.data?.length ? history.data[history.data.length - 1]?.c : undefined;
-  const currentPrice = quote?.last ?? lastHistoryClose;
 
-  const submitRule = (price: number | null | undefined) => {
-    const value = Number(price);
-    if (!Number.isFinite(value) || value <= 0) {
-      notify.warning("请输入有效的预警价格");
-      return;
-    }
-    createRule.mutate(buildPriceAlertRule({ market, symbol: code, direction: alertDirection, price: value }), {
-      onSuccess: () =>
-        notify.success(`已创建${alertDirection === "above" ? "价格高于" : "价格低于"} ${formatAlertPrice(value)} 预警`),
-      onError: (e) => notify.error(e),
-    });
-  };
+  const submitRule = useCallback(
+    (price: number | null | undefined) => {
+      const value = Number(price);
+      if (!Number.isFinite(value) || value <= 0) {
+        notify.warning("请输入有效的预警价格");
+        return;
+      }
+      createRule.mutate(buildPriceAlertRule({ market, symbol: code, direction: alertDirection, price: value }), {
+        onSuccess: () =>
+          notify.success(
+            `已创建${alertDirection === "above" ? "价格高于" : "价格低于"} ${formatAlertPrice(value)} 预警`,
+          ),
+        onError: (e) => notify.error(e),
+      });
+    },
+    [alertDirection, code, createRule, market, notify],
+  );
+
+  const handlePickPrice = useCallback((price: number) => {
+    setDraftPrice(roundClickedPrice(price));
+  }, []);
 
   return (
-    <Card
-      title={
-        <Typography.Text strong>
-          {code} · {period.label}（历史 + 实时）
-        </Typography.Text>
-      }
-      extra={
-        <Space wrap>
-          <Segmented
-            aria-label="K线周期"
-            value={periodKey}
-            onChange={(v) => setPeriodKey(v as ChartPeriodKey)}
-            options={CHART_PERIODS.map((p) => ({ value: p.key, label: p.label }))}
-          />
-          <Select
-            style={{ width: 140 }}
-            value={symbolKey}
-            onChange={(v) => setParams({ symbol: v })}
-            options={
-              SYMBOL_OPTIONS.some((o) => o.value === symbolKey)
-                ? SYMBOL_OPTIONS
-                : [{ value: symbolKey, label: code }, ...SYMBOL_OPTIONS]
+    <Space orientation="vertical" size="middle" style={{ width: "100%" }}>
+      <Card
+        title={
+          <Typography.Text strong>
+            {code} · {period.label}（历史 + 实时）
+          </Typography.Text>
+        }
+        extra={
+          <Space wrap>
+            <Segmented
+              aria-label="K线周期"
+              value={periodKey}
+              onChange={(v) => setPeriodKey(v as ChartPeriodKey)}
+              options={CHART_PERIODS.map((p) => ({ value: p.key, label: p.label }))}
+            />
+            <Select
+              style={{ width: 140 }}
+              value={symbolKey}
+              onChange={(v) => setParams({ symbol: v })}
+              options={
+                SYMBOL_OPTIONS.some((o) => o.value === symbolKey)
+                  ? SYMBOL_OPTIONS
+                  : [{ value: symbolKey, label: code }, ...SYMBOL_OPTIONS]
+              }
+              aria-label="选择标的"
+            />
+          </Space>
+        }
+      >
+        <ChartLiveQuoteStrip symbolKey={symbolKey} fallbackPrice={lastHistoryClose} />
+
+        {history.isError && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title={`历史K线加载失败：${errorMessage(history.error)}，实时数据仍会继续聚合`}
+            action={
+              <Button size="small" onClick={() => void history.refetch()}>
+                重试
+              </Button>
             }
-            aria-label="选择标的"
           />
-        </Space>
-      }
-    >
-      {history.isError && (
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title={`历史K线加载失败：${errorMessage(history.error)}，实时数据仍会继续聚合`}
-          action={
-            <Button size="small" onClick={() => void history.refetch()}>
-              重试
-            </Button>
-          }
-        />
-      )}
-
-      <Space wrap size={[16, 8]} style={{ marginBottom: 12 }}>
-        <Space size={6} wrap>
-          <Typography.Text type="secondary">均线</Typography.Text>
-          <Checkbox.Group
-            aria-label="主图均线"
-            options={MA_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            value={maPeriods}
-            onChange={(vals) => setMaPeriods(normalizeMAPeriods(vals as number[]))}
-          />
-        </Space>
-        <Space size={6} wrap>
-          <Typography.Text type="secondary">副图</Typography.Text>
-          <Segmented
-            aria-label="副图指标"
-            value={subIndicator}
-            onChange={(v) => {
-              if (isSubIndicatorKey(v)) setSubIndicator(v);
-            }}
-            options={SUB_INDICATORS.map((o) => ({ value: o.value, label: o.label }))}
-          />
-        </Space>
-      </Space>
-
-      <Space wrap size={[8, 8]} style={{ marginBottom: 12 }} align="center">
-        <Typography.Text type="secondary">活跃价格预警</Typography.Text>
-        {activePriceLines.length === 0 ? (
-          <Typography.Text type="secondary">暂无</Typography.Text>
-        ) : (
-          activePriceLines.map((line) => (
-            <Tag key={line.id} color={alertTagColor(line.direction)}>
-              {line.label}
-            </Tag>
-          ))
         )}
-      </Space>
 
-      <Spin spinning={waiting} description="加载K线（历史 + 实时聚合）…" size="large">
-        <div ref={containerRef} title="点击图表可取价格线" style={{ height: 480, cursor: "crosshair" }} />
-      </Spin>
+        <Space wrap size={[16, 8]} style={{ marginBottom: 12 }}>
+          <Space size={6} wrap>
+            <Typography.Text type="secondary">均线</Typography.Text>
+            <Checkbox.Group
+              aria-label="主图均线"
+              options={MA_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+              value={maPeriods}
+              onChange={(vals) => setMaPeriods(normalizeMAPeriods(vals as number[]))}
+            />
+          </Space>
+          <Space size={6} wrap>
+            <Typography.Text type="secondary">副图</Typography.Text>
+            <Segmented
+              aria-label="副图指标"
+              value={subIndicator}
+              onChange={(v) => {
+                if (isSubIndicatorKey(v)) setSubIndicator(v);
+              }}
+              options={SUB_INDICATORS.map((o) => ({ value: o.value, label: o.label }))}
+            />
+          </Space>
+        </Space>
 
-      <QuickAlertBar
-        direction={alertDirection}
-        onDirectionChange={setAlertDirection}
-        currentPrice={currentPrice}
-        draftPrice={draftPrice}
-        onDraftPriceChange={setDraftPrice}
-        submitting={createRule.isPending}
-        onSubmitPrice={submitRule}
-        onPickCurrentPrice={() => setDraftPrice(roundClickedPrice(Number(currentPrice)))}
-      />
-    </Card>
+        <Space wrap size={[8, 8]} style={{ marginBottom: 12 }} align="center">
+          <Typography.Text type="secondary">活跃价格预警</Typography.Text>
+          {activePriceLines.length === 0 ? (
+            <Typography.Text type="secondary">暂无</Typography.Text>
+          ) : (
+            activePriceLines.map((line) => (
+              <Tag key={line.id} color={alertTagColor(line.direction)}>
+                {line.label}
+              </Tag>
+            ))
+          )}
+        </Space>
+
+        <Spin spinning={waiting} description="加载K线（历史 + 实时聚合）…" size="large">
+          <div ref={containerRef} title="点击图表可取价格线" style={{ height: 480, cursor: "crosshair" }} />
+        </Spin>
+
+        <QuickAlertBar
+          symbolKey={symbolKey}
+          fallbackPrice={lastHistoryClose}
+          direction={alertDirection}
+          onDirectionChange={setAlertDirection}
+          draftPrice={draftPrice}
+          onDraftPriceChange={setDraftPrice}
+          submitting={createRule.isPending}
+          onSubmitPrice={submitRule}
+          onPickPrice={handlePickPrice}
+        />
+      </Card>
+
+      <SymbolScoreCard market={market} symbol={code} />
+    </Space>
   );
 }

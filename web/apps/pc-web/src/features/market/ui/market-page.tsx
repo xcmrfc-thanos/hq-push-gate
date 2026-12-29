@@ -1,12 +1,13 @@
-import { fmtVol, MARKET_LABELS, MARKETS, type Market, type QuotePush, splitSymbol } from "@hq/shared";
-import { DEFAULT_WATCHLIST_GROUP_ID, PctText, useDebounce, useWatchlistStore } from "@hq/web-core";
+import { MARKET_LABELS, MARKETS, type Market, splitSymbol } from "@hq/shared";
+import { DEFAULT_WATCHLIST_GROUP_ID, useDebounce, useWatchlistStore } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Card, Empty, Input, Select, Space, Table, Tabs, Tag, Typography } from "antd";
-import { useEffect, useMemo, useState } from "react";
+import { Button, Card, Empty, Input, Select, Space, Table, type TableColumnsType, Tabs, Tag, Typography } from "antd";
+import type { TablePaginationConfig, TableRowSelection } from "antd/es/table/interface";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, useQuoteSubscription, useQuotes } from "@/shared/api";
-import { MARKET_SORT_OPTIONS, type MarketSortKey, quoteAmount, sortMarketRows } from "../lib/market-sort";
-import { PriceCell } from "./price-cell";
+import { MARKET_SORT_OPTIONS, type MarketSortKey, sortMarketRows } from "../lib/market-sort";
+import { SymbolAmountCell, SymbolPctCell, SymbolPriceCell, SymbolUpdatedAtCell, SymbolVolumeCell } from "./quote-cells";
 import { SymbolSearchPanel } from "./symbol-search-panel";
 import { MarketWsBadge } from "./ws-latency-badge";
 
@@ -14,10 +15,21 @@ interface Row {
   key: string;
   code: string;
   market: string;
-  quote: QuotePush | undefined;
 }
 
-/** 实时行情页：统一自选分组与实时订阅，由实时层负责快照兜底与断线重连恢复。 */
+const EMPTY_KEYS: readonly string[] = [];
+
+const MARKET_SELECT_OPTIONS = MARKETS.map((m) => ({ value: m, label: MARKET_LABELS[m] }));
+
+const WATCHLIST_PAGINATION: TablePaginationConfig = {
+  pageSize: 50,
+  hideOnSinglePage: true,
+  showSizeChanger: true,
+  pageSizeOptions: ["20", "50", "100"],
+  showTotal: (total) => `共 ${total} 只`,
+};
+
+/** 实时行情页：统一自选分组与实时订阅，逐单元格细粒度订阅避免整表随 tick 重渲染。 */
 export function MarketPage() {
   const nav = useNavigate();
   const [market, setMarket] = useState<Market>("A_SHARE");
@@ -36,7 +48,8 @@ export function MarketPage() {
   const deleteGroup = useWatchlistStore((s) => s.deleteGroup);
 
   const activeGroup = groups.find((g) => g.id === activeGroupId) ?? groups[0];
-  const symbols = activeGroup?.symbols ?? [];
+  const activeGroupKey = activeGroup?.id;
+  const symbols = activeGroup?.symbols ?? EMPTY_KEYS;
 
   useEffect(() => {
     setSelectedKeys((prev) => {
@@ -53,33 +66,48 @@ export function MarketPage() {
   });
 
   useQuoteSubscription(symbols);
-  const quotes = useQuotes(symbols);
-  const rows = useMemo<Row[]>(
+  // 默认顺序下不订阅全量 quotes map，仅在启用动态排序时读取批处理快照
+  const sortTargets = useMemo(() => (sortKey === "default" ? EMPTY_KEYS : symbols), [sortKey, symbols]);
+  const sortQuotes = useQuotes(sortTargets);
+
+  const baseRows = useMemo<Row[]>(
     () =>
-      symbols.map((key, i) => {
+      symbols.map((key) => {
         const parsed = splitSymbol(key);
-        return { key, code: parsed.symbol || key, market: parsed.market, quote: quotes[i] };
+        return { key, code: parsed.symbol || key, market: parsed.market };
       }),
-    [symbols, quotes],
+    [symbols],
   );
-  const sortedRows = useMemo(() => sortMarketRows(rows, sortKey), [rows, sortKey]);
+
+  const sortedRows = useMemo<Row[]>(() => {
+    if (sortKey === "default") return baseRows;
+    const sortable = baseRows.map((row, idx) => ({ ...row, quote: sortQuotes[idx] }));
+    return sortMarketRows(sortable, sortKey).map(({ key, code, market: m }) => ({ key, code, market: m }));
+  }, [baseRows, sortKey, sortQuotes]);
+
   const currentSymbols = useMemo(() => new Set(symbols), [symbols]);
 
-  const openChart = (key: string) => nav(`/chart?symbol=${encodeURIComponent(key)}`);
+  const openChart = useCallback((key: string) => nav(`/chart?symbol=${encodeURIComponent(key)}`), [nav]);
 
-  const onAddWatch = (key: string) => {
-    if (!key || !activeGroup) return;
-    addSymbols(activeGroup.id, [key]);
-  };
+  const onAddWatch = useCallback(
+    (key: string) => {
+      if (!key || !activeGroupKey) return;
+      addSymbols(activeGroupKey, [key]);
+    },
+    [activeGroupKey, addSymbols],
+  );
 
-  const onRemoveOne = (key: string) => {
-    if (!activeGroup) return;
-    removeSymbols(activeGroup.id, [key]);
-  };
+  const onRemoveOne = useCallback(
+    (key: string) => {
+      if (!activeGroupKey) return;
+      removeSymbols(activeGroupKey, [key]);
+    },
+    [activeGroupKey, removeSymbols],
+  );
 
   const onRemoveSelected = () => {
-    if (!activeGroup || selectedKeys.length === 0) return;
-    removeSymbols(activeGroup.id, selectedKeys);
+    if (!activeGroupKey || selectedKeys.length === 0) return;
+    removeSymbols(activeGroupKey, selectedKeys);
     setSelectedKeys([]);
   };
 
@@ -91,9 +119,53 @@ export function MarketPage() {
   };
 
   const onDeleteActiveGroup = () => {
-    if (!activeGroup || activeGroup.id === DEFAULT_WATCHLIST_GROUP_ID) return;
-    deleteGroup(activeGroup.id);
+    if (!activeGroupKey || activeGroupKey === DEFAULT_WATCHLIST_GROUP_ID) return;
+    deleteGroup(activeGroupKey);
   };
+
+  const rowSelection = useMemo<TableRowSelection<Row>>(
+    () => ({
+      selectedRowKeys: selectedKeys,
+      onChange: (keys) => setSelectedKeys(keys.map(String)),
+    }),
+    [selectedKeys],
+  );
+
+  const columns = useMemo<TableColumnsType<Row>>(
+    () => [
+      {
+        title: "市场",
+        dataIndex: "market",
+        width: 86,
+        render: (m: string) => <Tag style={{ marginInlineEnd: 0 }}>{MARKET_LABELS[m as Market] ?? (m || "—")}</Tag>,
+      },
+      {
+        title: "代码",
+        dataIndex: "code",
+        render: (code: string, r) => (
+          <Button type="link" style={{ paddingInline: 0 }} onClick={() => openChart(r.key)}>
+            {code}
+          </Button>
+        ),
+      },
+      { title: "最新价", key: "last", render: (_, r) => <SymbolPriceCell symbolKey={r.key} /> },
+      { title: "涨跌幅", key: "pct", render: (_, r) => <SymbolPctCell symbolKey={r.key} /> },
+      { title: "成交额", key: "amount", render: (_, r) => <SymbolAmountCell symbolKey={r.key} /> },
+      { title: "成交量", key: "vol", render: (_, r) => <SymbolVolumeCell symbolKey={r.key} /> },
+      { title: "更新时间", key: "ts", render: (_, r) => <SymbolUpdatedAtCell symbolKey={r.key} /> },
+      {
+        title: "操作",
+        key: "actions",
+        width: 80,
+        render: (_, r) => (
+          <Button size="small" type="link" danger style={{ paddingInline: 0 }} onClick={() => onRemoveOne(r.key)}>
+            移除
+          </Button>
+        ),
+      },
+    ],
+    [openChart, onRemoveOne],
+  );
 
   return (
     <Card
@@ -111,7 +183,7 @@ export function MarketPage() {
             setMarket(next);
             setKeyword("");
           }}
-          options={MARKETS.map((m) => ({ value: m, label: MARKET_LABELS[m] }))}
+          options={MARKET_SELECT_OPTIONS}
           aria-label="选择市场"
         />
       }
@@ -141,7 +213,7 @@ export function MarketPage() {
         )}
 
         <Tabs
-          activeKey={activeGroup?.id}
+          activeKey={activeGroupKey}
           onChange={setActiveGroup}
           items={groups.map((g) => ({
             key: g.id,
@@ -165,7 +237,7 @@ export function MarketPage() {
               <Button size="small" onClick={onCreateGroup} disabled={!newGroupName.trim()}>
                 新建分组
               </Button>
-              {activeGroup && activeGroup.id !== DEFAULT_WATCHLIST_GROUP_ID && (
+              {activeGroupKey && activeGroupKey !== DEFAULT_WATCHLIST_GROUP_ID && (
                 <Button size="small" danger onClick={onDeleteActiveGroup}>
                   删除分组
                 </Button>
@@ -193,56 +265,13 @@ export function MarketPage() {
 
         <Table<Row>
           size="middle"
-          pagination={false}
+          pagination={WATCHLIST_PAGINATION}
+          scroll={{ x: "max-content", y: 560 }}
           rowKey="key"
           dataSource={sortedRows}
           locale={{ emptyText: <Empty description="暂无自选，搜索添加或前往 AI 选股批量加自选" /> }}
-          rowSelection={{
-            selectedRowKeys: selectedKeys,
-            onChange: (keys) => setSelectedKeys(keys.map(String)),
-          }}
-          columns={[
-            {
-              title: "市场",
-              dataIndex: "market",
-              width: 86,
-              render: (m: string) => (
-                <Tag style={{ marginInlineEnd: 0 }}>{MARKET_LABELS[m as Market] ?? (m || "—")}</Tag>
-              ),
-            },
-            {
-              title: "代码",
-              dataIndex: "code",
-              render: (code: string, r) => (
-                <Button type="link" style={{ paddingInline: 0 }} onClick={() => openChart(r.key)}>
-                  {code}
-                </Button>
-              ),
-            },
-            { title: "最新价", render: (_, r) => <PriceCell value={r.quote?.last} /> },
-            { title: "涨跌幅", render: (_, r) => <PctText value={r.quote?.pct} /> },
-            {
-              title: "成交额",
-              render: (_, r) => {
-                const amount = quoteAmount(r.quote);
-                return amount === undefined ? "—" : fmtVol(amount);
-              },
-            },
-            { title: "成交量", render: (_, r) => (r.quote ? fmtVol(r.quote.vol) : "—") },
-            {
-              title: "更新时间",
-              render: (_, r) => (r.quote ? new Date(r.quote.ts).toLocaleTimeString() : "等待推送"),
-            },
-            {
-              title: "操作",
-              width: 80,
-              render: (_, r) => (
-                <Button size="small" type="link" danger style={{ paddingInline: 0 }} onClick={() => onRemoveOne(r.key)}>
-                  移除
-                </Button>
-              ),
-            },
-          ]}
+          rowSelection={rowSelection}
+          columns={columns}
         />
       </Space>
     </Card>

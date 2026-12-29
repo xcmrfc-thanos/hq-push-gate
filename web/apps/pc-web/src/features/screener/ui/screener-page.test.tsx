@@ -1,4 +1,10 @@
-import type { AIChatPrevSummary, AIMeta, AIQueryResp, AIScreenSymbol } from "@hq/shared";
+import {
+  type AIChatPrevSummary,
+  type AIMeta,
+  type AIQueryResp,
+  type AIScreenSymbol,
+  SCORE_DISCLAIMER,
+} from "@hq/shared";
 import { watchlistStore } from "@hq/web-core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -242,5 +248,74 @@ describe("ScreenerPage 选股工作台", () => {
       exclude_st: true,
       boards: ["MAIN"],
     });
+  }, 20_000);
+
+  it("展示四维客观评分、支持权重滑块即时客户端重排、透明因子浮层与免责声明且零指导词", async () => {
+    const scoreRows: AIScreenSymbol[] = [
+      {
+        ...ROW,
+        symbol: "600519",
+        name: "贵州茅台",
+        score_total: 70,
+        score_fundamental: 96,
+        score_capital: 52,
+        score_news: 60,
+        score_behavior: 72,
+      },
+      {
+        ...ROW,
+        symbol: "300750",
+        name: "宁德时代",
+        score_total: 74,
+        score_fundamental: 50,
+        score_capital: 98,
+        score_news: 70,
+        score_behavior: 78,
+      },
+    ];
+    vi.spyOn(api, "aiChat").mockResolvedValue(makeResult({ symbols: scoreRows }));
+
+    const { container } = renderPage();
+    fireEvent.change(screen.getByPlaceholderText(/AI 选股 \/ 问答/), { target: { value: "涨幅超过3%" } });
+    fireEvent.click(screen.getByRole("button", { name: "AI 选股" }));
+
+    await waitFor(() => expect(screen.getAllByText("综合参考分").length).toBeGreaterThan(0));
+    expect(screen.getByText(SCORE_DISCLAIMER)).toBeTruthy();
+
+    // 默认等权保持服务端原序（600519 在前，300750 在后）
+    const rowKeysBefore = Array.from(container.querySelectorAll("tbody tr[data-row-key]")).map((tr) =>
+      tr.getAttribute("data-row-key"),
+    );
+    expect(rowKeysBefore).toEqual(["600519", "300750"]);
+
+    // 调高资金面权重滑块 -> 300750（资金面 98）即时重排至第一行
+    const capitalSlider = screen.getByRole("slider", { name: "资金面权重" });
+    for (let i = 0; i < 10; i++) {
+      fireEvent.keyDown(capitalSlider, { key: "ArrowRight", code: "ArrowRight", keyCode: 39, which: 39 });
+    }
+
+    await waitFor(() => {
+      const rowKeysAfter = Array.from(container.querySelectorAll("tbody tr[data-row-key]")).map((tr) =>
+        tr.getAttribute("data-row-key"),
+      );
+      expect(rowKeysAfter).toEqual(["300750", "600519"]);
+    });
+
+    // 打开透明因子浮层
+    fireEvent.click(screen.getByRole("button", { name: "300750四维因子明细" }));
+    expect(await screen.findByText("透明原始统计因子")).toBeTruthy();
+
+    // 严格零指导词检查
+    const forbidden = [
+      ["推", "荐"].join(""),
+      ["买", "入"].join(""),
+      ["卖", "出"].join(""),
+      ["必", "涨"].join(""),
+      ["金", "股"].join(""),
+    ];
+    const fullText = container.textContent ?? "";
+    for (const word of forbidden) {
+      expect(fullText).not.toContain(word);
+    }
   }, 20_000);
 });
