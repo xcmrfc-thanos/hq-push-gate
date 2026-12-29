@@ -144,7 +144,7 @@ jobs:
 
       - name: Trivy 镜像扫描（CRITICAL 阻断）
         if: github.ref_type == 'tag' || inputs.push_images == true
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ghcr.io/${{ needs.verify-release.outputs.owner_lc }}/${{ matrix.name }}:${{ needs.verify-release.outputs.release_tag }}
           severity: CRITICAL
