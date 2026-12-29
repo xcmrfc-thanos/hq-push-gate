@@ -64,6 +64,13 @@ type Config struct {
 
 	DispatchWorkers   int // 渠道异步发送 worker 数
 	DispatchQueueSize int // 渠道异步队列长度
+
+	OutboxEnabled         bool          // 是否启用内置 outbox 轮询与清理（NOTIFY_OUTBOX_ENABLED，默认 true）
+	OutboxPollInterval    time.Duration // outbox 轮询周期（NOTIFY_OUTBOX_POLL_INTERVAL）
+	OutboxBatchSize       int           // 单次认领 outbox 事件上限（NOTIFY_OUTBOX_BATCH_SIZE）
+	OutboxRetention       time.Duration // PUBLISHED 事件保留期（NOTIFY_OUTBOX_RETENTION）
+	OutboxCleanupInterval time.Duration // 历史已发布事件清理周期（NOTIFY_OUTBOX_CLEANUP_INTERVAL）
+	OutboxCleanupBatch    int           // 单批清理上限（NOTIFY_OUTBOX_CLEANUP_BATCH）
 }
 
 // Load 从环境变量加载 notify 运行配置，缺省值使用安全防滥用基线
@@ -114,5 +121,12 @@ func Load() Config {
 
 		DispatchWorkers:   e.Int("DISPATCH_WORKERS", 4),
 		DispatchQueueSize: e.Int("DISPATCH_QUEUE_SIZE", 2048),
+
+		OutboxEnabled:         e.Bool("OUTBOX_ENABLED", true),
+		OutboxPollInterval:    e.Duration("OUTBOX_POLL_INTERVAL", 500*time.Millisecond),
+		OutboxBatchSize:       e.Int("OUTBOX_BATCH_SIZE", 100),
+		OutboxRetention:       e.Duration("OUTBOX_RETENTION", 7*24*time.Hour),
+		OutboxCleanupInterval: e.Duration("OUTBOX_CLEANUP_INTERVAL", time.Hour),
+		OutboxCleanupBatch:    e.Int("OUTBOX_CLEANUP_BATCH", 1000),
 	}
 }

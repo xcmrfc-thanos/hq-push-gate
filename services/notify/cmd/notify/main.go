@@ -19,6 +19,7 @@ import (
 	"github.com/hqpush/gate/packages/resilience"
 	"github.com/hqpush/gate/packages/secretx"
 	"github.com/hqpush/gate/services/notify/internal/application"
+	"github.com/hqpush/gate/services/notify/internal/application/outbox"
 	"github.com/hqpush/gate/services/notify/internal/config"
 	"github.com/hqpush/gate/services/notify/internal/infrastructure/channel"
 	"github.com/hqpush/gate/services/notify/internal/infrastructure/repository"
@@ -49,7 +50,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer pgStore.Close()
-	pgStore.WithBreaker(resilience.NewBreaker("notify_postgres", resilience.DefaultConfig(), resMetrics))
+	pgBreaker := resilience.NewBreaker("notify_postgres", resilience.DefaultConfig(), resMetrics)
+	pgStore.WithBreaker(pgBreaker)
 	ring, err := secretx.LoadKeys()
 	if err != nil {
 		log.Warn("master keys not configured; encrypted db secrets and channels disabled fail-closed", "err", err)
@@ -100,6 +102,31 @@ func main() {
 	consumers.Start(ctx)
 	maint.Start(ctx)
 
+	outboxPublished := metrics.Counter("outbox_published_total", "成功发布的 outbox 事件数")
+	outboxFailures := metrics.Counter("outbox_publish_failures_total", "发布失败次数")
+	outboxDead := metrics.Counter("outbox_dead_total", "超过重试上限的事件数")
+	outboxCleaned := metrics.Counter("outbox_cleanup_deleted_total", "清理的已发布 outbox 事件数")
+	outboxStaleWrites := metrics.Counter("outbox_stale_write_total", "租约失效被乐观锁守卫丢弃的回写次数")
+
+	var waitOutbox func()
+	if cfg.OutboxEnabled {
+		handlers := outbox.DefaultHandlers(repository.NewRulePublisher(writer), kafkaBreaker, pgStore, pgBreaker)
+		processor := outbox.NewEventProcessor(pgStore, log, handlers, cfg.OutboxPollInterval, outbox.Hooks{
+			OnPublished:  func() { outboxPublished.WithLabelValues().Inc() },
+			OnFailure:    func() { outboxFailures.WithLabelValues().Inc() },
+			OnDead:       func() { outboxDead.WithLabelValues().Inc() },
+			OnStaleWrite: func() { outboxStaleWrites.WithLabelValues().Inc() },
+		})
+		outboxWorker := outbox.NewWorker(pgStore, processor, log, outbox.WorkerConfig{
+			PollInterval:    cfg.OutboxPollInterval,
+			BatchSize:       cfg.OutboxBatchSize,
+			Retention:       cfg.OutboxRetention,
+			CleanupInterval: cfg.OutboxCleanupInterval,
+			CleanupBatch:    cfg.OutboxCleanupBatch,
+		}, func(n int64) { outboxCleaned.WithLabelValues().Add(float64(n)) })
+		waitOutbox = outboxWorker.Start(ctx)
+	}
+
 	mux := transport.NewInternalMux(application.NewPullService(pgStore, contract.AlertWindowSec*time.Second), pgStore, cfg.InternalToken, metrics, pgStore.Ping)
 	transport.RegisterHookTest(mux, pgStore, cfg.InternalToken)
 	transport.RegisterRadarHook(mux, pgStore, mailSender, cfg.InternalToken, transport.RadarHookDeps{Breaker: breaker, Registry: registry, Dispatcher: dispatcher, Log: log})
@@ -107,9 +134,12 @@ func main() {
 	transport.RegisterChannelAdmin(mux, transport.ChannelAdminDeps{DB: pgStore.DB(), Ring: ring, Prov: prov, Token: cfg.InternalToken})
 	transport.RegisterUserData(mux, pgStore, cfg.InternalToken)
 
-	log.Info("notify started", "addr", cfg.HTTPAddr)
+	log.Info("notify started", "addr", cfg.HTTPAddr, "outbox", cfg.OutboxEnabled)
 	if err := httpx.ServeGraceful(ctx, cfg.HTTPAddr, mux, log); err != nil {
 		log.Error("http server failed", "err", err)
+	}
+	if waitOutbox != nil {
+		waitOutbox()
 	}
 	consumers.Wait()
 	maint.Wait()

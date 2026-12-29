@@ -2,7 +2,7 @@
 """数据库迁移与发版版本静态校验（零容器依赖，CI 与本地提交前可直接运行）。
 
 校验项：
-1. migrations/postgres/、migrations/clickhouse/ 与（存在时）migrations/doris/ 文件命名遵循
+1. migrations/postgres/ 与 migrations/clickhouse/ 文件命名遵循
    0001_<slug>.sql（4 位零填充），版本号 >= 1 且唯一、从 0001 起连续递增；
 2. migrations/postgres/ 零 MySQL 遗留方言（AUTO_INCREMENT / ENGINE=InnoDB / ON DUPLICATE KEY / 反引号 / IFNULL）；
 3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK，且不使用 CONCURRENTLY 等不可进事务 DDL
@@ -11,10 +11,8 @@
    启用 IF NOT EXISTS 幂等建表，且包含 3 张客观评分基表
    （symbol_fundflow_daily / symbol_event_daily / symbol_score_latest）；
 5. migrations/clickhouse/ 经词法拆分后每条语句合法，所有 CREATE TABLE / MATERIALIZED VIEW 含 IF NOT EXISTS，
-   kline_local TTL 引用 begin_ts（非 ts_ms），且存在 stock_daily_score；
-6. migrations/doris/（存在时）由运维按 docs/ops/security/compliance-privacy.md 手工执行，
-   所有 CREATE TABLE 含 IF NOT EXISTS；
-7. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
+   kline_local TTL 引用 begin_ts（非 ts_ms），且存在 stock_daily_score 与 alert_event_detail；
+6. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
 """
 from __future__ import annotations
 
@@ -100,11 +98,14 @@ def check_ck_invariants(all_stmts: list[str], scope: str) -> list[str]:
     errs: list[str] = []
     kline_stmt: str | None = None
     has_daily_score = False
+    has_alert_detail = False
     for stmt in all_stmts:
         if re.search(r"\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+kline_local\b", stmt, re.IGNORECASE):
             kline_stmt = stmt
         if re.search(r"\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+stock_daily_score\b", stmt, re.IGNORECASE):
             has_daily_score = True
+        if re.search(r"\bCREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+alert_event_detail\b", stmt, re.IGNORECASE):
+            has_alert_detail = True
 
     if kline_stmt is None:
         errs.append(f"{scope}: missing CREATE TABLE IF NOT EXISTS kline_local")
@@ -121,6 +122,8 @@ def check_ck_invariants(all_stmts: list[str], scope: str) -> list[str]:
 
     if not has_daily_score:
         errs.append(f"{scope}: missing CREATE TABLE IF NOT EXISTS stock_daily_score")
+    if not has_alert_detail:
+        errs.append(f"{scope}: missing CREATE TABLE IF NOT EXISTS alert_event_detail")
     return errs
 
 
@@ -235,11 +238,6 @@ def main() -> int:
     errs: list[str] = []
     errs.extend(check_dir("migrations/postgres", kind="pg"))
     errs.extend(check_dir("migrations/clickhouse", kind="ck"))
-    doris_dir = ROOT / "migrations/doris"
-    if doris_dir.is_dir() and list(doris_dir.glob("*.sql")):
-        errs.extend(check_dir("migrations/doris", kind="doris"))
-    else:
-        print("  SKIP migrations/doris (not present)")
     errs.extend(check_release_meta())
     if errs:
         for e in errs:

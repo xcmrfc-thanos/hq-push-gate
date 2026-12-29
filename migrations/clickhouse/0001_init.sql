@@ -1,7 +1,7 @@
 -- hq-push-gate ClickHouse 时序与选股宽表全量基线（100% 幂等）
 -- 契约来源：docs/architecture/03-data-and-contracts.md
 -- 幂等约束：全部对象使用 IF NOT EXISTS；明细与宽表使用 ReplacingMergeTree(ingest_version)。
--- 保留期治理：tick_local=12 个月，kline_local=5 年，stock_daily_indicator=3 年，stock_daily_score=3 年，stock_daily=10 年，stock_snapshot_latest=7 天。
+-- 保留期治理：tick_local=12 个月，kline_local=5 年，stock_daily_indicator=3 年，stock_daily_score=3 年，stock_daily=10 年，stock_snapshot_latest=7 天，alert_event_detail=90 天。
 
 -- 1. 逐笔/快照行情明细（保留 12 个月）
 CREATE TABLE IF NOT EXISTS tick_local (
@@ -150,3 +150,20 @@ CREATE TABLE IF NOT EXISTS stock_daily_score (
 PARTITION BY (market, toYYYYMM(date))
 ORDER BY (market, symbol, date)
 TTL date + INTERVAL 3 YEAR DELETE;
+
+-- 8. 告警触发明细归档宽表（保留 90 天；支持告警审计、规则复盘与合规治理）
+CREATE TABLE IF NOT EXISTS alert_event_detail (
+  event_id       String,
+  ingest_version UInt64,
+  rule_id        String,
+  user_id        String,
+  market         LowCardinality(String),
+  symbol         LowCardinality(String),
+  trigger_price  Float64,
+  trigger_at     DateTime64(3),
+  channels       String,
+  status         LowCardinality(String)
+) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, toYYYYMM(trigger_at))
+ORDER BY (market, rule_id, trigger_at, event_id)
+TTL toDateTime(trigger_at) + INTERVAL 90 DAY DELETE;

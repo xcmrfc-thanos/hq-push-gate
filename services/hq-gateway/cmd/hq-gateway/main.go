@@ -70,6 +70,7 @@ func run() error {
 		return nil
 	}
 	router := transport.NewRouter(ingest, cfg.MaxBatchTicks, metrics, readyFn, cfg.IngestToken, cfg.IngestRPS)
+	transport.RegisterRum(router, cfg.Rum, metrics)
 
 	var simCtrl transport.SimController
 	var wg sync.WaitGroup

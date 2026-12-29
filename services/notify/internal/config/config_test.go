@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestSafeNonZeroAntiAbuseDefaults(t *testing.T) {
 	for _, k := range []string{
@@ -18,5 +21,27 @@ func TestSafeNonZeroAntiAbuseDefaults(t *testing.T) {
 	t.Setenv("NOTIFY_SMS_DAILY_LIMIT", "123")
 	if got := Load().SmsDailyLimit; got != 123 {
 		t.Fatalf("override sms limit=%d, want 123", got)
+	}
+}
+
+func TestOutboxConfigDefaultsAndOverrides(t *testing.T) {
+	for _, k := range []string{
+		"NOTIFY_OUTBOX_ENABLED", "NOTIFY_OUTBOX_POLL_INTERVAL",
+		"NOTIFY_OUTBOX_BATCH_SIZE", "NOTIFY_OUTBOX_RETENTION",
+		"NOTIFY_OUTBOX_CLEANUP_INTERVAL", "NOTIFY_OUTBOX_CLEANUP_BATCH",
+	} {
+		t.Setenv(k, "")
+	}
+	cfg := Load()
+	if !cfg.OutboxEnabled || cfg.OutboxPollInterval != 500*time.Millisecond ||
+		cfg.OutboxBatchSize != 100 || cfg.OutboxRetention != 7*24*time.Hour ||
+		cfg.OutboxCleanupInterval != time.Hour || cfg.OutboxCleanupBatch != 1000 {
+		t.Fatalf("unexpected outbox defaults: %+v", cfg)
+	}
+	t.Setenv("NOTIFY_OUTBOX_ENABLED", "false")
+	t.Setenv("NOTIFY_OUTBOX_BATCH_SIZE", "250")
+	cfg = Load()
+	if cfg.OutboxEnabled || cfg.OutboxBatchSize != 250 {
+		t.Fatalf("override failed: enabled=%v batch=%d", cfg.OutboxEnabled, cfg.OutboxBatchSize)
 	}
 }
