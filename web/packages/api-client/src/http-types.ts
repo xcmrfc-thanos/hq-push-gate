@@ -15,6 +15,10 @@ export interface ApiClientOptions {
   /** JSON 请求默认超时（默认 10s） */
   timeoutMs?: number;
   fetch?: typeof fetch;
+  /** 401 经自动换发并准备重放时的通知钩子（不视为未处理失败） */
+  onRefreshed401?: (info: { method: string; path: string }) => void;
+  /** 401 换发失败且未恢复时的通知钩子（供 RUM 补报真实鉴权失败） */
+  onUnrecovered401?: (info: { method: string; path: string; status: number }) => void;
 }
 
 export interface RequestOptions {

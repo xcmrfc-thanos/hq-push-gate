@@ -3,6 +3,7 @@ import {
   ApiError,
   DeliveryDeduper,
   isUnauthorized,
+  type KlinePush,
   QuoteSocket,
   type QuoteSocketOptions,
   type SocketState,
@@ -47,8 +48,10 @@ export interface Realtime {
   /** 登出：断连并清空行情/告警/去重集合，避免跨账号串数据 */
   reset(): void;
   setToken(token: string | null): void;
-  /** 订阅标的（引用计数），立即 REST 拉快照兜底；返回取消函数 */
+  /** 订阅标的（引用计数）；仅当连接已 open 时立即 REST 拉快照兜底（避免首屏建连重复拉取）；返回取消函数 */
   subscribe(keys: readonly string[]): () => void;
+  /** 复用全局单条 QuoteSocket 订阅周期 K 线闭合帧（period 支持 "1m"/"5m"/"1d"、"kline@5m" 或分钟数 1/5/1440）；返回取消函数 */
+  subscribeKline(symbolKey: string, period: string | number, handler: (kline: KlinePush) => void): () => void;
   /** REST 校准快照（默认全部订阅中的标的；下拉刷新等场景） */
   refreshSnapshots(keys?: readonly string[]): Promise<void>;
   markRead(deliveryIds: readonly string[]): void;
@@ -64,6 +67,39 @@ export interface RealtimeOptions {
 
 const PULL_PAGE_SIZE = 100;
 const PULL_MAX_PAGES = 10;
+const FALLBACK_FLUSH_MS = 16;
+
+const PERIOD_MINUTES_TO_KEY: Readonly<Record<number, string>> = {
+  1: "1m",
+  3: "3m",
+  5: "5m",
+  15: "15m",
+  30: "30m",
+  60: "60m",
+  1440: "1d",
+};
+
+const PERIOD_KEY_TO_MINUTES: Readonly<Record<string, number>> = {
+  "1m": 1,
+  "3m": 3,
+  "5m": 5,
+  "15m": 15,
+  "30m": 30,
+  "60m": 60,
+  "1d": 1440,
+};
+
+function resolveKlinePeriod(period: string | number): { channel: string; minutes: number | null } {
+  if (typeof period === "number") {
+    const key = PERIOD_MINUTES_TO_KEY[period] ?? `${period}m`;
+    return { channel: `kline@${key}`, minutes: period };
+  }
+  const stripped = period.startsWith("kline@") ? period.slice("kline@".length) : period;
+  return {
+    channel: `kline@${stripped}`,
+    minutes: PERIOD_KEY_TO_MINUTES[stripped] ?? null,
+  };
+}
 
 /**
  * 实时数据层（pc / h5 共用）：WS 生命周期 + 行情/告警 store + 重连恢复。
@@ -79,14 +115,30 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
   }));
   const deduper = new DeliveryDeduper();
   let pulling = false;
+  let pendingQuotes = new Map<string, QuotePush>();
+  let flushRafId: number | null = null;
+  let flushTimerId: ReturnType<typeof setTimeout> | null = null;
 
-  const upsertQuotes = (list: QuotePush[]) => {
-    if (list.length === 0) return;
+  const cancelQuoteFlush = () => {
+    if (flushRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(flushRafId);
+    }
+    flushRafId = null;
+    if (flushTimerId !== null) {
+      clearTimeout(flushTimerId);
+    }
+    flushTimerId = null;
+  };
+
+  const flushPendingQuotes = () => {
+    if (pendingQuotes.size === 0) return;
+    const batch = pendingQuotes;
+    pendingQuotes = new Map();
     const live = new Set(socket.subscribed());
     store.setState((s) => {
       const quotes = { ...s.quotes };
       let changed = false;
-      for (const q of list) {
+      for (const q of batch.values()) {
         if (!live.has(q.symbol)) continue; // 已退订（快照晚到）不复活
         const prev = quotes[q.symbol];
         if (prev && prev.ts > q.ts) continue; // 只保留最新
@@ -94,6 +146,46 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
         changed = true;
       }
       return changed ? { quotes } : s;
+    });
+  };
+
+  const scheduleQuoteFlush = () => {
+    if (flushRafId !== null || flushTimerId !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      flushRafId = requestAnimationFrame(() => {
+        flushRafId = null;
+        flushPendingQuotes();
+      });
+    } else {
+      flushTimerId = setTimeout(() => {
+        flushTimerId = null;
+        flushPendingQuotes();
+      }, FALLBACK_FLUSH_MS);
+    }
+  };
+
+  const upsertQuotes = (list: QuotePush[]) => {
+    if (list.length === 0) return;
+    for (const q of list) {
+      const prev = pendingQuotes.get(q.symbol);
+      if (prev && prev.ts > q.ts) continue;
+      pendingQuotes.set(q.symbol, q);
+    }
+    scheduleQuoteFlush();
+  };
+
+  const pruneUnsubscribedQuotes = (released: readonly string[]) => {
+    if (released.length === 0) return;
+    const live = new Set(socket.subscribed());
+    for (const k of released) {
+      if (!live.has(k)) pendingQuotes.delete(k);
+    }
+    store.setState((s) => {
+      const stale = released.filter((k) => !live.has(k) && k in s.quotes);
+      if (stale.length === 0) return s;
+      const quotes = { ...s.quotes };
+      for (const k of stale) delete quotes[k];
+      return { quotes };
     });
   };
 
@@ -187,6 +279,8 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     start: () => socket.open(),
     stop: () => socket.close(),
     reset: () => {
+      cancelQuoteFlush();
+      pendingQuotes.clear();
       socket.reset();
       deduper.reset();
       store.setState({ connection: "closed", lastRttMs: null, quotes: {}, alerts: [] });
@@ -195,17 +289,30 @@ export function createRealtime({ api, wsUrl, alertCap = 500, socketOptions }: Re
     refreshSnapshots: (keys) => refreshSnapshots(keys ?? socket.subscribed()),
     subscribe: (keys) => {
       const accepted = socket.subscribe(keys);
-      void refreshSnapshots(accepted);
+      if (accepted.length > 0 && socket.getState() === "open") {
+        void refreshSnapshots(accepted);
+      }
       return () => {
         socket.unsubscribe(accepted);
-        const live = new Set(socket.subscribed());
-        store.setState((s) => {
-          const stale = accepted.filter((k) => !live.has(k) && k in s.quotes);
-          if (stale.length === 0) return s;
-          const quotes = { ...s.quotes };
-          for (const k of stale) delete quotes[k];
-          return { quotes };
-        });
+        pruneUnsubscribedQuotes(accepted);
+      };
+    },
+    subscribeKline: (symbolKey, period, handler) => {
+      if (!symbolKey) return () => {};
+      const { channel, minutes } = resolveKlinePeriod(period);
+      const accepted = socket.subscribe([symbolKey], [channel]);
+      const offKline = socket.onKline((frame) => {
+        if (frame.symbol === symbolKey && (minutes === null || frame.period === minutes)) {
+          handler(frame);
+        }
+      });
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        offKline();
+        socket.unsubscribe(accepted, [channel]);
+        pruneUnsubscribedQuotes(accepted);
       };
     },
     markRead: (ids) => {

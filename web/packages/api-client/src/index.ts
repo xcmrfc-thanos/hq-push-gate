@@ -5,6 +5,10 @@ export type {
   BatchToggleRulesResp,
   DryRunRuleInput,
   DryRunRuleResp,
+  ScoreDimension,
+  ScoreHistoryPoint,
+  ScoreWeights,
+  SymbolScore,
   WebhookEndpoint,
   WebhookEndpointHealth,
   WebhookEndpointInput,
@@ -31,7 +35,7 @@ export type {
   PlanView,
   RequestOptions,
 } from "./http";
-export { ApiClient } from "./http";
+export { ApiClient, isAutoRefreshableRequest } from "./http";
 export type { QuoteSocketCallbacks, QuoteSocketOptions } from "./ws";
 export { QuoteSocket } from "./ws";
 export type {

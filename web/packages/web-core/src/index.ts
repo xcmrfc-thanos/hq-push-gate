@@ -24,13 +24,15 @@ export {
   useUnreadAlertCount,
 } from "./realtime";
 export type { RumAppName, RumEvent, RumEventType, RumOptions } from "./rum";
-export { initRum } from "./rum";
+export { initRum, reportRumApiFailure } from "./rum";
 export type { AppRuntime, AppRuntimeOptions } from "./runtime";
 export { createAppRuntime } from "./runtime";
 export type { SessionState, SessionStore } from "./session";
 export { createSessionStore } from "./session";
 export type { TurnstileWidgetProps } from "./turnstile";
 export { getTurnstileSiteKey, loadTurnstileScript, TurnstileWidget } from "./turnstile";
+export type { ErrorBoundaryFallbackProps, ErrorBoundaryProps } from "./ui/error-boundary";
+export { ErrorBoundary } from "./ui/error-boundary";
 export type { PctTextProps } from "./ui/pct-text";
 export { PctText } from "./ui/pct-text";
 export type { RequireAuthProps } from "./ui/require-auth";

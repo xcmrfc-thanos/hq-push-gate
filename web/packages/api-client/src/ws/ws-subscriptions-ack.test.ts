@@ -112,4 +112,74 @@ describe("QuoteSocket 订阅合帧与 ACK 限速队列", () => {
     expect(acks[0]).toBe("d5");
     expect(acks.at(-1)).toBe("d504");
   });
+
+  it("原生 channels 订阅/退订支持引用计数与断线重连全量恢复，且缺省 channels 保持旧帧格式", () => {
+    const { socket, last } = setupDefaultSocket();
+    socket.open();
+    last().serverOpen();
+
+    // 仅订阅标的（省略 channels）：帧内不含 channels 字段
+    socket.subscribe(["A_SHARE:600000"]);
+    vi.advanceTimersByTime(50);
+    expect(last().sent).toEqual([{ type: "sub", symbols: ["A_SHARE:600000"] }]);
+
+    // 叠加订阅同一标的 + kline@5m 通道：仅差量发送新增通道
+    socket.subscribe(["A_SHARE:600000"], ["kline@5m"]);
+    vi.advanceTimersByTime(50);
+    expect(last().sent.at(-1)).toEqual({ type: "sub", channels: ["kline@5m"] });
+    expect(socket.subscribedChannels()).toEqual(["kline@5m"]);
+
+    // 第二方重复订阅同一通道，一方退订不影响通道
+    socket.subscribe(["A_SHARE:600519"], ["kline@5m"]);
+    vi.advanceTimersByTime(50);
+    expect(last().sent.at(-1)).toEqual({ type: "sub", symbols: ["A_SHARE:600519"] });
+
+    socket.unsubscribe(["A_SHARE:600519"], ["kline@5m"]);
+    vi.advanceTimersByTime(50);
+    expect(last().sent.at(-1)).toEqual({ type: "unsub", symbols: ["A_SHARE:600519"] });
+    expect(socket.subscribedChannels()).toEqual(["kline@5m"]);
+
+    // 断线重连后全量恢复 symbols + channels
+    last().close();
+    vi.advanceTimersByTime(1000);
+    last().serverOpen();
+    expect(last().sent).toEqual([{ type: "sub", symbols: ["A_SHARE:600000"], channels: ["kline@5m"] }]);
+
+    // 退订通道后，仅发送 channels unsub，保留 symbol 订阅
+    socket.unsubscribe(["A_SHARE:600000"], ["kline@5m"]);
+    vi.advanceTimersByTime(50);
+    expect(last().sent.at(-1)).toEqual({ type: "unsub", channels: ["kline@5m"] });
+    expect(socket.subscribed()).toEqual(["A_SHARE:600000"]);
+    expect(socket.subscribedChannels()).toEqual([]);
+  });
+
+  it("onKline(listener) 动态注册监听并支持取消订阅", () => {
+    const { socket, last } = setupDefaultSocket();
+    const l1 = vi.fn();
+    const l2 = vi.fn();
+    const off1 = socket.onKline(l1);
+    socket.onKline(l2);
+
+    socket.open();
+    last().serverOpen();
+    const frame = {
+      symbol: "A_SHARE:600519",
+      period: 5,
+      begin_ts: 1_700_000_000_000,
+      open: 1680,
+      high: 1690,
+      low: 1675,
+      close: 1688,
+      volume: 1200,
+      amount: 2_000_000,
+    };
+    last().serverPush({ type: "kline", data: frame });
+    expect(l1).toHaveBeenCalledWith(frame);
+    expect(l2).toHaveBeenCalledWith(frame);
+
+    off1();
+    last().serverPush({ type: "kline", data: frame });
+    expect(l1).toHaveBeenCalledTimes(1);
+    expect(l2).toHaveBeenCalledTimes(2);
+  });
 });

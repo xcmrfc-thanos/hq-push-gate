@@ -55,6 +55,21 @@ export function describeScreenFilters(filters: ScreenFilters | null | undefined)
   if (filters.roe_min != null) {
     tags.push({ key: "roe_min", label: `ROE ≥ ${filters.roe_min}%` });
   }
+  if (filters.score_total_min != null) {
+    tags.push({ key: "score_total_min", label: `综合评分 ≥ ${filters.score_total_min}` });
+  }
+  if (filters.score_fundamental_min != null) {
+    tags.push({ key: "score_fundamental_min", label: `基本面评分 ≥ ${filters.score_fundamental_min}` });
+  }
+  if (filters.score_capital_min != null) {
+    tags.push({ key: "score_capital_min", label: `资金面评分 ≥ ${filters.score_capital_min}` });
+  }
+  if (filters.score_news_min != null) {
+    tags.push({ key: "score_news_min", label: `消息面评分 ≥ ${filters.score_news_min}` });
+  }
+  if (filters.score_behavior_min != null) {
+    tags.push({ key: "score_behavior_min", label: `盘面行为评分 ≥ ${filters.score_behavior_min}` });
+  }
   return tags;
 }
 

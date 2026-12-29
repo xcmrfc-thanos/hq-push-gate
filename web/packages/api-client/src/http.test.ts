@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, NON_ENVELOPE_CODE } from "./envelope";
-import { ApiClient, type AuthHandlers } from "./http";
+import { ApiClient, type AuthHandlers, isAutoRefreshableRequest } from "./http";
 
 const BASE = "http://api.test";
 
@@ -330,5 +330,101 @@ describe("ApiClient", () => {
     expect(bodies[3]).toEqual({ ids: ["r1", "r2"], status: 1 });
     expect(bodies[4]).toEqual(previewInput);
     expect(fetchMock.mock.calls.every((_, i) => reqAt(fetchMock, i).method === "POST")).toBe(true);
+  });
+
+  it("aiPreviewFrequency 透传 AbortSignal", async () => {
+    const ac = new AbortController();
+    const fetchMock = vi.fn(async (req: Request) => {
+      if (req.signal.aborted) throw new DOMException("aborted", "AbortError");
+      return json({ code: 0, msg: "ok", data: { days: 10, avg_daily: 1, max_daily: 2, min_daily: 0, recent: [] } });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+    ac.abort();
+    await expect(
+      api.aiPreviewFrequency({ condition: { type: "PCT_CHANGE", threshold: 3 } }, { signal: ac.signal }),
+    ).rejects.toThrow();
+    expect(reqAt(fetchMock, 0).signal.aborted).toBe(true);
+  });
+
+  it("评分端点：getSymbolScore / batchSymbolScores / aiGetSymbolScore", async () => {
+    const score = {
+      market: "A_SHARE",
+      symbol: "600519",
+      trade_date: "2026-04-01",
+      total_score: 78.5,
+      fundamental_score: 82,
+      capital_score: 75,
+      news_score: 76,
+      behavior_score: 81,
+    };
+    const urls: string[] = [];
+    const methods: string[] = [];
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      urls.push(req.url);
+      methods.push(req.method);
+      const text = await req.text();
+      bodies.push(text ? JSON.parse(text) : undefined);
+      if (req.url.endsWith("/api/v1/scores/batch")) return json({ code: 0, msg: "ok", data: [score] });
+      return json({ code: 0, msg: "ok", data: score });
+    });
+    const api = new ApiClient({ baseUrl: BASE, auth: makeAuth(), fetch: fetchMock as typeof fetch });
+
+    await expect(api.getSymbolScore("A_SHARE", "600519")).resolves.toEqual(score);
+    await expect(api.getSymbolScore("A_SHARE", "600519", 30)).resolves.toEqual(score);
+    await expect(api.batchSymbolScores("A_SHARE", ["600519", "000001"])).resolves.toEqual([score]);
+    await expect(api.aiGetSymbolScore("A_SHARE", "600519", 14)).resolves.toEqual(score);
+
+    expect(urls).toEqual([
+      `${BASE}/api/v1/scores/A_SHARE/600519`,
+      `${BASE}/api/v1/scores/A_SHARE/600519?days=30`,
+      `${BASE}/api/v1/scores/batch`,
+      `${BASE}/api/v1/ai/scores/A_SHARE/600519?days=14`,
+    ]);
+    expect(methods).toEqual(["GET", "GET", "POST", "GET"]);
+    expect(bodies[2]).toEqual({ market: "A_SHARE", symbols: ["600519", "000001"] });
+  });
+
+  it("401 自动换发标记 isAutoRefreshableRequest 并按结果回调 onRefreshed401 / onUnrecovered401", async () => {
+    const auth = makeAuth();
+    const onRefreshed401 = vi.fn();
+    const onUnrecovered401 = vi.fn();
+    const seenFlags: Array<{ url: string; refreshable: boolean }> = [];
+    const fetchMock = vi.fn(async (req: Request) => {
+      seenFlags.push({ url: req.url, refreshable: isAutoRefreshableRequest(req) });
+      if (req.url.endsWith("/api/v1/auth/refresh")) {
+        return json({ code: 0, msg: "ok", data: { access_token: "a2", refresh_token: "r2" } });
+      }
+      return req.headers.get("Authorization") === "Bearer a2"
+        ? json({ code: 0, msg: "ok", data: [] })
+        : json({ code: 40101, msg: "expired" }, 401);
+    });
+    const api = new ApiClient({
+      baseUrl: BASE,
+      auth,
+      fetch: fetchMock as typeof fetch,
+      onRefreshed401,
+      onUnrecovered401,
+    });
+
+    await expect(api.listRules()).resolves.toEqual([]);
+    expect(seenFlags).toEqual([
+      { url: `${BASE}/api/v1/rules`, refreshable: true },
+      { url: `${BASE}/api/v1/auth/refresh`, refreshable: false },
+      { url: `${BASE}/api/v1/rules`, refreshable: false },
+    ]);
+    expect(onRefreshed401).toHaveBeenCalledWith({ method: "GET", path: "/api/v1/rules" });
+    expect(onUnrecovered401).not.toHaveBeenCalled();
+
+    // refresh 失败时触发 onUnrecovered401
+    const failFetch = vi.fn(async () => json({ code: 40101, msg: "expired" }, 401));
+    const failApi = new ApiClient({
+      baseUrl: BASE,
+      auth: makeAuth({ access: "a1", refresh: "" }),
+      fetch: failFetch as typeof fetch,
+      onUnrecovered401,
+    });
+    await expect(failApi.listRules()).rejects.toBeInstanceOf(ApiError);
+    expect(onUnrecovered401).toHaveBeenCalledWith({ method: "GET", path: "/api/v1/rules", status: 401 });
   });
 });

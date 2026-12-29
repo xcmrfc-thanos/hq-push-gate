@@ -12,6 +12,7 @@ export interface FrameDispatchHooks {
   onHealthyFrame(): void;
   onRttSample(rttMs: number): void;
   onAckAlert(deliveryId: string): void;
+  onKline?: (kline: KlinePush) => void;
   onDrain(): void;
   onAuthErrorFrame(): void;
 }
@@ -41,7 +42,10 @@ export function dispatchServerFrame(raw: unknown, h: FrameDispatchHooks): void {
     }
     case "kline":
       h.onHealthyFrame();
-      if (isKlinePush(msg.data)) h.cb.onKline?.(msg.data);
+      if (isKlinePush(msg.data)) {
+        if (h.onKline) h.onKline(msg.data);
+        else h.cb.onKline?.(msg.data);
+      }
       break;
     case "sub_ack": {
       h.onHealthyFrame();

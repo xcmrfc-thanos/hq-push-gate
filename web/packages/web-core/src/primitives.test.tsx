@@ -1,10 +1,11 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { downloadTextFile } from "./download";
 import { useDebounce } from "./hooks/use-debounce";
 import { createAppRuntime } from "./runtime";
 import { createSessionStore } from "./session";
+import { ErrorBoundary } from "./ui/error-boundary";
 import { PctText } from "./ui/pct-text";
 import { RequireAuth } from "./ui/require-auth";
 
@@ -88,6 +89,48 @@ describe("@hq/web-core 共享原语", () => {
     expect(rt.session.getState().accessToken).toBeNull();
     expect(typeof rt.api.listRules).toBe("function");
     expect(typeof rt.queryClient.invalidateQueries).toBe("function");
+    expect(typeof rt.subscribeKline).toBe("function");
     expect(rt.realtime.store.getState().connection).toBe("closed");
+  });
+
+  it("ErrorBoundary 捕获渲染异常，支持默认重试恢复、自定义标题与自定义 fallback", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let shouldThrow = true;
+    const onError = vi.fn();
+    const onReset = vi.fn();
+    function Bomb() {
+      if (shouldThrow) throw new Error("boom-render");
+      return <div>RECOVERED_VIEW</div>;
+    }
+
+    const { rerender, unmount } = render(
+      <ErrorBoundary title="自定义异常标题" description="自定义说明" onError={onError} onReset={onReset}>
+        <Bomb />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText("自定义异常标题")).toBeTruthy();
+    expect(screen.getByText("自定义说明")).toBeTruthy();
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    shouldThrow = false;
+    rerender(
+      <ErrorBoundary title="自定义异常标题" description="自定义说明" onError={onError} onReset={onReset}>
+        <Bomb />
+      </ErrorBoundary>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("RECOVERED_VIEW")).toBeTruthy();
+    unmount();
+
+    // 渲染函数 fallback
+    shouldThrow = true;
+    render(
+      <ErrorBoundary fallback={({ error }) => <div>CUSTOM_ERR:{error.message}</div>}>
+        <Bomb />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("CUSTOM_ERR:boom-render")).toBeTruthy();
   });
 });

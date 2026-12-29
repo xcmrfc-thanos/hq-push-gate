@@ -18,6 +18,7 @@
     "./runtime": "./src/runtime.ts",
     "./session": "./src/session.ts",
     "./turnstile": "./src/turnstile.tsx",
+    "./ui/error-boundary": "./src/ui/error-boundary.tsx",
     "./ui/pct-text": "./src/ui/pct-text.tsx",
     "./ui/require-auth": "./src/ui/require-auth.tsx",
     "./watchlist": "./src/watchlist.ts"

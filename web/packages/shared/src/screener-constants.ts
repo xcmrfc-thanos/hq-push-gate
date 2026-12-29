@@ -1,5 +1,8 @@
 // AI 选股与策略雷达共享选项常量（PC/H5 共用）。
 import type { AISortOption } from "./contracts/ai";
+import { SCORE_SORT_OPTIONS } from "./score";
+
+export { SCORE_SORT_OPTIONS };
 
 /** 对话式选股快捷示例词 */
 export const QUICK_PROMPTS: readonly string[] = [
@@ -35,4 +38,5 @@ export const FALLBACK_SORTS: readonly AISortOption[] = [
   { value: "volume_desc", label: "成交量由高到低" },
   { value: "last_desc", label: "股价由高到低" },
   { value: "last_asc", label: "股价由低到高" },
+  ...SCORE_SORT_OPTIONS,
 ];

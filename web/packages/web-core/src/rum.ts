@@ -10,6 +10,8 @@
  * - api_failure：fetch 网络失败或 HTTP >= 400（不包含 RUM 上报自身请求）
  */
 
+import { isAutoRefreshableRequest } from "@hq/api-client";
+
 export type RumAppName = "pc-web" | "h5";
 export type RumEventType = "page_load" | "first_screen" | "js_error" | "unhandledrejection" | "api_failure";
 
@@ -266,6 +268,12 @@ function reportApiFailure(method: string, rawUrl: string, status: number): void 
   });
 }
 
+/** 供 ApiClient 在 401 自动换发失败时补报未恢复的鉴权失败；RUM 未启用时为空操作。 */
+export function reportRumApiFailure(method: string, rawUrl: string, status: number): void {
+  if (!started) return;
+  reportApiFailure(method, rawUrl, status);
+}
+
 function setupFetchInstrumentation(): void {
   if (typeof window === "undefined" || typeof window.fetch !== "function" || fetchPatched) return;
   const original = window.fetch.bind(window);
@@ -276,7 +284,10 @@ function setupFetchInstrumentation(): void {
     const method = init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET");
     return original(input, init).then(
       (response) => {
-        if (!response.ok) reportApiFailure(method, url, response.status);
+        if (!response.ok) {
+          const skipAutoRefresh401 = response.status === 401 && isAutoRefreshableRequest(input);
+          if (!skipAutoRefresh401) reportApiFailure(method, url, response.status);
+        }
         return response;
       },
       (error: unknown) => {

@@ -44,6 +44,11 @@ export interface ScreenFilters {
   main_inflow_min?: number;
   main_inflow_pct_min?: number;
   roe_min?: number;
+  score_total_min?: number;
+  score_fundamental_min?: number;
+  score_capital_min?: number;
+  score_news_min?: number;
+  score_behavior_min?: number;
 }
 
 export interface AIMeta {
@@ -86,6 +91,11 @@ export interface AIScreenSymbol {
   vol_ratio_5d?: number | null;
   consec_up_days?: number | null;
   amplitude?: number | null;
+  score_total?: number | null;
+  score_fundamental?: number | null;
+  score_capital?: number | null;
+  score_news?: number | null;
+  score_behavior?: number | null;
   hit_reason?: string;
 }
 

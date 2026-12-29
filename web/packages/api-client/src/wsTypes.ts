@@ -2,7 +2,7 @@
 
 export type ClientMsg =
   | { type: "sub"; symbols?: string[]; channels?: string[] }
-  | { type: "unsub"; symbols: string[] }
+  | { type: "unsub"; symbols?: string[]; channels?: string[] }
   | { type: "ping"; data: { client_ts: number } }
   | { type: "ack"; deliveryId: string };
 

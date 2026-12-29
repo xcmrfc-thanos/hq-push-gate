@@ -129,4 +129,61 @@ describe("initRum (shared web-core)", () => {
       Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
     }
   });
+
+  it("ApiClient 自动换发恢复的 401 不上报为 api_failure；普通 401 与未恢复 401 正常上报", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/api/v1/rum")) return new Response(null, { status: 204 });
+      if (url.includes("/api/v1/auth/refresh")) {
+        return new Response(JSON.stringify({ code: 0, msg: "ok", data: { access_token: "a2", refresh_token: "r2" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/v1/rules")) {
+        const authHeader = input instanceof Request ? input.headers.get("Authorization") : null;
+        if (authHeader === "Bearer a2") {
+          return new Response(JSON.stringify({ code: 0, msg: "ok", data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ code: 40101, msg: "expired" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ code: 40101, msg: "unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    window.fetch = fetchMock as unknown as typeof fetch;
+    Object.defineProperty(document, "readyState", { value: "complete", configurable: true });
+
+    const { initRum } = await loadRum("");
+    const { createSessionStore } = await import("./session");
+    const { createWebApi } = await import("./api");
+
+    initRum({ appName: "pc-web", endpoint: "/api/v1/rum" });
+    const session = createSessionStore("test-rum-refresh-401");
+    session.getState().setSession({ userId: "u1", accessToken: "a1", refreshToken: "r1" });
+    const api = createWebApi(session, "http://api.test");
+
+    // 首次 401 自动换发并重放成功：不应产生 api_failure
+    await expect(api.listRules()).resolves.toEqual([]);
+    expect(sentEvents(fetchMock).filter((e) => e.type === "api_failure")).toEqual([]);
+
+    // 匿名接口 401 或裸 fetch 401：应正常上报 api_failure
+    await window.fetch("/api/v1/direct-401");
+    const failures = sentEvents(fetchMock).filter((e) => e.type === "api_failure");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ endpoint: "/api/v1/direct-401", status: 401, status_class: "4xx" });
+
+    // refreshToken 为空导致 401 未恢复：由 createWebApi 补报 api_failure
+    session.getState().setSession({ userId: "u1", accessToken: "expired", refreshToken: "" });
+    await expect(api.listRules()).rejects.toThrow();
+    const afterUnrecovered = sentEvents(fetchMock).filter((e) => e.type === "api_failure");
+    expect(afterUnrecovered.some((e) => e.endpoint === "/api/v1/rules" && e.status === 401)).toBe(true);
+  });
 });

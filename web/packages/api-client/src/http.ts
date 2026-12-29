@@ -19,6 +19,7 @@ import type {
   RadarTriggerLog,
   ScreenFilters,
   StrategyRadar,
+  SymbolScore,
   WebhookEndpoint,
   WebhookEndpointInput,
   WebhookTemplatePreviewInput,
@@ -61,6 +62,14 @@ interface CallOptions extends RequestOptions {
 
 const REFRESH_PATH = "/api/v1/auth/refresh";
 
+/** 标记由 ApiClient 发起且具备 401 自动换发重放能力的首次请求（零自定义 HTTP Header，无 CORS 副作用）。 */
+const autoRefreshableRequests = new WeakSet<Request>();
+
+/** 判断 fetch 请求是否由 ApiClient 发起且可自动换发恢复（供 RUM 跳过中间态 401 上报）。 */
+export function isAutoRefreshableRequest(input: RequestInfo | URL): boolean {
+  return typeof Request !== "undefined" && input instanceof Request && autoRefreshableRequests.has(input);
+}
+
 /**
  * REST 客户端（docs/architecture/03-data-and-contracts.md §6）：统一信封解析、Bearer 注入、401 单飞换发后重放一次。
  * 重试交给 TanStack Query（ky retry=0），避免两层重试叠加。
@@ -69,11 +78,15 @@ export class ApiClient {
   private readonly http: KyInstance;
   private readonly baseUrl: string;
   private readonly auth?: AuthHandlers;
+  private readonly onRefreshed401?: ApiClientOptions["onRefreshed401"];
+  private readonly onUnrecovered401?: ApiClientOptions["onUnrecovered401"];
   private refreshing: Promise<boolean> | null = null;
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.auth = options.auth;
+    this.onRefreshed401 = options.onRefreshed401;
+    this.onUnrecovered401 = options.onUnrecovered401;
     this.http = ky.create({
       timeout: options.timeoutMs ?? 10_000,
       retry: 0,
@@ -84,17 +97,31 @@ export class ApiClient {
 
   private async call<T>(method: Method, path: string, opts: CallOptions = {}, retried = false): Promise<T> {
     const token = opts.anonymous ? null : (this.auth?.getAccessToken() ?? null);
+    const canRefresh = Boolean(this.auth && !opts.anonymous && !opts.skipRefresh && !retried);
     const init: Options = { method };
     if (opts.body !== undefined) init.json = opts.body;
     if (opts.timeoutMs !== undefined) init.timeout = opts.timeoutMs;
     if (opts.signal) init.signal = opts.signal;
     if (token) init.headers = { Authorization: `Bearer ${token}` };
+    if (canRefresh) {
+      init.hooks = {
+        beforeRequest: [
+          (request) => {
+            autoRefreshableRequests.add(request);
+          },
+        ],
+      };
+    }
 
     const resp = await this.http(this.baseUrl + path, init);
     const env = await readEnvelope<T>(resp);
-    if (isUnauthorized(resp.status, env.code) && this.auth && !opts.anonymous && !opts.skipRefresh && !retried) {
-      if (await this.renew(token)) return this.call<T>(method, path, opts, true);
-      this.auth.onUnauthorized();
+    if (isUnauthorized(resp.status, env.code) && canRefresh) {
+      if (await this.renew(token)) {
+        this.onRefreshed401?.({ method, path });
+        return this.call<T>(method, path, opts, true);
+      }
+      this.onUnrecovered401?.({ method, path, status: resp.status });
+      this.auth?.onUnauthorized();
     }
     if (env.code !== 0) throw new ApiError(resp.status, env.code, env.msg || `api error code=${env.code}`);
     return env.data as T;
@@ -216,11 +243,41 @@ export class ApiClient {
   }
 
   /** 近 N 天日均命中频次预览（POST /api/v1/ai/preview-frequency） */
-  aiPreviewFrequency(input: AIFrequencyPreviewInput) {
+  aiPreviewFrequency(input: AIFrequencyPreviewInput, opts?: RequestOptions) {
     return this.call<AIFrequencyPreviewResp>("POST", "/api/v1/ai/preview-frequency", {
+      ...opts,
       body: input,
       timeoutMs: 30_000,
     });
+  }
+
+  // ---- 标的日频 4 维度客观评分（/api/v1/scores/* & /api/v1/ai/scores/*） ----
+  /** 单标评分与可选近 N 日走势（GET /api/v1/scores/{market}/{symbol}） */
+  getSymbolScore(market: string, symbol: string, days?: number, opts?: RequestOptions) {
+    const query = days !== undefined ? `?${new URLSearchParams({ days: String(days) })}` : "";
+    return this.call<SymbolScore>(
+      "GET",
+      `/api/v1/scores/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}${query}`,
+      opts,
+    );
+  }
+
+  /** 批量获取标的评分（POST /api/v1/scores/batch） */
+  batchSymbolScores(market: string, symbols: readonly string[], opts?: RequestOptions) {
+    return this.call<SymbolScore[]>("POST", "/api/v1/scores/batch", {
+      ...opts,
+      body: { market, symbols: [...symbols] },
+    });
+  }
+
+  /** AI 评分详情（GET /api/v1/ai/scores/{market}/{symbol}） */
+  aiGetSymbolScore(market: string, symbol: string, days?: number, opts?: RequestOptions) {
+    const query = days !== undefined ? `?${new URLSearchParams({ days: String(days) })}` : "";
+    return this.call<SymbolScore>(
+      "GET",
+      `/api/v1/ai/scores/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}${query}`,
+      opts,
+    );
   }
 
   aiMeta(opts?: RequestOptions) {

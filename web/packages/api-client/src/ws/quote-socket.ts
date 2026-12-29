@@ -76,6 +76,7 @@ export class QuoteSocket {
   private readonly acks: AckQueue;
   private readonly subs: SubscriptionSync;
   private readonly auth = new AuthRecovery();
+  private readonly klineListeners = new Set<(kline: KlinePush) => void>();
   private heartbeat?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setTimeout>;
   private attempt = 0;
@@ -127,6 +128,11 @@ export class QuoteSocket {
     return this.subs.subscribed();
   }
 
+  /** 当前订阅中的扩展通道（如 kline@1m）。 */
+  subscribedChannels(): string[] {
+    return this.subs.subscribedChannels();
+  }
+
   open(): void {
     if (!this.closedByUser) return;
     this.closedByUser = false;
@@ -161,12 +167,20 @@ export class QuoteSocket {
     this.clearRtt();
   }
 
-  subscribe(symbols: readonly string[]): string[] {
-    return this.subs.subscribe(symbols);
+  subscribe(symbols: readonly string[], channels?: readonly string[]): string[] {
+    return this.subs.subscribe(symbols, channels);
   }
 
-  unsubscribe(symbols: readonly string[]): void {
-    this.subs.unsubscribe(symbols);
+  unsubscribe(symbols: readonly string[], channels?: readonly string[]): void {
+    this.subs.unsubscribe(symbols, channels);
+  }
+
+  /** 注册 K 线闭合帧监听器（与构造回调 onKline 并存），返回取消监听函数。 */
+  onKline(listener: (kline: KlinePush) => void): () => void {
+    this.klineListeners.add(listener);
+    return () => {
+      this.klineListeners.delete(listener);
+    };
   }
 
   /** 排队 ACK（REST 补拉到的投递也经 WS 回执，复用同一限速队列）。 */
@@ -240,6 +254,7 @@ export class QuoteSocket {
           this.cb.onRtt?.(rtt);
         },
         onAckAlert: (id) => this.ack(id),
+        onKline: (kline) => this.emitKline(kline),
         onDrain: () => {
           this.attempt = 0;
           this.auth.resetRapidClose();
@@ -344,6 +359,11 @@ export class QuoteSocket {
       if (this.isOpen()) this.cb.onResume?.();
     }
   };
+
+  private emitKline(kline: KlinePush): void {
+    this.cb.onKline?.(kline);
+    for (const listener of this.klineListeners) listener(kline);
+  }
 
   private isOpen(): boolean {
     return this.ws?.readyState === WS_OPEN;

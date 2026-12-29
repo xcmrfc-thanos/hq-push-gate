@@ -1,5 +1,5 @@
 // 应用级运行时工厂（PC/H5 共用）：会话 → API → 查询缓存 → 懒初始化实时层与绑定 Hooks。
-import type { ApiClient, SocketState } from "@hq/api-client";
+import type { ApiClient, KlinePush, SocketState } from "@hq/api-client";
 import type { QuotePush } from "@hq/shared";
 import type { QueryClient } from "@tanstack/react-query";
 import { createWebApi } from "./api";
@@ -30,6 +30,7 @@ export interface AppRuntime {
   api: ApiClient;
   queryClient: QueryClient;
   realtime: Realtime;
+  subscribeKline: (symbolKey: string, period: string | number, handler: (kline: KlinePush) => void) => () => void;
   useQuoteSubscription: (keys: readonly string[]) => void;
   useQuotes: (keys: readonly string[]) => (QuotePush | undefined)[];
   useQuote: (key: string) => QuotePush | undefined;
@@ -71,6 +72,7 @@ export function createAppRuntime({
     reset: () => getRealtime().reset(),
     setToken: (token) => getRealtime().setToken(token),
     subscribe: (keys) => getRealtime().subscribe(keys),
+    subscribeKline: (symbolKey, period, handler) => getRealtime().subscribeKline(symbolKey, period, handler),
     refreshSnapshots: (keys) => getRealtime().refreshSnapshots(keys),
     markRead: (deliveryIds) => getRealtime().markRead(deliveryIds),
     markAllRead: () => getRealtime().markAllRead(),
@@ -81,6 +83,7 @@ export function createAppRuntime({
     api,
     queryClient,
     realtime,
+    subscribeKline: (symbolKey, period, handler) => realtime.subscribeKline(symbolKey, period, handler),
     useQuoteSubscription: (keys) => useQuoteSubscriptionOf(realtime, keys),
     useQuotes: (keys) => useQuotesOf(realtime, keys),
     useQuote: (key) => useQuoteOf(realtime, key),
