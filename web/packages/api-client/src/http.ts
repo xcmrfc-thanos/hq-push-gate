@@ -251,7 +251,7 @@ export class ApiClient {
     });
   }
 
-  // ---- 标的日频 4 维度客观评分（/api/v1/scores/* & /api/v1/ai/scores/*） ----
+  // ---- 标的日频 4 维度客观评分（/api/v1/scores/*） ----
   /** 单标评分与可选近 N 日走势（GET /api/v1/scores/{market}/{symbol}） */
   getSymbolScore(market: string, symbol: string, days?: number, opts?: RequestOptions) {
     const query = days !== undefined ? `?${new URLSearchParams({ days: String(days) })}` : "";
@@ -268,16 +268,6 @@ export class ApiClient {
       ...opts,
       body: { market, symbols: [...symbols] },
     });
-  }
-
-  /** AI 评分详情（GET /api/v1/ai/scores/{market}/{symbol}） */
-  aiGetSymbolScore(market: string, symbol: string, days?: number, opts?: RequestOptions) {
-    const query = days !== undefined ? `?${new URLSearchParams({ days: String(days) })}` : "";
-    return this.call<SymbolScore>(
-      "GET",
-      `/api/v1/ai/scores/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}${query}`,
-      opts,
-    );
   }
 
   aiMeta(opts?: RequestOptions) {

@@ -29,7 +29,7 @@ class MapperSqlContractTest {
         Class<?>[] mappers = {
                 AlertRuleMapper.class, AuditMapper.class, DeveloperMapper.class,
                 OutboxMapper.class, StrategyRadarMapper.class, SymbolMetaMapper.class,
-                SymbolScoreMapper.class, UsageMapper.class, UserMapper.class,
+                UsageMapper.class, UserMapper.class,
                 UserVipMapper.class, WebhookEndpointMapper.class
         };
         for (Class<?> m : mappers) {
@@ -63,7 +63,7 @@ class MapperSqlContractTest {
         Class<?>[] mappers = {
                 AlertRuleMapper.class, AuditMapper.class, DeveloperMapper.class,
                 OutboxMapper.class, StrategyRadarMapper.class, SymbolMetaMapper.class,
-                SymbolScoreMapper.class, UsageMapper.class, UserMapper.class,
+                UsageMapper.class, UserMapper.class,
                 UserVipMapper.class, WebhookEndpointMapper.class
         };
         java.util.regex.Pattern intBool = java.util.regex.Pattern.compile(

@@ -121,7 +121,7 @@ beforeEach(() => {
   localStorage.removeItem(WATCHLIST_STORAGE_KEY);
   resetWatchlist();
   vi.spyOn(api, "snapshot").mockResolvedValue([]);
-  vi.spyOn(api, "aiGetSymbolScore").mockRejectedValue(new Error("score not found"));
+  vi.spyOn(api, "getSymbolScore").mockRejectedValue(new Error("score not found"));
 });
 
 afterEach(() => {
@@ -236,7 +236,7 @@ describe("h5 KlinePage", () => {
 
   it("展示 4 维度客观评分徽章、中性股性标签、免责声明与可展开因子明细", async () => {
     vi.spyOn(api, "kline").mockResolvedValue(BARS);
-    const scoreSpy = vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(SAMPLE_SCORE);
+    const scoreSpy = vi.spyOn(api, "getSymbolScore").mockResolvedValue(SAMPLE_SCORE);
     renderKline();
 
     expect(await screen.findByTestId("score-badges")).toBeTruthy();
@@ -265,7 +265,7 @@ describe("h5 KlinePage", () => {
 
   it("评分接口缺失或异常时优雅展示空态与免责声明", async () => {
     vi.spyOn(api, "kline").mockResolvedValue(BARS);
-    vi.spyOn(api, "aiGetSymbolScore").mockRejectedValue(new Error("404 score not found"));
+    vi.spyOn(api, "getSymbolScore").mockRejectedValue(new Error("404 score not found"));
     renderKline();
 
     expect(await screen.findByTestId("score-empty")).toBeTruthy();

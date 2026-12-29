@@ -117,8 +117,8 @@ describe("SymbolScoreCard 四维客观画像卡片", () => {
     vi.restoreAllMocks();
   });
 
-  it("调用 aiGetSymbolScore(market, symbol, 30) 渲染四维分值、透明因子分位、走势图、中性标注与免责声明且零指导词", async () => {
-    const scoreSpy = vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(SAMPLE_SCORE);
+  it("调用 getSymbolScore(market, symbol, 30) 渲染四维分值、透明因子分位、走势图、中性标注与免责声明且零指导词", async () => {
+    const scoreSpy = vi.spyOn(api, "getSymbolScore").mockResolvedValue(SAMPLE_SCORE);
     const { container } = renderCard("A_SHARE", "600519");
 
     await waitFor(() => expect(scoreSpy).toHaveBeenCalledTimes(1));
@@ -145,7 +145,7 @@ describe("SymbolScoreCard 四维客观画像卡片", () => {
   });
 
   it("调节用户自定义权重滑块后即时重算综合参考分并支持恢复等权", async () => {
-    vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(SAMPLE_SCORE);
+    vi.spyOn(api, "getSymbolScore").mockResolvedValue(SAMPLE_SCORE);
     renderCard("A_SHARE", "600519");
 
     expect(await screen.findByText("70.00")).toBeTruthy();

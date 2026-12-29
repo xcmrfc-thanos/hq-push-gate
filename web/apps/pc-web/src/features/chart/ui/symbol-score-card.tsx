@@ -28,7 +28,7 @@ const SPARKLINE_HEIGHT = 76;
 
 /**
  * 图表页「四维客观画像」卡片：
- * - 拉取 `api.aiGetSymbolScore(market, symbol, 30)` 展示 4 维客观分值条、截面分位明细、30日走势图与自定义权重滑块；
+ * - 拉取 `api.getSymbolScore(market, symbol, 30)` 展示 4 维客观分值条、截面分位明细、30日走势图与自定义权重滑块；
  * - 严格零指导性话术合规：明确标注「历史股性」中性定义与底部免责声明。
  */
 export const SymbolScoreCard = memo(function SymbolScoreCard({ market, symbol }: SymbolScoreCardProps) {
@@ -36,7 +36,7 @@ export const SymbolScoreCard = memo(function SymbolScoreCard({ market, symbol }:
 
   const scoreQuery = useQuery({
     queryKey: ["ai", "symbol-score", market, symbol, HISTORY_DAYS],
-    queryFn: ({ signal }) => api.aiGetSymbolScore(market, symbol, HISTORY_DAYS, { signal }),
+    queryFn: ({ signal }) => api.getSymbolScore(market, symbol, HISTORY_DAYS, { signal }),
     enabled: Boolean(market && symbol),
     retry: false,
     staleTime: 5 * 60_000,

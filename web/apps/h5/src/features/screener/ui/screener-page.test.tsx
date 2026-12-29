@@ -81,7 +81,7 @@ const mocks = vi.hoisted(() => ({
   aiChat: vi.fn(),
   aiScreen: vi.fn(),
   aiPreviewFrequency: vi.fn(),
-  aiGetSymbolScore: vi.fn(),
+  getSymbolScore: vi.fn(),
   createRadar: vi.fn(async (input: unknown) => input),
   createRule: vi.fn(async (input: unknown) => input),
 }));
@@ -96,7 +96,7 @@ vi.mock("@/shared/api", () => ({
     aiChat: (...args: unknown[]) => mocks.aiChat(...args),
     aiScreen: (...args: unknown[]) => mocks.aiScreen(...args),
     aiPreviewFrequency: (...args: unknown[]) => mocks.aiPreviewFrequency(...args),
-    aiGetSymbolScore: (...args: unknown[]) => mocks.aiGetSymbolScore(...args),
+    getSymbolScore: (...args: unknown[]) => mocks.getSymbolScore(...args),
     createRadar: (input: unknown) => mocks.createRadar(input),
     createRule: (input: unknown) => mocks.createRule(input),
   },
@@ -278,7 +278,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
         },
       ],
     });
-    mocks.aiGetSymbolScore.mockResolvedValue({
+    mocks.getSymbolScore.mockResolvedValue({
       market: "A_SHARE",
       symbol: "600000",
       trade_date: "2026-12-28",
@@ -328,7 +328,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
     expect(breakdown.textContent).not.toContain("sub_scores");
     expect(breakdown.textContent).not.toContain("{");
     expect(breakdown.textContent).not.toContain("scope:");
-    expect(mocks.aiGetSymbolScore).toHaveBeenCalledWith("A_SHARE", "600000", 30, { signal: expect.any(AbortSignal) });
+    expect(mocks.getSymbolScore).toHaveBeenCalledWith("A_SHARE", "600000", 30, { signal: expect.any(AbortSignal) });
     expect(screen.getByText(/历史股性（中性波动\/活跃度画像）/)).toBeTruthy();
     expect(screen.getByText(/ROE: 12.10/)).toBeTruthy();
     expect(screen.getByText(/非ST: 是/)).toBeTruthy();

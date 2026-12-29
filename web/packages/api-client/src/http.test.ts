@@ -346,7 +346,7 @@ describe("ApiClient", () => {
     expect(reqAt(fetchMock, 0).signal.aborted).toBe(true);
   });
 
-  it("评分端点：getSymbolScore / batchSymbolScores / aiGetSymbolScore", async () => {
+  it("评分端点：getSymbolScore / batchSymbolScores", async () => {
     const score = {
       market: "A_SHARE",
       symbol: "600519",
@@ -373,15 +373,13 @@ describe("ApiClient", () => {
     await expect(api.getSymbolScore("A_SHARE", "600519")).resolves.toEqual(score);
     await expect(api.getSymbolScore("A_SHARE", "600519", 30)).resolves.toEqual(score);
     await expect(api.batchSymbolScores("A_SHARE", ["600519", "000001"])).resolves.toEqual([score]);
-    await expect(api.aiGetSymbolScore("A_SHARE", "600519", 14)).resolves.toEqual(score);
 
     expect(urls).toEqual([
       `${BASE}/api/v1/scores/A_SHARE/600519`,
       `${BASE}/api/v1/scores/A_SHARE/600519?days=30`,
       `${BASE}/api/v1/scores/batch`,
-      `${BASE}/api/v1/ai/scores/A_SHARE/600519?days=14`,
     ]);
-    expect(methods).toEqual(["GET", "GET", "POST", "GET"]);
+    expect(methods).toEqual(["GET", "GET", "POST"]);
     expect(bodies[2]).toEqual({ market: "A_SHARE", symbols: ["600519", "000001"] });
   });
 

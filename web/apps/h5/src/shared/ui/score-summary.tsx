@@ -233,7 +233,7 @@ function scoreToValues(score: SymbolScore): ScoreValues {
 export function ScreenerScoreDetail({ market, symbol }: { market: string; symbol: string }) {
   const query = useQuery({
     queryKey: ["ai", "score", market, symbol, 30],
-    queryFn: ({ signal }) => api.aiGetSymbolScore(market, symbol, 30, { signal }),
+    queryFn: ({ signal }) => api.getSymbolScore(market, symbol, 30, { signal }),
     staleTime: 60_000,
     retry: false,
   });
@@ -265,12 +265,12 @@ export function ScreenerScoreDetail({ market, symbol }: { market: string; symbol
   );
 }
 
-/** 轻量 K 线页 4 维度客观评分卡片：拉取 /api/v1/ai/scores，缺失或异常时优雅空态。 */
+/** 轻量 K 线页 4 维度客观评分卡片：拉取 /api/v1/scores，缺失或异常时优雅空态。 */
 export function SymbolScoreCard({ market, symbol }: { market: string; symbol: string }) {
   const [expanded, setExpanded] = useState(false);
   const query = useQuery({
     queryKey: ["ai", "score", market, symbol, 30],
-    queryFn: ({ signal }) => api.aiGetSymbolScore(market, symbol, 30, { signal }),
+    queryFn: ({ signal }) => api.getSymbolScore(market, symbol, 30, { signal }),
     staleTime: 60_000,
     retry: false,
   });

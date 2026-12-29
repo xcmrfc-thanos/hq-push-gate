@@ -96,8 +96,14 @@ def test_fast_parser_single_combined_and_latency():
 
 def test_scores_endpoint_and_internal_cache_refresh(monkeypatch):
     class ScorePool:
-        def __init__(self, row: tuple[Any, ...] | None) -> None:
-            self._row = row
+        def __init__(
+            self,
+            one_row: tuple[Any, ...] | None = None,
+            batch_rows: list[tuple[Any, ...]] | None = None,
+        ) -> None:
+            self._one_row = one_row
+            self._batch_rows = list(batch_rows or [])
+            self.executed: list[tuple[str, Any]] = []
 
         def connection(self) -> ScorePool:
             return self
@@ -112,10 +118,13 @@ def test_scores_endpoint_and_internal_cache_refresh(monkeypatch):
             return self
 
         async def execute(self, sql: str, args: Any = None) -> None:
-            return None
+            self.executed.append((sql, args))
 
         async def fetchone(self) -> tuple[Any, ...] | None:
-            return self._row
+            return self._one_row
+
+        async def fetchall(self) -> list[tuple[Any, ...]]:
+            return list(self._batch_rows)
 
     class HistoryCK:
         async def fetch_score_history(self, market: str, symbol: str, days: int = 30) -> list[dict[str, Any]]:
@@ -142,8 +151,8 @@ def test_scores_endpoint_and_internal_cache_refresh(monkeypatch):
     old_ck = getattr(app.state, "ck", None)
     old_store = getattr(app.state, "snapshot_store", None)
     try:
-        app.state.pool = ScorePool(
-            (
+        pg_pool = ScorePool(
+            one_row=(
                 "2026-12-28",
                 84.0,
                 90.0,
@@ -154,36 +163,112 @@ def test_scores_endpoint_and_internal_cache_refresh(monkeypatch):
                 {"roe": 30.2, "pe_ttm": 24.5},
                 "2026-12-28T07:05:00Z",
                 "贵州茅台",
-            )
+            ),
+            batch_rows=[
+                (
+                    "600519",
+                    "2026-12-28",
+                    84.0,
+                    90.0,
+                    80.0,
+                    78.0,
+                    88.0,
+                    {"fundamental": 25, "capital": 25, "news": 25, "behavior": 25},
+                    {"roe": 30.2, "pe_ttm": 24.5},
+                    "2026-12-28T07:05:00Z",
+                    "贵州茅台",
+                ),
+            ],
         )
+        app.state.pool = pg_pool
         app.state.ck = HistoryCK()
         store = MarketSnapshotStore()
         store.replace_market(
             "A_SHARE",
-            [StockRow(market="A_SHARE", symbol="000001", name="平安银行", score_total=72.0, score_fundamental=70.0)],
+            [
+                StockRow(
+                    market="A_SHARE",
+                    symbol="000001",
+                    name="平安银行",
+                    score_total=72.0,
+                    score_fundamental=70.0,
+                    score_capital=74.0,
+                    score_news=68.0,
+                    score_behavior=76.0,
+                    score_date="2026-12-28",
+                )
+            ],
         )
         app.state.snapshot_store = store
 
         c = TestClient(app)
-        resp = c.get("/api/v1/ai/scores/A_SHARE/600519?days=30")
-        assert resp.status_code == 200
-        data = resp.json()["data"]
-        assert data["symbol"] == "600519" and data["name"] == "贵州茅台"
-        assert data["total_score"] == 84.0 and data["factors"] == {"roe": 30.2, "pe_ttm": 24.5}
-        assert len(data["history"]) == 2
-        assert data["disclaimer"] == SCORE_DISCLAIMER
 
-        # Snapshot fallback when PG has no row
-        app.state.pool = ScorePool(None)
-        fb = c.get("/api/v1/ai/scores/A_SHARE/000001")
-        assert fb.status_code == 200 and fb.json()["data"]["total_score"] == 72.0
+        # 1. GET /api/v1/scores/{market}/{symbol} reads MarketSnapshotStore FIRST (zero PG queries)
+        snap_resp = c.get("/api/v1/scores/A_SHARE/000001?days=30")
+        assert snap_resp.status_code == 200
+        snap_data = snap_resp.json()["data"]
+        assert snap_data["symbol"] == "000001" and snap_data["name"] == "平安银行"
+        assert snap_data["total_score"] == 72.0 and snap_data["trade_date"] == "2026-12-28"
+        assert len(snap_data["history"]) == 2
+        assert snap_data["disclaimer"] == SCORE_DISCLAIMER
+        assert pg_pool.executed == []
 
-        # 404 when missing everywhere, 400 on bad market/symbol
-        assert c.get("/api/v1/ai/scores/A_SHARE/999999").status_code == 404
-        assert c.get("/api/v1/ai/scores/BAD_MKT/600519").status_code == 400
-        assert c.get("/api/v1/ai/scores/A_SHARE/600519;drop").status_code == 400
+        # 2. Cache-cold PG fallback when symbol is absent from MarketSnapshotStore
+        pg_resp = c.get("/api/v1/scores/A_SHARE/600519?days=30")
+        assert pg_resp.status_code == 200
+        pg_data = pg_resp.json()["data"]
+        assert pg_data["symbol"] == "600519" and pg_data["name"] == "贵州茅台"
+        assert pg_data["total_score"] == 84.0 and pg_data["factors"] == {"roe": 30.2, "pe_ttm": 24.5}
+        assert len(pg_data["history"]) == 2
+        assert pg_data["disclaimer"] == SCORE_DISCLAIMER
+        assert len(pg_pool.executed) == 1
 
-        # Internal cache refresh guard + execution
+        # 3. Old /api/v1/ai/scores route is removed; days bounds, 404, 400 checks
+        assert c.get("/api/v1/ai/scores/A_SHARE/600519").status_code == 404
+        assert c.get("/api/v1/scores/A_SHARE/600519?days=0").status_code == 400
+        assert c.get("/api/v1/scores/A_SHARE/600519?days=121").status_code == 400
+        app.state.pool = ScorePool(one_row=None)
+        assert c.get("/api/v1/scores/A_SHARE/999999").status_code == 404
+        assert c.get("/api/v1/scores/BAD_MKT/600519").status_code == 400
+        assert c.get("/api/v1/scores/A_SHARE/600519;drop").status_code == 400
+
+        # 4. POST /api/v1/scores/batch: snapshot-only hit skips PG completely
+        pg_pool.executed.clear()
+        app.state.pool = pg_pool
+        batch_warm = c.post("/api/v1/scores/batch", json={"market": "A_SHARE", "symbols": ["000001", "000001"]})
+        assert batch_warm.status_code == 200
+        warm_env = batch_warm.json()
+        assert warm_env["code"] == 0 and warm_env["msg"] == "ok"
+        assert len(warm_env["data"]) == 1
+        assert warm_env["data"][0]["symbol"] == "000001"
+        assert warm_env["data"][0]["total_score"] == 72.0
+        assert warm_env["data"][0]["disclaimer"] == SCORE_DISCLAIMER
+        assert pg_pool.executed == []
+
+        # 5. POST /api/v1/scores/batch: mixed snapshot hit + cache-cold single PG ANY(%s) fallback
+        batch_mixed = c.post(
+            "/api/v1/scores/batch",
+            json={"market": "A_SHARE", "symbols": ["600519", "000001", "999999", "600519"]},
+        )
+        assert batch_mixed.status_code == 200
+        mixed_items = batch_mixed.json()["data"]
+        assert [item["symbol"] for item in mixed_items] == ["600519", "000001"]
+        assert mixed_items[0]["total_score"] == 84.0 and mixed_items[0]["disclaimer"] == SCORE_DISCLAIMER
+        assert mixed_items[1]["total_score"] == 72.0 and mixed_items[1]["disclaimer"] == SCORE_DISCLAIMER
+        assert len(pg_pool.executed) == 1
+        batch_sql, batch_args = pg_pool.executed[0]
+        assert "symbol = ANY(%s)" in batch_sql
+        assert batch_args == ("A_SHARE", ["600519", "999999"])
+
+        # 6. POST /api/v1/scores/batch: >200 rejection, empty list, bad market/symbol
+        too_many = [f"{600000 + i:06d}" for i in range(201)]
+        over = c.post("/api/v1/scores/batch", json={"market": "A_SHARE", "symbols": too_many})
+        assert over.status_code == 400 and over.json()["code"] == 40001
+        assert c.post("/api/v1/scores/batch", json={"market": "A_SHARE", "symbols": []}).status_code == 400
+        assert c.post("/api/v1/scores/batch", json={"market": "BAD_MKT", "symbols": ["600519"]}).status_code == 400
+        assert c.post("/api/v1/scores/batch", json={"market": "A_SHARE", "symbols": ["600519;drop"]}).status_code == 400
+
+        # 7. Internal cache refresh guard + execution
         monkeypatch.setenv("INTERNAL_TOKEN", "refresh-tok")
         assert c.post("/internal/v1/ai/cache/refresh").status_code == 401
         ok_ref = c.post("/internal/v1/ai/cache/refresh", headers={"X-Internal-Token": "refresh-tok"})

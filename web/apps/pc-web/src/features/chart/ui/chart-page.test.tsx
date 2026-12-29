@@ -127,7 +127,7 @@ describe("ChartPage 叠加指标、预警横线、防拖拽误触、实时条与
     ]);
     vi.spyOn(api, "kline").mockResolvedValue(bars);
     vi.spyOn(api, "snapshot").mockResolvedValue([]);
-    vi.spyOn(api, "aiGetSymbolScore").mockResolvedValue(MOCK_SCORE);
+    vi.spyOn(api, "getSymbolScore").mockResolvedValue(MOCK_SCORE);
     vi.spyOn(realtime, "subscribeKline").mockImplementation((_sym, _period, handler) => {
       klineHandler = handler;
       return vi.fn();
