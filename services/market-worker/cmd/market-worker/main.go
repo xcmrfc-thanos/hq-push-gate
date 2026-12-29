@@ -21,6 +21,7 @@ import (
 	"github.com/hqpush/gate/services/market-worker/internal/application"
 	"github.com/hqpush/gate/services/market-worker/internal/config"
 	"github.com/hqpush/gate/services/market-worker/internal/domain"
+	"github.com/hqpush/gate/services/market-worker/internal/engine"
 	"github.com/hqpush/gate/services/market-worker/internal/infrastructure"
 	"github.com/hqpush/gate/services/market-worker/internal/transport"
 )
@@ -37,7 +38,12 @@ func run() error {
 	ctx, cancel := context.WithCancel(rootCtx)
 	defer cancel()
 
-	cfg := config.Load()
+	log := obs.NewLogger("market-worker")
+	cfg, err := config.Load()
+	if err != nil {
+		log.Error("invalid market-worker config", "err", err)
+		return err
+	}
 	var guards [][3]string
 	if cfg.EnablePush {
 		guards = append(guards, [3]string{"MARKET_WORKER_REDIS_PASSWORD", cfg.RedisPass, ""})
@@ -55,7 +61,6 @@ func run() error {
 		defer sCancel()
 		_ = shutdownTracing(sctx)
 	}()
-	log := obs.NewLogger("market-worker")
 	metrics := obs.NewMetrics()
 	pushMetrics := application.NewPushMetrics(metrics)
 	ingestMetrics := application.NewIngestMetrics(metrics)
@@ -96,6 +101,30 @@ func run() error {
 		wg.Add(2)
 		go func() { defer wg.Done(); tickPipe.Run(ctx) }()
 		go func() { defer wg.Done(); klinePipe.Run(ctx) }()
+	}
+
+	if cfg.ComputeMode == config.ComputeModeGo {
+		engineMetrics := engine.NewMetrics(metrics)
+		var onceStore engine.OnceStore
+		if rdb != nil {
+			onceStore = engine.NewRedisOnceStore(rdb)
+		} else if cfg.RedisAddr != "" {
+			engineRDB := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPass})
+			defer func() { _ = engineRDB.Close() }()
+			onceStore = engine.NewRedisOnceStore(engineRDB)
+		}
+		engRunner := engine.NewRunner(engine.RunnerConfig{
+			Brokers:      cfg.KafkaBrokers,
+			GroupID:      cfg.EngineGroupID,
+			PGDSN:        cfg.PGDSN,
+			KlineGraceMS: cfg.KlineGraceMS,
+			Writer:       writer,
+			OnceStore:    onceStore,
+			Metrics:      engineMetrics,
+			Log:          log,
+		})
+		wg.Add(1)
+		go func() { defer wg.Done(); engRunner.Run(ctx) }()
 	}
 
 	if cfg.EnableIngest || cfg.EnableAlertArchive {
@@ -153,7 +182,7 @@ func run() error {
 	})
 
 	log.Info("market-worker started",
-		"addr", cfg.HTTPAddr, "push", cfg.EnablePush,
+		"addr", cfg.HTTPAddr, "compute_mode", cfg.ComputeMode, "push", cfg.EnablePush,
 		"ingest", cfg.EnableIngest, "alert_archive", cfg.EnableAlertArchive,
 	)
 	serveErr := httpx.ServeGraceful(ctx, cfg.HTTPAddr, adminRouter, log)
