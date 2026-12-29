@@ -192,7 +192,7 @@ jobs:
       - name: 校验 Dockerfile 基础镜像 digest pin
         run: bash scripts/security/verify-pins.sh
       - name: Trivy 仓库扫描（CRITICAL 阻断）
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
