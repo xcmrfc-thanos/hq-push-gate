@@ -29,10 +29,33 @@ const SAMPLE_SCORE: SymbolScore = {
   news_score: 64.8,
   behavior_score: 88,
   factors: {
-    fundamental: { roe: 11.5, pe_ttm: 5.2 },
-    capital: { vol_ratio_5d: 1.4 },
-    news: { positive_count: 2, negative_count: 0 },
-    behavior: { nature: "neutral_style_profile", volatility: 18.4, avg_amplitude: 2.1 },
+    fundamental: {
+      scope: "industry",
+      roe: 11.5,
+      pe_ttm: 5.2,
+      non_st: true,
+      sub_scores: { roe: 82.0, pe_ttm: 90.5 },
+    },
+    capital: {
+      net_1d: 1200.5,
+      pct_1d: 3.4,
+      vol_ratio_5d: 1.4,
+      sub_scores: { net_1d: 71.2 },
+    },
+    news: {
+      baseline: 50,
+      delta: 14.8,
+      positive_count: 2,
+      negative_count: 0,
+      citations: [{ date: "2026-12-28", title: "业绩预告", category: "positive" }],
+    },
+    behavior: {
+      nature: "neutral_style_profile",
+      bars: 120,
+      volatility: 18.4,
+      avg_amplitude: 2.1,
+      sub_scores: { volatility: 88.0 },
+    },
   },
   history: [
     {
@@ -227,9 +250,17 @@ describe("h5 KlinePage", () => {
     expect(screen.getByTestId("score-disclaimer").textContent).toBe(SCORE_DISCLAIMER);
 
     fireEvent.click(screen.getByRole("button", { name: "展开明细" }));
-    expect(await screen.findByTestId("score-factor-breakdown")).toBeTruthy();
+    const breakdown = await screen.findByTestId("score-factor-breakdown");
+    expect(breakdown.textContent).not.toContain("sub_scores");
+    expect(breakdown.textContent).not.toContain("{");
+    expect(breakdown.textContent).not.toContain("scope:");
     expect(screen.getByText(/历史股性（中性波动\/活跃度画像）/)).toBeTruthy();
     expect(screen.getByText(/ROE: 11.50/)).toBeTruthy();
+    expect(screen.getByText(/非ST: 是/)).toBeTruthy();
+    expect(screen.getByText(/1日净流入: 1200.50/)).toBeTruthy();
+    expect(screen.getByText(/中性基准: 50/)).toBeTruthy();
+    expect(screen.getByText(/规则修正: 14.80/)).toBeTruthy();
+    expect(screen.getByText(/样本交易日: 120/)).toBeTruthy();
   });
 
   it("评分接口缺失或异常时优雅展示空态与免责声明", async () => {

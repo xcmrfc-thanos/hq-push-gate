@@ -288,8 +288,23 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
       news_score: 66,
       behavior_score: 96,
       factors: {
-        fundamental: { roe: 12.1 },
-        behavior: { nature: "neutral_style_profile", volatility: 19.2 },
+        fundamental: {
+          scope: "market",
+          roe: 12.1,
+          non_st: true,
+          sub_scores: { roe: 80 },
+        },
+        capital: {
+          net_1d: 500,
+          sub_scores: { net_1d: 72 },
+        },
+        news: { baseline: 50, delta: 16 },
+        behavior: {
+          nature: "neutral_style_profile",
+          bars: 120,
+          volatility: 19.2,
+          sub_scores: { volatility: 96 },
+        },
       },
       disclaimer: SCORE_DISCLAIMER,
     });
@@ -309,9 +324,17 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
     expect(screen.getByTestId("screener-score-disclaimer").textContent).toBe(SCORE_DISCLAIMER);
 
     fireEvent.click(screen.getByRole("button", { name: "因子明细" }));
-    expect(await screen.findByTestId("score-factor-breakdown")).toBeTruthy();
+    const breakdown = await screen.findByTestId("score-factor-breakdown");
+    expect(breakdown.textContent).not.toContain("sub_scores");
+    expect(breakdown.textContent).not.toContain("{");
+    expect(breakdown.textContent).not.toContain("scope:");
     expect(mocks.aiGetSymbolScore).toHaveBeenCalledWith("A_SHARE", "600000", 30, { signal: expect.any(AbortSignal) });
     expect(screen.getByText(/历史股性（中性波动\/活跃度画像）/)).toBeTruthy();
     expect(screen.getByText(/ROE: 12.10/)).toBeTruthy();
+    expect(screen.getByText(/非ST: 是/)).toBeTruthy();
+    expect(screen.getByText(/1日净流入: 500/)).toBeTruthy();
+    expect(screen.getByText(/中性基准: 50/)).toBeTruthy();
+    expect(screen.getByText(/规则修正: 16/)).toBeTruthy();
+    expect(screen.getByText(/样本交易日: 120/)).toBeTruthy();
   });
 });

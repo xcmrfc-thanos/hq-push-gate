@@ -33,26 +33,29 @@ const FACTOR_SECTION_LABELS: Record<string, string> = {
   behavior: "历史股性（中性波动/活跃度画像）",
 };
 
-const HIDDEN_FACTOR_KEYS = new Set(["score_date", "method", "weights", "disclaimer", "nature"]);
+const HIDDEN_FACTOR_KEYS = new Set(["score_date", "method", "weights", "disclaimer", "nature", "sub_scores", "scope"]);
 
 const FACTOR_KEY_LABELS: Record<string, string> = {
   roe: "ROE",
   pe_ttm: "PE(TTM)",
   pb: "PB",
   market_cap: "总市值",
-  is_st: "ST状态",
-  net_inflow_1d: "1日净流入",
-  net_inflow_3d: "3日净流入",
-  net_inflow_5d: "5日净流入",
-  inflow_pct_1d: "1日净流入占比",
-  inflow_pct_3d: "3日净流入占比",
-  inflow_pct_5d: "5日净流入占比",
+  non_st: "非ST",
+  net_1d: "1日净流入",
+  net_3d: "3日净流入",
+  net_5d: "5日净流入",
+  pct_1d: "1日净流入占比",
+  pct_3d: "3日净流入占比",
+  pct_5d: "5日净流入占比",
   vol_ratio_5d: "5日量比",
   turnover_rate: "换手率",
+  baseline: "中性基准",
+  delta: "规则修正",
   positive_count: "偏多公告数",
   negative_count: "偏空公告数",
   neutral_count: "中性公告数",
   event_count: "公告总数",
+  bars: "样本交易日",
   volatility: "波动率",
   max_drawdown: "最大回撤",
   avg_amplitude: "平均振幅",
@@ -131,7 +134,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function renderFactorEntries(record: Record<string, unknown>) {
-  return Object.entries(record).filter(([k, v]) => !HIDDEN_FACTOR_KEYS.has(k) && v !== undefined && !Array.isArray(v));
+  return Object.entries(record).filter(
+    ([k, v]) => !HIDDEN_FACTOR_KEYS.has(k) && v !== undefined && !Array.isArray(v) && !isPlainRecord(v),
+  );
 }
 
 function ScoreFactorSections({ factors }: { factors?: Record<string, unknown> }) {
