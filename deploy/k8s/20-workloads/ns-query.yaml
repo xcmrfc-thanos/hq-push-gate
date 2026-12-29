@@ -30,6 +30,10 @@ spec:
         app.kubernetes.io/part-of: hq-push-gate
         app.kubernetes.io/managed-by: kustomize
         team: platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "23026"
+        prometheus.io/path: /actuator/prometheus
     spec:
       securityContext:
         runAsNonRoot: true
@@ -62,12 +66,9 @@ spec:
             - name: HQ_CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_CLICKHOUSE_PASSWORD }
-            - name: OTEL_SDK_DISABLED
-              value: "false"
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://otel-collector.ns-infra.svc:4317"
-            - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: "grpc"
+            - name: JAVA_TOOL_OPTIONS
+              value: "-javaagent:/app/opentelemetry-javaagent.jar -XX:MaxRAMPercentage=65.0"
+            # OTLP 开关与端点由 infra-endpoints 统一注入（prod overlay 可按需关闭或覆写）
             - name: OTEL_SERVICE_NAME
               value: "biz-service"
           readinessProbe:
@@ -80,7 +81,7 @@ spec:
             periodSeconds: 10
           resources:
             requests: { cpu: 500m, memory: 512Mi }
-            limits: { cpu: "1", memory: 1Gi }
+            limits: { cpu: "1", memory: 1536Mi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

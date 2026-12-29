@@ -15,6 +15,12 @@ consumers:
         secret: "dev-jwt-secret000000000000000000"
         algorithm: HS256
 
+global_rules:
+  - id: global-prometheus
+    plugins:
+      prometheus:
+        prefer_name: true
+
 upstreams:
   - id: biz-service-noretry
     name: biz-service-noretry
@@ -163,6 +169,12 @@ routes:
     upstream_id: biz-service-noretry
     plugin_config_id: limit-120
 
+  # ---- AI 客观评分明细：/api/v1/ai/scores/*（JWT + retries=0，非 LLM 只读查询使用 120/min 限流）----
+  - uri: /api/v1/ai/scores/*
+    name: ai-scores-api
+    upstream_id: ai-query
+    plugin_config_id: jwt-limit-120
+
   # ---- AI 选股：/api/v1/ai/*（JWT + 剥离客户端伪造头注入可信 X-User-Id + retries=0）----
   - uri: /api/v1/ai/*
     name: ai-query-api
@@ -216,6 +228,12 @@ routes:
     upstream_id: rum-collector
     plugin_config_id: limit-120
 
+  # ---- 4 维度客观评分：/api/v1/scores/*（JWT + Redis 共享限流，对齐行情路由 retries=1）----
+  - uri: /api/v1/scores/*
+    name: scores-api
+    upstream_id: biz-service
+    plugin_config_id: jwt-limit-120
+
   # ---- REST API（边缘 JWT + Redis 共享限流）----
   - uri: /api/*
     name: rest-api
@@ -228,7 +246,7 @@ routes:
     upstream_id: ws-gateway
     enable_websocket: true
     plugins:
-      limit-conn: { conn: 10, burst: 5, default_conn_delay: 0.1, key: remote_addr }
+      limit-conn: { conn: 100, burst: 20, default_conn_delay: 0.1, key: remote_addr }
       limit-req: { rate: 5, burst: 2, rejected_code: 429, key: remote_addr }
 
   # ---- 服务商回调 /internal/hooks/*（由 notify 校验 X-Hook-Sign；retries=0）----

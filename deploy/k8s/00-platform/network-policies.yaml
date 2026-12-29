@@ -16,6 +16,12 @@ spec:
         - namespaceSelector:
             matchLabels: { hq-tier: app }
         - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels: { hq-tier: edge }
+      ports:
+        - { protocol: TCP, port: 6379 }
+        - { protocol: TCP, port: 23043 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -65,6 +71,8 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
+        - namespaceSelector:
+            matchLabels: { hq-tier: edge }
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: ns-push }
         - namespaceSelector:

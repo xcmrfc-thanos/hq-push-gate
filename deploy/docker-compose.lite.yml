@@ -23,7 +23,7 @@ services:
       - -c
       - shared_buffers=64MB
       - -c
-      - max_connections=40
+      - max_connections=60
       - -c
       - work_mem=2MB
     ports: ["127.0.0.1:23001:5432"]

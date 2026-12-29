@@ -99,10 +99,10 @@ metadata:
   namespace: ns-push
 spec:
   hard:
-    requests.cpu: "16"
-    requests.memory: 16Gi
-    limits.cpu: "16"
-    limits.memory: 16Gi
+    requests.cpu: "20"
+    requests.memory: 20Gi
+    limits.cpu: "36"
+    limits.memory: 36Gi
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -113,8 +113,8 @@ spec:
   hard:
     requests.cpu: "8"
     requests.memory: 8Gi
-    limits.cpu: "8"
-    limits.memory: 8Gi
+    limits.cpu: "10"
+    limits.memory: 10Gi
 ---
 apiVersion: v1
 kind: ResourceQuota
@@ -128,7 +128,7 @@ spec:
     limits.cpu: "8"
     limits.memory: 16Gi
 ---
-# ns-ai：AI 查询（2 副本 × 100m/128Mi 请求、500m/256Mi 上限）
+# ns-ai：AI 查询（2~8 副本 HPA × 100m/128Mi 请求、500m/512Mi 上限）
 apiVersion: v1
 kind: ResourceQuota
 metadata:

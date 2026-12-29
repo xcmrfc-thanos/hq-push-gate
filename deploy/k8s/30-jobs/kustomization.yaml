@@ -4,25 +4,29 @@ resources:
   - kline-reconcile.yaml
   - sync-symbol-meta.yaml
   - compute-daily-indicators.yaml
+  - sync-announcements.yaml
+  - compute-daily-scores.yaml
   - backup.yaml
   - migrate-job.yaml
-# netguard.py / kline_reconcile.py 从仓库脚本生成（scripts/backfill + scripts/reconcile）：
+# 共享脚本库与任务脚本从仓库生成 ConfigMap（backup.sh/restore.sh 已内置于 db-backup 镜像）：
 configMapGenerator:
+  - name: scripts-lib
+    namespace: ns-offline
+    files:
+      - ../../../scripts/_lib/__init__.py
+      - ../../../scripts/_lib/ck.py
+      - ../../../scripts/_lib/eastmoney.py
+      - ../../../scripts/_lib/pg.py
   - name: kline-reconcile-scripts
     namespace: ns-offline
     files:
-      - ../../../scripts/backfill/netguard.py
       - ../../../scripts/reconcile/kline_reconcile.py
   - name: screener-sync-scripts
     namespace: ns-offline
     files:
-      - ../../../scripts/backfill/netguard.py
       - ../../../scripts/backfill/sync_symbol_meta.py
       - ../../../scripts/daily/compute_daily_indicators.py
-  - name: backup-scripts
-    namespace: ns-infra
-    files:
-      - ../../../scripts/backup/backup.sh
-      - ../../../scripts/restore/restore.sh
+      - ../../../scripts/daily/sync_announcements.py
+      - ../../../scripts/daily/compute_daily_scores.py
 # 应用需关闭 load restrictor：
 #   kustomize build --load-restrictor LoadRestrictionsNone . | kubectl apply -f -

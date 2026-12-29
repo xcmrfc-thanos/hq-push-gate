@@ -10,8 +10,7 @@ Checks:
    - Deployment revisionHistoryLimit and progressDeadlineSeconds
 2. deploy/k8s/30-jobs/*.yaml (Job/CronJob): strict pod/container securityContext, imagePullPolicy, resources
 3. deploy/k8s/40-obs-local/*.yaml (Deployment/StatefulSet): pod/container securityContext, resources
-4. deploy/k8s/40-stateful/*.yaml (Deployment/DaemonSet/StatefulSet): image + resources for all;
-   securityContext checks on rum-collector, alloy, grafana, node-exporter
+4. deploy/k8s/40-stateful/*.yaml (Deployment/DaemonSet/StatefulSet/Pooler): pod/container securityContext + resources
 5. deploy/k8s/50-edge/status-page.yaml (Deployment): pod/container securityContext, resources
 6. deploy/k8s/00-platform/: Namespace labels, ResourceQuota, LimitRange
 7. deploy/k8s/overlays/{dev-desktop,staging,prod}/kustomization.yaml: labels, immutable image tags, resources
@@ -81,8 +80,8 @@ def extract_pod_and_labels(doc: dict[str, Any]) -> tuple[dict[str, Any], dict[st
     return tmpl.get("spec") or {}, {**meta_labels, **tmpl_labels}
 
 
-def check_resources(cwhere: str, container: dict[str, Any]) -> None:
-    if not container.get("image"):
+def check_resources(cwhere: str, container: dict[str, Any], *, require_image: bool = True) -> None:
+    if require_image and not container.get("image"):
         err(f"{cwhere}: missing image")
     res = container.get("resources") or {}
     for section in ("requests", "limits"):
@@ -101,6 +100,7 @@ def check_pod_spec(
     require_pull_policy: bool = True,
     require_readonly_fs: bool = True,
     require_seccomp: bool = True,
+    require_image: bool = True,
 ) -> None:
     if require_labels:
         for key in REQUIRED_WORKLOAD_LABELS:
@@ -124,7 +124,7 @@ def check_pod_spec(
     for c in containers:
         cname = c.get("name", "<unnamed>")
         cwhere = f"{where} container[{cname}]"
-        check_resources(cwhere, c)
+        check_resources(cwhere, c, require_image=require_image)
         if require_pull_policy and c.get("imagePullPolicy") not in ("IfNotPresent", "Always"):
             err(f"{cwhere}: imagePullPolicy should be IfNotPresent or Always")
         csc = c.get("securityContext") or {}
@@ -187,49 +187,20 @@ def check_stateful() -> None:
     for path in sorted(STATEFUL_DIR.glob("*.yaml")):
         for doc in load_docs(path):
             kind = doc.get("kind")
-            if kind not in ("Deployment", "StatefulSet", "DaemonSet"):
+            if kind not in ("Deployment", "StatefulSet", "DaemonSet", "Pooler"):
                 continue
             name = (doc.get("metadata") or {}).get("name", "<unnamed>")
             where = f"{path.relative_to(ROOT)} {kind}/{name}"
             pod, merged_labels = extract_pod_and_labels(doc)
-            if name in ("rum-collector", "alloy"):
-                check_pod_spec(
-                    where,
-                    pod,
-                    merged_labels,
-                    require_labels=False,
-                    require_pull_policy=(name == "rum-collector"),
-                )
-            elif name == "grafana":
-                check_pod_spec(
-                    where,
-                    pod,
-                    merged_labels,
-                    require_labels=False,
-                    require_pull_policy=False,
-                    require_readonly_fs=False,
-                )
-            elif name == "node-exporter":
-                containers = pod.get("containers") or []
-                if not containers:
-                    err(f"{where}: missing containers")
-                for c in containers:
-                    cwhere = f"{where} container[{c.get('name', '<unnamed>')}]"
-                    check_resources(cwhere, c)
-                    csc = c.get("securityContext") or {}
-                    if csc.get("runAsNonRoot") is not True:
-                        err(f"{cwhere}: securityContext.runAsNonRoot must be true")
-                    if csc.get("allowPrivilegeEscalation") is not False:
-                        err(f"{cwhere}: securityContext.allowPrivilegeEscalation must be false")
-                    if csc.get("readOnlyRootFilesystem") is not True:
-                        err(f"{cwhere}: securityContext.readOnlyRootFilesystem must be true")
-            else:
-                # Minimal exporter sidecars (kafka-exporter, blackbox-exporter): verify image + resources.
-                containers = pod.get("containers") or []
-                if not containers:
-                    err(f"{where}: missing containers")
-                for c in containers:
-                    check_resources(f"{where} container[{c.get('name', '<unnamed>')}]", c)
+            check_pod_spec(
+                where,
+                pod,
+                merged_labels,
+                require_labels=False,
+                require_pull_policy=(name == "rum-collector"),
+                require_readonly_fs=(name != "grafana"),
+                require_image=(kind != "Pooler"),
+            )
 
 
 def check_status_page() -> None:

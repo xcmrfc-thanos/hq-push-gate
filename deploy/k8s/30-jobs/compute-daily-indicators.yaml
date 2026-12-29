@@ -35,11 +35,11 @@ spec:
               image: ghcr.io/hqpush/ai-query:1.0.0
               imagePullPolicy: IfNotPresent
               workingDir: /app
-              command: ["python", "/app/scripts/compute_daily_indicators.py", "--days", "2"]
+              command: ["python", "/app/scripts/run/compute_daily_indicators.py", "--days", "2", "--allow-cluster", "--rollup-kline"]
               env:
                 - { name: HOME, value: /tmp }
                 - { name: TZ, value: Asia/Shanghai }
-                - { name: PYTHONPATH, value: /app/scripts }
+                - { name: PYTHONPATH, value: /app }
                 - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
                 - { name: HQ_CLICKHOUSE_URL, value: http://clickhouse-hq.ns-infra.svc:8123 }
                 - { name: HQ_CLICKHOUSE_USER, value: hqpush }
@@ -47,7 +47,8 @@ spec:
                   valueFrom:
                     secretKeyRef: { name: screener-sync-secrets, key: ck-password }
               volumeMounts:
-                - { name: scripts, mountPath: /app/scripts, readOnly: true }
+                - { name: scripts-lib, mountPath: /app/scripts/_lib, readOnly: true }
+                - { name: scripts, mountPath: /app/scripts/run, readOnly: true }
                 - { name: tmp, mountPath: /tmp }
               securityContext:
                 allowPrivilegeEscalation: false
@@ -57,6 +58,8 @@ spec:
                 requests: { cpu: 100m, memory: 128Mi }
                 limits: { cpu: 500m, memory: 512Mi }
           volumes:
+            - name: scripts-lib
+              configMap: { name: scripts-lib, defaultMode: 0444 }
             - name: scripts
               configMap: { name: screener-sync-scripts, defaultMode: 0555 }
             - name: tmp

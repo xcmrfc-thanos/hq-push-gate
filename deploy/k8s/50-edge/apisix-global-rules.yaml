@@ -1,0 +1,13 @@
+# APISIX 全局规则：统一启用 Prometheus 插件采集全量路由指标（与 Compose global_rules 对齐）。
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixGlobalRule
+metadata:
+  name: global-prometheus
+  namespace: ns-query
+spec:
+  plugins:
+    - name: prometheus
+      enable: true
+      config:
+        prefer_name: true

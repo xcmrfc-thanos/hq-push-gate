@@ -24,15 +24,25 @@ spec:
       default_pool_size: "50"
       reserve_pool_size: "10"
       reserve_pool_timeout: "5"
-      max_db_connections: "200"
+      max_db_connections: "100"
       server_idle_timeout: "60"
       server_lifetime: "3600"
   template:
     metadata:
       labels: { app: pg-hq-pooler }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 26
+        runAsGroup: 26
+        fsGroup: 26
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: pgbouncer
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits: { cpu: 500m, memory: 256Mi }

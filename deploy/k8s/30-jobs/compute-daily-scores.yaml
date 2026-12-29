@@ -1,0 +1,77 @@
+# 每个工作日 18:00 计算全市场 4 维度日频客观评分 → ClickHouse stock_daily_score + PG symbol_score_latest
+# 完成后按需触发 ai-query 内部快照缓存刷新（HQ_AI_INTERNAL_URL + 可选 INTERNAL_TOKEN）。
+# 脚本从仓库生成 ConfigMap：
+#   kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: compute-daily-scores
+  namespace: ns-offline
+  labels: { app: compute-daily-scores }
+spec:
+  schedule: "0 18 * * 1-5"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: compute-daily-scores }
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: compute-daily-scores
+              image: ghcr.io/hqpush/ai-query:1.0.0
+              imagePullPolicy: IfNotPresent
+              workingDir: /app
+              command: ["python", "/app/scripts/run/compute_daily_scores.py", "--allow-cluster"]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: TZ, value: Asia/Shanghai }
+                - { name: PYTHONPATH, value: /app }
+                - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                - { name: HQ_PG_HOST, value: pg-hq-rw.ns-infra.svc }
+                - { name: HQ_PG_PORT, value: "5432" }
+                - { name: HQ_PG_USER, value: hqpush }
+                - { name: HQ_PG_DB, value: hqpush }
+                - name: HQ_PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: screener-sync-secrets, key: pg-password }
+                - { name: HQ_CLICKHOUSE_URL, value: http://clickhouse-hq.ns-infra.svc:8123 }
+                - { name: HQ_CLICKHOUSE_USER, value: hqpush }
+                - name: HQ_CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: screener-sync-secrets, key: ck-password }
+                - { name: HQ_AI_INTERNAL_URL, value: http://ai-query.ns-ai.svc:23041 }
+                - name: INTERNAL_TOKEN
+                  valueFrom:
+                    secretKeyRef: { name: app-secrets, key: HQ_INTERNAL_TOKEN, optional: true }
+              volumeMounts:
+                - { name: scripts-lib, mountPath: /app/scripts/_lib, readOnly: true }
+                - { name: scripts, mountPath: /app/scripts/run, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 200m, memory: 256Mi }
+                limits: { cpu: "1", memory: 1Gi }
+          volumes:
+            - name: scripts-lib
+              configMap: { name: scripts-lib, defaultMode: 0444 }
+            - name: scripts
+              configMap: { name: screener-sync-scripts, defaultMode: 0555 }
+            - name: tmp
+              emptyDir: { sizeLimit: 128Mi }

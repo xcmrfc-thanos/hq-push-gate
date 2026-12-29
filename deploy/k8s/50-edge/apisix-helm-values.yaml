@@ -1,4 +1,17 @@
 # APISIX Helm values（对齐 docs/07 §2；完整 values 参见 apisix charts）
+replicaCount: 3
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+nginx:
+  workerConnections: 65536
 gateway:
   type: LoadBalancer
   tls:

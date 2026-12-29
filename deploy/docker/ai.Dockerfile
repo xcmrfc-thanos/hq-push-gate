@@ -10,9 +10,10 @@ RUN apt-get update \
 COPY services/ai-query/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY services/ai-query/app ./app
+COPY scripts/_lib ./scripts/_lib
 ENV HOME=/tmp
 USER 10001:10001
 EXPOSE 23041
 HEALTHCHECK --interval=15s --timeout=3s --start-period=15s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:23041/healthz', timeout=2)" || exit 1
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "23041"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 23041 --workers ${AI_WORKERS:-2} --limit-concurrency 200 --timeout-keep-alive 30 --timeout-graceful-shutdown 15"]

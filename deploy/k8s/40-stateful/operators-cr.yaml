@@ -13,6 +13,9 @@ metadata:
 spec:
   replicas: 3
   roles: [controller, broker]
+  resources:
+    requests: { cpu: "1", memory: 4Gi }
+    limits: { cpu: "4", memory: 8Gi }
   storage:
     type: jbod
     volumes:
@@ -140,7 +143,15 @@ metadata:
   name: hq
   namespace: ns-infra
 spec:
+  defaults:
+    templates:
+      podTemplate: replica
+      dataVolumeClaimTemplate: data-volume
   configuration:
+    zookeeper:
+      nodes:
+        - host: clickhouse-keeper.ns-infra.svc.cluster.local
+          port: 2181
     clusters:
       - name: ck_cluster
         layout:
@@ -155,8 +166,11 @@ spec:
         schemaPolicy: { replicas: distributed_tables, shards: distributed_tables }
     users:
       hqpush/password: "" # 由流水线经 Secret 覆盖
+    settings:
+      max_server_memory_usage_to_ram_ratio: 0.75
     profiles:
-      default/max_memory_usage: 10000000000
+      default/max_memory_usage: 4000000000
+      default/max_memory_usage_for_all_queries: 10000000000
   templates:
     podTemplates:
       - name: replica
@@ -168,6 +182,15 @@ spec:
               resources:
                 requests: { cpu: "2", memory: 8Gi }
                 limits: { cpu: "4", memory: 16Gi }
+    volumeClaimTemplates:
+      - name: data-volume
+        reclaimPolicy: Retain
+        spec:
+          accessModes: [ReadWriteOnce]
+          storageClassName: standard
+          resources:
+            requests:
+              storage: 500Gi
 ---
 # PostgreSQL 18：CloudNativePG Operator，1 主 2 从（服务名 pg-hq-rw / pg-hq-ro，ADR-043）
 apiVersion: postgresql.cnpg.io/v1
@@ -206,12 +229,26 @@ spec:
   postgresql:
     parameters:
       max_connections: "300"
+      shared_buffers: "2GB"
+      effective_cache_size: "6GB"
+      work_mem: "16MB"
   resources:
     requests: { cpu: "1", memory: 2Gi }
     limits: { cpu: "4", memory: 8Gi }
 ---
 # Redis 8：主从复制（1 主 2 从）+ Sentinel 哨兵自动故障转移（与 Go/Java/Python/APISIX 单节点客户端语义对齐）
 # 通过 Service redis-hq-master.ns-infra.svc:6379 稳定指向当前主节点，避免 RedisCluster MOVED 重定向不兼容。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-hq-config
+  namespace: ns-infra
+  labels: { app: redis-hq }
+data:
+  redis-additional.conf: |
+    maxmemory 3gb
+    maxmemory-policy allkeys-lru
+---
 apiVersion: redis.redis.opstreelabs.in/v1beta2
 kind: RedisReplication
 metadata:
@@ -221,6 +258,11 @@ spec:
   clusterSize: 3
   kubernetesConfig:
     image: redis:8.2-alpine
+    resources:
+      requests: { cpu: 250m, memory: 1Gi }
+      limits: { cpu: "2", memory: 4Gi }
+  redisConfig:
+    additionalRedisConfig: redis-hq-config
   storage:
     volumeClaimTemplate:
       spec:
@@ -236,6 +278,9 @@ spec:
   clusterSize: 3
   kubernetesConfig:
     image: redis:8.2-alpine
+    resources:
+      requests: { cpu: 100m, memory: 128Mi }
+      limits: { cpu: 500m, memory: 256Mi }
   redisSentinelConfig:
     redisReplicationName: redis-hq
 ---
@@ -339,8 +384,17 @@ spec:
   serviceAccount: flink
   podTemplate:
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999
+        runAsGroup: 9999
+        fsGroup: 9999
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: flink-main-container
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           env:
             - name: KAFKA_BROKERS
               value: hq-kafka-bootstrap.ns-infra.svc:9092
@@ -364,7 +418,7 @@ spec:
   job:
     jarURI: local:///opt/flink/usrlib/flink-rules-1.0.0.jar
     entryClass: com.hqpush.flink.job.TickRuleJob
-    parallelism: 3
+    parallelism: 2
     upgradeMode: savepoint
 ---
 apiVersion: flink.apache.org/v1beta1
@@ -400,8 +454,17 @@ spec:
   serviceAccount: flink
   podTemplate:
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 9999
+        runAsGroup: 9999
+        fsGroup: 9999
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: flink-main-container
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           env:
             - name: KAFKA_BROKERS
               value: hq-kafka-bootstrap.ns-infra.svc:9092
@@ -425,5 +488,5 @@ spec:
   job:
     jarURI: local:///opt/flink/usrlib/flink-rules-1.0.0.jar
     entryClass: com.hqpush.flink.job.KlineJob
-    parallelism: 3
+    parallelism: 2
     upgradeMode: savepoint

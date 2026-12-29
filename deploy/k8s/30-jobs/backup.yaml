@@ -49,9 +49,9 @@ spec:
             seccompProfile: { type: RuntimeDefault }
           containers:
             - name: backup
-              image: ghcr.io/hqpush/db-backup:1.0.0 # 由 scripts/backup/Dockerfile 构建
+              image: ghcr.io/hqpush/db-backup:1.0.0 # 由 scripts/backup/Dockerfile 构建（内置 /app/backup.sh 与 /app/restore.sh）
               imagePullPolicy: IfNotPresent
-              command: ["/bin/bash", "/app/scripts/backup.sh"]
+              command: ["/bin/bash", "/app/backup.sh"]
               args: ["--mode", "full"]
               env:
                 - { name: HOME, value: /tmp }
@@ -90,7 +90,6 @@ spec:
                 # S3 兼容存储（MinIO/OSS 等）可取消注释并注入 Endpoint
                 # - { name: S3_ENDPOINT_URL, value: https://s3.example.internal }
               volumeMounts:
-                - { name: scripts, mountPath: /app/scripts, readOnly: true }
                 - { name: work, mountPath: /backups }
                 - { name: tmp, mountPath: /tmp }
               securityContext:
@@ -101,8 +100,6 @@ spec:
                 requests: { cpu: 100m, memory: 256Mi }
                 limits: { cpu: 500m, memory: 512Mi }
           volumes:
-            - name: scripts
-              configMap: { name: backup-scripts, defaultMode: 0555 }
             - name: work
               emptyDir: { sizeLimit: 10Gi }
             - name: tmp

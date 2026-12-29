@@ -1,0 +1,67 @@
+# 每个工作日 17:45 同步 A 股公告元数据 → PG symbol_event_daily
+# 供 4 维度客观评分任务（compute-daily-scores）使用；脚本从仓库生成 ConfigMap：
+#   kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: sync-announcements
+  namespace: ns-offline
+  labels: { app: sync-announcements }
+spec:
+  schedule: "45 17 * * 1-5"
+  timeZone: Asia/Shanghai
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels: { app: sync-announcements }
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: sync-announcements
+              image: ghcr.io/hqpush/ai-query:1.0.0
+              imagePullPolicy: IfNotPresent
+              workingDir: /app
+              command: ["python", "/app/scripts/run/sync_announcements.py"]
+              env:
+                - { name: HOME, value: /tmp }
+                - { name: TZ, value: Asia/Shanghai }
+                - { name: PYTHONPATH, value: /app }
+                - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                - { name: HQ_PG_HOST, value: pg-hq-rw.ns-infra.svc }
+                - { name: HQ_PG_PORT, value: "5432" }
+                - { name: HQ_PG_USER, value: hqpush }
+                - { name: HQ_PG_DB, value: hqpush }
+                - name: HQ_PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef: { name: screener-sync-secrets, key: pg-password }
+              volumeMounts:
+                - { name: scripts-lib, mountPath: /app/scripts/_lib, readOnly: true }
+                - { name: scripts, mountPath: /app/scripts/run, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+          volumes:
+            - name: scripts-lib
+              configMap: { name: scripts-lib, defaultMode: 0444 }
+            - name: scripts
+              configMap: { name: screener-sync-scripts, defaultMode: 0555 }
+            - name: tmp
+              emptyDir: { sizeLimit: 128Mi }

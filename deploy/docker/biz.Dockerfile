@@ -14,7 +14,7 @@ USER 10001
 # 本机无 Collector 时默认关闭导出不报错；K8s/Compose 注入 OTEL_SDK_DISABLED=false + OTEL_EXPORTER_OTLP_ENDPOINT 即生效
 ENV HOME=/tmp \
     OTEL_SDK_DISABLED=true \
-    JAVA_TOOL_OPTIONS="-javaagent:/app/opentelemetry-javaagent.jar"
+    JAVA_TOOL_OPTIONS="-javaagent:/app/opentelemetry-javaagent.jar -XX:MaxRAMPercentage=65.0"
 EXPOSE 23026
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
     CMD curl -fsS http://127.0.0.1:23026/healthz >/dev/null || exit 1

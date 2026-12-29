@@ -95,10 +95,10 @@ groups:
           description: "topic {{ $labels.topic }} 存在 under-replicated 分区，broker 可能离线或同步落后。"
 
       - alert: KafkaOfflinePartitions
-        expr: kafka_controller_kafkacontroller_offline_partitions_count > 0
+        expr: kafka_topic_partition_leader == -1
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "Kafka 存在离线分区"
-          description: "controller 报告离线分区，相关 topic 读写将失败。"
+          summary: "Kafka 存在离线分区 ({{ $labels.topic }}/{{ $labels.partition }})"
+          description: "kafka-exporter 报告 topic {{ $labels.topic }} 分区 {{ $labels.partition }} 无 leader（leader=-1），相关读写将失败。"

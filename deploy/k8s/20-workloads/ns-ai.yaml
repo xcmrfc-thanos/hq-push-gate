@@ -30,6 +30,10 @@ spec:
         app.kubernetes.io/part-of: hq-push-gate
         app.kubernetes.io/managed-by: kustomize
         team: platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "23041"
+        prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -55,15 +59,12 @@ spec:
             # 否则直连客户端可伪造 XFF/X-User-Id 并使按用户 LLM 配额失效，见 docs/ops/apisix-gateway.md §7）
             - name: HQ_TRUSTED_PROXIES
               value: "127.0.0.1,::1"
-            # OTLP span 导出（runtime OTel SDK；未注入时保持 trace_id/traceparent 透传日志）
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://otel-collector.ns-infra.svc:4317"
-            - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: "grpc"
+            # OTLP 端点与协议（默认 http://otel-collector.ns-infra.svc:4318 + http/json）由 infra-endpoints 统一注入，
+            # prod overlay 可按托管后端覆盖或置空关闭。
             - name: OTEL_SERVICE_NAME
               value: "ai-query"
           readinessProbe:
-            httpGet: { path: /healthz, port: 23041 }
+            httpGet: { path: /readyz, port: 23041 }
             initialDelaySeconds: 3
             periodSeconds: 5
           livenessProbe:
@@ -72,7 +73,7 @@ spec:
             periodSeconds: 10
           resources:
             requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -92,6 +93,19 @@ spec:
   selector: { app: ai-query }
   ports:
     - { port: 23041, targetPort: 23041, name: http }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ai-query
+  namespace: ns-ai
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ai-query }
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

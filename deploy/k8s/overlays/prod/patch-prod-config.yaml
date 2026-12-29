@@ -1,7 +1,14 @@
 # 生产显式固化 HQ_PROFILE=prod（ai-query/biz-service 缺失密钥时 fail-closed 拒绝启动）。
+# 生产不纳入 40-obs-local（无单机 otel-collector / loki）；默认关闭 OTLP 导出并将 Loki 指向托管网关，
+# 接入托管/HA OTel 后端时覆盖 OTEL_EXPORTER_OTLP_ENDPOINT 并将 OTEL_SDK_DISABLED 设为 "false"。
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: infra-endpoints
 data:
   HQ_PROFILE: "prod"
+  OTEL_SDK_DISABLED: "true"
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  LOKI_PUSH_URL: "http://loki-gateway.monitoring.svc.cluster.local/loki/api/v1/push"
+  LOKI_URL: "http://loki-gateway.monitoring.svc.cluster.local"
+  TEMPO_URL: "http://tempo-query-frontend.monitoring.svc.cluster.local:3200"

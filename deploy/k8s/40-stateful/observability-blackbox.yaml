@@ -117,6 +117,11 @@ spec:
         prometheus.io/port: "9115"
         prometheus.io/path: /metrics
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: blackbox-exporter
           image: prom/blackbox-exporter:v0.30.0
@@ -125,6 +130,10 @@ spec:
             - --web.listen-address=:9115
           ports:
             - { name: http, containerPort: 9115 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/blackbox_exporter, readOnly: true }
           readinessProbe:

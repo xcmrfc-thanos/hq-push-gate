@@ -34,7 +34,7 @@ spec:
               image: ghcr.io/hqpush/ai-query:1.0.0
               imagePullPolicy: IfNotPresent
               workingDir: /app
-              command: ["python", "/app/scripts/kline_reconcile.py"]
+              command: ["python", "/app/scripts/run/kline_reconcile.py"]
               args:
                 - --symbols=600519,000001,300750
                 - --days=10
@@ -44,7 +44,7 @@ spec:
               env:
                 - { name: HOME, value: /tmp }
                 - { name: TZ, value: Asia/Shanghai }
-                - { name: PYTHONPATH, value: /app/scripts }
+                - { name: PYTHONPATH, value: /app }
                 - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
                 - { name: HQ_CLICKHOUSE_USER, value: hqpush }
                 - name: HQ_CLICKHOUSE_PASSWORD
@@ -58,9 +58,12 @@ spec:
                 requests: { cpu: 100m, memory: 128Mi }
                 limits: { cpu: 500m, memory: 512Mi }
               volumeMounts:
-                - { name: scripts, mountPath: /app/scripts, readOnly: true }
+                - { name: scripts-lib, mountPath: /app/scripts/_lib, readOnly: true }
+                - { name: scripts, mountPath: /app/scripts/run, readOnly: true }
                 - { name: tmp, mountPath: /tmp }
           volumes:
+            - name: scripts-lib
+              configMap: { name: scripts-lib, defaultMode: 0444 }
             - name: scripts
               configMap: { name: kline-reconcile-scripts, defaultMode: 0555 }
             - name: tmp

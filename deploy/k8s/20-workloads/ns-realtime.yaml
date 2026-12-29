@@ -30,6 +30,10 @@ spec:
         app.kubernetes.io/part-of: hq-push-gate
         app.kubernetes.io/managed-by: kustomize
         team: platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "23021"
+        prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -62,10 +66,7 @@ spec:
             - name: HQ_GATEWAY_INGEST_TOKEN
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_GATEWAY_INGEST_TOKEN }
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://otel-collector.ns-infra.svc:4317"
-            - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: "grpc"
+            # OTLP 端点由 infra-endpoints 统一注入（prod overlay 可按需覆写或置空关闭）
             - name: OTEL_SERVICE_NAME
               value: "hq-gateway"
           readinessProbe:
@@ -152,6 +153,10 @@ spec:
         app.kubernetes.io/part-of: hq-push-gate
         app.kubernetes.io/managed-by: kustomize
         team: platform
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "23022"
+        prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -176,10 +181,7 @@ spec:
           envFrom:
             - configMapRef: { name: infra-endpoints }
           env:
-            - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              value: "http://otel-collector.ns-infra.svc:4317"
-            - name: OTEL_EXPORTER_OTLP_PROTOCOL
-              value: "grpc"
+            # OTLP 端点由 infra-endpoints 统一注入（prod overlay 可按需覆写或置空关闭）
             - name: OTEL_SERVICE_NAME
               value: "quote-push"
           readinessProbe:

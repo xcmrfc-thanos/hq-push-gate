@@ -26,7 +26,7 @@ data:
         uid: hq-loki
         type: loki
         access: proxy
-        url: http://loki.ns-infra.svc.cluster.local:3100
+        url: $LOKI_URL
         editable: false
         jsonData:
           maxLines: 1000
@@ -38,7 +38,7 @@ data:
         uid: hq-tempo
         type: tempo
         access: proxy
-        url: http://tempo.ns-infra.svc.cluster.local:3200
+        url: $TEMPO_URL
         editable: false
 ---
 apiVersion: v1
@@ -99,6 +99,12 @@ spec:
                   optional: false
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
+            - name: LOKI_URL
+              valueFrom:
+                configMapKeyRef: { name: infra-endpoints, key: LOKI_URL, optional: true }
+            - name: TEMPO_URL
+              valueFrom:
+                configMapKeyRef: { name: infra-endpoints, key: TEMPO_URL, optional: true }
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }

@@ -18,8 +18,8 @@ spec:
         - name: limit-conn
           enable: true
           config:
-            conn: 10
-            burst: 5
+            conn: 100
+            burst: 20
             default_conn_delay: 0.1
             key: remote_addr
         - name: limit-req

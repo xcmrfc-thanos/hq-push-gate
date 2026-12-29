@@ -21,6 +21,11 @@ spec:
         prometheus.io/port: "9308"
         prometheus.io/path: /metrics
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: kafka-exporter
           image: danielqsj/kafka-exporter:v1.12.0
@@ -30,6 +35,10 @@ spec:
           ports:
             - name: metrics
               containerPort: 9308
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           livenessProbe:
             httpGet: { path: /metrics, port: metrics }
             initialDelaySeconds: 15
