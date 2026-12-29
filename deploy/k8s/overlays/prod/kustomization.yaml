@@ -1,5 +1,6 @@
-# 生产环境 overlay（docs/13 P0-6 收口）：发布流水线必须通过 `kustomize edit set image ...:<git-sha>` 锁定不可变 tag。
-# 注意 web 基础镜像名为 ghcr.io/hqpush/web（与 20-workloads/ns-web.yaml 对齐），流水线必须一并 set image。
+# 生产环境 overlay：使用不可变 release tag（发版流水线通过 kustomize edit set image 覆盖）；
+# 不纳入 40-obs-local（emptyDir Tempo / 单机 Loki），生产对接托管/HA 观测后端。
+# 密钥托管参考同目录 external-secrets.example.yaml（External Secrets Operator + AWS Secrets Manager）。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -9,6 +10,8 @@ resources:
   - ../../30-jobs
   - ../../40-stateful
   - ../../50-edge
+configurations:
+  - flink-image-config.yaml
 labels:
   - pairs:
       hq-env: prod
@@ -19,32 +22,33 @@ labels:
     includeTemplates: true
 images:
   - name: ghcr.io/hqpush/hq-gateway
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/quote-push
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/notify
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ws-gateway
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ingest-worker
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/outbox-publisher
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/biz-service
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ai-query
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/web
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/db-backup
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/db-migrate
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/status-page
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/rum-collector
-    newTag: REPLACE_WITH_RELEASE_TAG
-# 生产显式固化 HQ_PROFILE=prod（fail-closed 密钥校验），防止基础 ConfigMap 被误改。
+    newTag: 1.0.0
+  - name: ghcr.io/hqpush/flink-jobs
+    newTag: 1.0.0
 patches:
   - path: patch-prod-config.yaml
     target:

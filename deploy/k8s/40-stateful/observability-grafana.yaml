@@ -1,8 +1,7 @@
-# Grafana（单节点开发/预发观测入口，ns-infra）：管理员口令只从 Secret 注入，禁止硬编码。
-# 数据源 provision 指向集群内 Prometheus/Loki/Tempo（生产可改为托管/外部服务地址）。
-# 部署前由流水线创建 Secret（本清单不创建空 Secret，避免 optional:false 失效）：
-#   kubectl -n ns-infra create secret generic grafana-admin \
-#     --from-literal=admin-password='<strong-password>'
+# Grafana（ns-infra）：管理员口令只从 Secret 注入，禁止硬编码。
+# 数据源与仪表盘（hq-overview.json / hq-alerts-ws.json）通过 ConfigMap 自动挂载 provision。
+# 部署前由流水线/External Secrets 创建 Secret：
+#   kubectl -n ns-infra create secret generic grafana-admin --from-literal=admin-password='<strong-password>'
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -42,6 +41,24 @@ data:
         url: http://tempo.ns-infra.svc.cluster.local:3200
         editable: false
 ---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: ns-infra
+data:
+  provider.yml: |
+    apiVersion: 1
+    providers:
+      - name: hq-push-gate
+        orgId: 1
+        folder: hq-push-gate
+        type: file
+        disableDeletion: false
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/grafana/dashboards
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -65,7 +82,9 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 472
+        runAsGroup: 472
         fsGroup: 472
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: grafana
           image: grafana/grafana:13.4.0
@@ -77,12 +96,17 @@ spec:
                 secretKeyRef:
                   name: grafana-admin
                   key: admin-password
-                  optional: false # Secret 未注入时 Pod 拒绝启动，避免回落默认口令
+                  optional: false
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: data, mountPath: /var/lib/grafana }
             - { name: provisioning, mountPath: /etc/grafana/provisioning/datasources, readOnly: true }
+            - { name: dashboard-provider, mountPath: /etc/grafana/provisioning/dashboards, readOnly: true }
+            - { name: dashboards, mountPath: /var/lib/grafana/dashboards, readOnly: true }
           readinessProbe:
             httpGet: { path: /api/health, port: http }
             initialDelaySeconds: 10
@@ -97,6 +121,10 @@ spec:
       volumes:
         - name: provisioning
           configMap: { name: grafana-provisioning }
+        - name: dashboard-provider
+          configMap: { name: grafana-dashboard-provider }
+        - name: dashboards
+          configMap: { name: grafana-dashboards }
         - name: data
           persistentVolumeClaim: { claimName: grafana-data }
 ---

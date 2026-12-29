@@ -9,15 +9,18 @@ resources:
 # netguard.py / kline_reconcile.py 从仓库脚本生成（scripts/backfill + scripts/reconcile）：
 configMapGenerator:
   - name: kline-reconcile-scripts
+    namespace: ns-offline
     files:
       - ../../../scripts/backfill/netguard.py
       - ../../../scripts/reconcile/kline_reconcile.py
   - name: screener-sync-scripts
+    namespace: ns-offline
     files:
       - ../../../scripts/backfill/netguard.py
       - ../../../scripts/backfill/sync_symbol_meta.py
       - ../../../scripts/daily/compute_daily_indicators.py
   - name: backup-scripts
+    namespace: ns-infra
     files:
       - ../../../scripts/backup/backup.sh
       - ../../../scripts/restore/restore.sh

@@ -1,4 +1,4 @@
-# Web 静态托管（openmodel frontend-console 同款）：pc 在 /，h5 在 /h5/。
+# Web 静态托管：pc 在 /，h5 在 /h5/。
 # 只在 APISIX 之后运行：TLS、JWT、限流都在网关，这里只负责 SPA 回退与缓存头。
 # 带 hash 的 /assets/* 长缓存 immutable；index.html 等入口 no-cache，发版即时生效。
 {

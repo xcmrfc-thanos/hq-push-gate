@@ -9,11 +9,11 @@ locals {
   # 与 K8s 清单中的桶名/前缀保持一致（30-jobs/backup.yaml、40-stateful/operators-cr.yaml、FlinkDeployment）
   s3_buckets = {
     pg_backup = {
-      bucket_name    = var.s3_pg_backup_bucket_name
-      purpose        = "pg-backup"
-      lifecycle_days = var.backup_retention_days
+      bucket_name     = var.s3_pg_backup_bucket_name
+      purpose         = "pg-backup"
+      lifecycle_days  = var.backup_retention_days
       noncurrent_days = 7
-      oidc_subjects  = ["system:serviceaccount:ns-infra:backup", "system:serviceaccount:ns-infra:default"]
+      oidc_subjects   = ["system:serviceaccount:ns-infra:pg-hq", "system:serviceaccount:ns-infra:backup", "system:serviceaccount:ns-infra:default"]
     }
     db_backup = {
       bucket_name    = var.s3_db_backup_bucket_name
@@ -38,38 +38,54 @@ locals {
     }
   }
 
-  dns_records = var.apisix_lb_dns_name == "" ? {} : {
-    api = {
-      name    = var.api_domain_name
-      type    = "CNAME"
-      ttl     = 300
-      records = [var.apisix_lb_dns_name]
+  # DNS 记录与 50-edge/cert-manager.yaml 的 4 个 TLS SAN 对齐：apex / api / status / ws
+  # apex（hqpush.example.com）遵循 Route53 规范使用 A Alias（需同时配置 apisix_lb_zone_id）
+  dns_records = var.apisix_lb_dns_name == "" ? {} : merge(
+    var.apisix_lb_zone_id == "" ? {} : {
+      apex = {
+        name = var.domain_name
+        type = "A"
+        alias = {
+          name                   = var.apisix_lb_dns_name
+          zone_id                = var.apisix_lb_zone_id
+          evaluate_target_health = true
+        }
+      }
+    },
+    {
+      api = {
+        name    = var.api_domain_name
+        type    = "CNAME"
+        ttl     = 300
+        records = [var.apisix_lb_dns_name]
+      }
+      status = {
+        name    = var.status_domain_name
+        type    = "CNAME"
+        ttl     = 300
+        records = [var.apisix_lb_dns_name]
+      }
+      ws = {
+        name    = var.ws_domain_name
+        type    = "CNAME"
+        ttl     = 300
+        records = [var.apisix_lb_dns_name]
+      }
     }
-    status = {
-      name    = var.status_domain_name
-      type    = "CNAME"
-      ttl     = 300
-      records = [var.apisix_lb_dns_name]
-    }
-    ws = {
-      name    = var.ws_domain_name
-      type    = "CNAME"
-      ttl     = 300
-      records = [var.apisix_lb_dns_name]
-    }
-  }
+  )
 }
 
 module "vpc" {
   source = "./modules/vpc"
 
-  name               = "${local.name_prefix}-vpc"
-  cidr               = var.vpc_cidr
-  availability_zones = var.availability_zones
-  public_subnet_cidrs = var.public_subnet_cidrs
+  name                 = "${local.name_prefix}-vpc"
+  cidr                 = var.vpc_cidr
+  availability_zones   = var.availability_zones
+  public_subnet_cidrs  = var.public_subnet_cidrs
   private_subnet_cidrs = var.private_subnet_cidrs
-  enable_nat_gateway = var.enable_nat_gateway
-  tags               = local.common_tags
+  enable_nat_gateway   = var.enable_nat_gateway
+  multi_az_nat_gateway = var.multi_az_nat_gateway
+  tags                 = local.common_tags
 }
 
 module "dns" {

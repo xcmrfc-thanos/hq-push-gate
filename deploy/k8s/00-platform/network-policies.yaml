@@ -69,6 +69,8 @@ spec:
             matchLabels: { kubernetes.io/metadata.name: ns-push }
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: ns-ai }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-infra }
         - podSelector: {}
       ports:
         - { protocol: TCP, port: 23026 }

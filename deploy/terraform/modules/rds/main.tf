@@ -33,8 +33,9 @@ resource "aws_db_parameter_group" "this" {
   description = "HQ Push Gate PostgreSQL parameters (connection budget, slow query, pg_stat_statements)"
 
   parameter {
-    name  = "max_connections"
-    value = "300"
+    name         = "max_connections"
+    value        = "300"
+    apply_method = "pending-reboot"
   }
 
   parameter {

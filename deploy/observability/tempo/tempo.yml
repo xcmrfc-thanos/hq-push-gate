@@ -1,4 +1,4 @@
-# Grafana Tempo 单节点（U0/U1 开发观测栈）：本地文件存储，接收 Collector OTLP 转发。
+# Grafana Tempo 单节点（开发观测栈）：本地文件存储，接收 Collector OTLP 转发。
 auth_enabled: false
 server:
   http_listen_port: 3200

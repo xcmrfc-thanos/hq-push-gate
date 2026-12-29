@@ -1,0 +1,102 @@
+# APISIX 路由：WebSocket（/ws）、服务商回调（/internal/hooks/*）、内部 403、状态页与 Web 兜底
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: ws-gateway
+  namespace: ns-push
+spec:
+  http:
+    - name: ws
+      match: { paths: ["/ws"] }
+      backends:
+        - serviceName: ws-gateway
+          servicePort: 23024
+      websocket: true
+      # 鉴权统一收口在 ws-gateway（TicketAuth GETDEL -> JWTAuth）；边缘执行连接数与握手速率双重限流
+      plugins:
+        - name: limit-conn
+          enable: true
+          config:
+            conn: 10
+            burst: 5
+            default_conn_delay: 0.1
+            key: remote_addr
+        - name: limit-req
+          enable: true
+          config:
+            rate: 5
+            burst: 2
+            rejected_code: 429
+            key: remote_addr
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: notify-provider-hooks
+  namespace: ns-push
+spec:
+  http:
+    - name: notify-provider-hooks
+      match: { paths: ["/internal/hooks/*"] }
+      backends:
+        - serviceName: notify
+          servicePort: 23023
+      plugins:
+        - name: limit-count
+          enable: true
+          config:
+            count: 60
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: internal-deny
+  namespace: ns-push
+spec:
+  http:
+    - name: internal-deny
+      match: { paths: ["/internal", "/internal/*"] }
+      backends:
+        - serviceName: notify
+          servicePort: 23023
+      plugins:
+        - name: fault-injection
+          enable: true
+          config:
+            abort: { http_status: 403, body: "forbidden" }
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: status-page
+  namespace: ns-web
+spec:
+  http:
+    - name: status-page
+      match: { paths: ["/status", "/status/*"] }
+      backends:
+        - serviceName: status-page
+          servicePort: 8080
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: web
+  namespace: ns-web
+spec:
+  http:
+    - name: web
+      match: { paths: ["/*"] }
+      backends:
+        - serviceName: web
+          servicePort: 8080

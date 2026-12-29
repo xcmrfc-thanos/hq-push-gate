@@ -16,12 +16,17 @@ variable "zone_id" {
 }
 
 variable "records" {
-  description = "DNS records keyed by logical name"
+  description = "DNS records keyed by logical name (supports standard ttl/records or Route53 alias for apex)"
   type = map(object({
     name    = string
     type    = string
     ttl     = optional(number, 300)
-    records = list(string)
+    records = optional(list(string), [])
+    alias = optional(object({
+      name                   = string
+      zone_id                = string
+      evaluate_target_health = optional(bool, true)
+    }))
   }))
   default = {}
 }

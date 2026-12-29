@@ -48,7 +48,7 @@ spec:
     topicOperator: {}
     userOperator: {}
 ---
-# Topic 初始化（分区/保留期为冻结契约，docs/04 §2；与 deploy/kafka-init.sh 全量对齐，B24 修正连字符命名）
+# Topic 初始化（分区/保留期为冻结契约，与 deploy/kafka-init.sh 全量对齐）
 apiVersion: kafka.strimzi.io/v1beta2
 kind: KafkaTopic
 metadata:
@@ -210,9 +210,10 @@ spec:
     requests: { cpu: "1", memory: 2Gi }
     limits: { cpu: "4", memory: 8Gi }
 ---
-# Redis 8：3 主 3 从（Redis Operator，ADR-043）
+# Redis 8：主从复制（1 主 2 从）+ Sentinel 哨兵自动故障转移（与 Go/Java/Python/APISIX 单节点客户端语义对齐）
+# 通过 Service redis-hq-master.ns-infra.svc:6379 稳定指向当前主节点，避免 RedisCluster MOVED 重定向不兼容。
 apiVersion: redis.redis.opstreelabs.in/v1beta2
-kind: RedisCluster
+kind: RedisReplication
 metadata:
   name: redis-hq
   namespace: ns-infra
@@ -226,9 +227,33 @@ spec:
         accessModes: [ReadWriteOnce]
         resources: { requests: { storage: 20Gi } }
 ---
-# Flink：Kubernetes Operator，K8s HA + S3 状态（checkpoint/savepoint/HA metadata）（docs/06 §3.2）
-# 作业：TickRuleJob（规则）与 KlineJob（1m 聚合）；镜像由 CI 产出（flink-shaded jar 内置）
-# 归属 ns-realtime（docs/02 §8 资源隔离：Flink 属实时池；B24 由 ns-offline 迁入）
+apiVersion: redis.redis.opstreelabs.in/v1beta2
+kind: RedisSentinel
+metadata:
+  name: redis-hq-sentinel
+  namespace: ns-infra
+spec:
+  clusterSize: 3
+  kubernetesConfig:
+    image: redis:8.2-alpine
+  redisSentinelConfig:
+    redisReplicationName: redis-hq
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-hq-master
+  namespace: ns-infra
+  labels: { app: redis-hq }
+spec:
+  selector:
+    app: redis-hq
+    redis-role: master
+  ports:
+    - { name: redis, port: 6379, targetPort: 6379 }
+---
+# Flink：Kubernetes Operator，K8s HA + S3 状态（checkpoint/savepoint/HA metadata）
+# 作业：TickRuleJob（规则）与 KlineJob（1m 聚合）；归属 ns-realtime 实时资源池。
 # HA 存储目录：high-availability.type=kubernetes（leader 选举走 ConfigMap + storageDir 元数据），
 # state.checkpoints.dir / savepoints.dir 落 hq-flink-ckpt，HA 元数据落 hq-flink-ha（S3 桶见 deploy/terraform）。
 # S3 凭据经 flink-s3-credentials Secret 注入（或 IRSA 注解替代，见 docs/ops/terraform.md）。
@@ -287,7 +312,7 @@ metadata:
   name: tick-rule-job
   namespace: ns-realtime
 spec:
-  image: ghcr.io/hqpush/flink-jobs:0.1.0
+  image: ghcr.io/hqpush/flink-jobs:1.0.0
   flinkVersion: v2_3
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"
@@ -348,7 +373,7 @@ metadata:
   name: kline-job
   namespace: ns-realtime
 spec:
-  image: ghcr.io/hqpush/flink-jobs:0.1.0
+  image: ghcr.io/hqpush/flink-jobs:1.0.0
   flinkVersion: v2_3
   flinkConfiguration:
     taskmanager.numberOfTaskSlots: "2"

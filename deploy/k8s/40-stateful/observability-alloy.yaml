@@ -112,6 +112,12 @@ spec:
       labels: { app: alloy }
     spec:
       serviceAccountName: alloy
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       tolerations:
         - operator: Exists # 所有节点（含 master/污点节点）都要采集日志
       containers:
@@ -123,13 +129,15 @@ spec:
             - --storage.path=/var/lib/alloy/data
             - /etc/alloy/config.alloy
           securityContext:
-            runAsUser: 0
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           ports:
             - { name: http, containerPort: 12345 }
           volumeMounts:
             - { name: config, mountPath: /etc/alloy, readOnly: true }
             - { name: data, mountPath: /var/lib/alloy/data }
+            - { name: tmp, mountPath: /tmp }
           readinessProbe:
             httpGet: { path: /-/ready, port: http }
             initialDelaySeconds: 10
@@ -145,4 +153,6 @@ spec:
         - name: config
           configMap: { name: alloy-config }
         - name: data
-          hostPath: { path: /var/lib/alloy/data, type: DirectoryOrCreate }
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

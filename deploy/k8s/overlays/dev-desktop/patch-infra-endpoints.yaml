@@ -1,5 +1,5 @@
 # 基础设施指向宿主机 docker compose（Docker Desktop host-gateway）。
-# 键名与 10-config/infra.yaml 一致（各服务 configx 完整 env 名），仅覆盖值为 dev 地址。
+# 集群内无状态服务（ai-query / biz-service / notify / hq-gateway）统一走集群 DNS。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,10 +12,10 @@ data:
   WS_GATEWAY_KAFKA_BROKERS: host.docker.internal:23003
   WS_GATEWAY_REDIS_ADDR: host.docker.internal:23002
   WS_GATEWAY_NOTIFY_URL: http://notify.ns-push.svc:23023
+  WS_GATEWAY_ALLOWED_ORIGINS: "http://localhost:23031,http://localhost:23032,https://localhost:23011"
+  BIZ_ENTITLEMENT_URL: http://biz-service.ns-query.svc:23026
   NOTIFY_KAFKA_BROKERS: host.docker.internal:23003
   NOTIFY_REDIS_ADDR: host.docker.internal:23002
-  NOTIFY_PG_DSN: "postgres://hqpush:hqpush@host.docker.internal:23001/hqpush?sslmode=disable"
-  NOTIFY_NOTIFY_ADDR: http://notify.ns-push.svc:23023
   HQ_CLICKHOUSE_URL: http://host.docker.internal:23004
   HQ_PG_HOST: host.docker.internal
   HQ_PG_PORT: "23001"
@@ -24,9 +24,7 @@ data:
   HQ_REDIS_PORT: "23002"
   HQ_GATEWAY_URL: http://hq-gateway.ns-realtime.svc:23021
   HQ_NOTIFY_URL: http://notify.ns-push.svc:23023
-  HQ_AI_URL: http://host.docker.internal:23041
+  HQ_AI_URL: http://ai-query.ns-ai.svc:23041
   INGEST_KAFKA_BROKERS: host.docker.internal:23003
-  INGEST_CLICKHOUSE_DSN: "clickhouse://host.docker.internal:23005/default?username=hqpush&password=hqpush"
   OUTBOX_PUB_KAFKA_BROKERS: host.docker.internal:23003
-  OUTBOX_PUB_PG_DSN: "postgres://hqpush:hqpush@host.docker.internal:23001/hqpush?sslmode=disable"
   HQ_REDIS_URL: redis://host.docker.internal:23002/0

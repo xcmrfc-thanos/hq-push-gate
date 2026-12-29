@@ -1,0 +1,14 @@
+# 远端 Terraform State 配置示例（S3 加密存储 + DynamoDB 状态锁）
+# 使用方式：
+#   cp deploy/terraform/backend.tf.example deploy/terraform/backend.tf
+#   替换 bucket / key / region / dynamodb_table 后执行 terraform init -reconfigure
+#   （backend.tf 包含环境账号信息，请按需加入 .gitignore 或经 CI -backend-config 注入）
+terraform {
+  backend "s3" {
+    bucket         = "REPLACE_WITH_TFSTATE_BUCKET"
+    key            = "hq-push-gate/prod/terraform.tfstate"
+    region         = "ap-northeast-1"
+    dynamodb_table = "hq-push-gate-tflock"
+    encrypt        = true
+  }
+}

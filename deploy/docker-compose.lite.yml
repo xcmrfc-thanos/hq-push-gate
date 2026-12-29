@@ -1,8 +1,13 @@
 # 轻量单机部署配置（专为低配云服务器 2C4G~4C8G 设计；三容器总内存上限 768 MB）
 # 定位：专注「AIQuery 智能选股 + 策略雷达动态池 + 多端点 Hooks 推送」，关闭 Kafka / Flink / APISIX / Doris / 监控栈。
 # 启动：docker compose -f deploy/docker-compose.lite.yml up -d
+# 开发密文主密钥占位（宿主机 biz-service / ai-query / notify 共用；生产禁止使用）：
+#   export HQ_MASTER_KEYS="k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 # 说明：详见 deploy/LITE-单机轻量部署指南.md
 name: hq-push-gate-lite
+
+x-hq-dev-env: &hq-dev-env
+  HQ_MASTER_KEYS: "${HQ_MASTER_KEYS:-k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}"
 
 services:
   postgres:

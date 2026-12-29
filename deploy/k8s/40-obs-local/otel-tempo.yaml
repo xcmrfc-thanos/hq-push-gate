@@ -1,5 +1,5 @@
-# OTel Collector + Tempo（单节点开发/预发观测栈；生产可替换为托管/HA 后端，接口不变）。
-# Collector 接收 OTLP（4317/4318）并转发 Tempo；Tempo 使用 emptyDir 本地存储（仅开发/预发）。
+# OTel Collector + Tempo（单节点开发观测栈，仅由 40-obs-local / dev-desktop 引入；生产对接托管/HA 后端）
+# Collector 接收 OTLP（4317/4318）并转发 Tempo；Tempo 使用 emptyDir 本地存储。
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -75,6 +75,12 @@ spec:
     metadata:
       labels: { app: tempo }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: tempo
           image: grafana/tempo:3.1.2
@@ -83,6 +89,10 @@ spec:
             - { name: http, containerPort: 3200 }
             - { name: otlp-grpc, containerPort: 4317 }
             - { name: otlp-http, containerPort: 4318 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/tempo, readOnly: true }
             - { name: data, mountPath: /var/tempo }
@@ -126,6 +136,12 @@ spec:
     metadata:
       labels: { app: otel-collector }
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: otel-collector
           image: otel/opentelemetry-collector-contrib:0.167.0
@@ -134,6 +150,10 @@ spec:
             - { name: otlp-grpc, containerPort: 4317 }
             - { name: otlp-http, containerPort: 4318 }
             - { name: health, containerPort: 13133 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
           volumeMounts:
             - { name: config, mountPath: /etc/otelcol, readOnly: true }
           readinessProbe:

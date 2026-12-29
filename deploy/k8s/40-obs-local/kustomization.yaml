@@ -1,0 +1,7 @@
+# 单节点本地/开发可观测组件（Tempo + OTel Collector + 单机 Loki）
+# 仅由 overlays/dev-desktop 引用；overlays/prod 不纳入，生产对接托管/HA 观测后端。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - otel-tempo.yaml
+  - observability-loki.yaml

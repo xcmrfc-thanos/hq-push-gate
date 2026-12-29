@@ -1,17 +1,21 @@
-# U0 开发环境（docs/08 §3.1 / ADR-043）：PostgreSQL 18 / Redis 8 / Kafka / ClickHouse 单实例 + Flink 单 JM/TM。
-# Doris、Debezium、AI 关闭。生产拓扑见 docs/06。
+# 本地开发环境（PostgreSQL 18 / Redis 8 / Kafka 4.4 / ClickHouse 26.8 单实例 + Flink 2.3 单 JM/TM）。
+# Doris、Debezium、AI 按需启用。
 #
 # 宿主机端口统一规划（从 23001 起，避开系统常用端口）：
 #   23001 PostgreSQL 18 | 23002 Redis 8 | 23003 Kafka | 23004 CK HTTP | 23005 CK native
 #   23006 Flink UI | 23007 Prometheus | 23008 Grafana | 23009 Alertmanager
-#   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics
-#   23033 Kafka Exporter（kafka_exporter 9308）
+#   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics（127.0.0.1）
+#   23030 Flink JM metrics | 23044 Flink TM metrics | 23033 Kafka Exporter（9308）
 #   23034 OTel Collector gRPC | 23035 OTel Collector HTTP | 23036 Tempo UI
 #   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23043 rum-collector | 23042 node-exporter
 #   23040 status-page（可选 --profile status；APISIX /status 路由指向 host.docker.internal:23040）
-#   23013+ 预留（Doris/Debezium）
-# 业务服务监听端口见各服务 config（23021~23026）；前端 dev 23031/23032。
+#   23013/23014 Doris FE HTTP/MySQL（127.0.0.1）
+# 业务服务监听端口：23021~23027 / 23041；前端 dev：pc-web 23031 / h5 23032。
 name: hq-push-gate
+
+# 宿主机/容器化业务服务通用开发密钥占位（严禁用于生产；覆盖请通过 .env 注入）
+x-hq-dev-env: &hq-dev-env
+  HQ_MASTER_KEYS: "${HQ_MASTER_KEYS:-k1=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}"
 
 services:
   postgres:
@@ -52,7 +56,7 @@ services:
       KAFKA_NODE_ID: 1
       KAFKA_LOG_DIRS: /var/lib/kafka/data # 镜像默认 /tmp，容器重建即失数据；落到 named volume
       KAFKA_PROCESS_ROLES: broker,controller
-      # 广播 localhost:23003：U1 内测"全部 Kafka 客户端跑宿主机"（Go 服务/Flink MiniCluster/biz），
+      # 广播 localhost:23003：本地开发宿主机进程（Go 服务/Flink/biz）直连，
       # 宿主机回连 LAN IP 会被防火墙拦（实测 i/o timeout，2026-09-07 联调修复）；
       # 容器内客户端（kafka-init）用 BOOTSTRAP=kafka:9092 直连，topics 建好后无需再跑。
       # 迁移 K8s 时按集群 DNS 重配（docs/09 §3.1）。
@@ -98,22 +102,23 @@ services:
     command: ["--kafka.server=kafka:29092", "--web.listen-address=:9308"]
     ports: ["127.0.0.1:23033:9308"]
 
-  # 公网入口网关（U1，docs/07 §2）：TLS 终止 + 边缘 JWT + 限流 + 路由；standalone 无 etcd
+  # 公网入口网关：TLS 终止 + 边缘 JWT + 限流 + 路由；standalone 无 etcd
   # Web 静态托管（pc 在 /、h5 在 /h5/），只经 APISIX 对外（不映射宿主机端口）
   web:
     build:
       context: ..
       dockerfile: deploy/docker/web.Dockerfile
-    image: hqpush/web:0.1.0
+    image: hqpush/web:1.0.0
     profiles: ["edge"]
 
   apisix:
     image: apache/apisix:3.21.0-debian
     profiles: ["edge"]
+    depends_on: [redis, web]
     ports:
-      - "23010:9080"  # HTTP（开发演示；生产可仅保留 HTTPS 并强制跳转）
-      - "23011:9443"  # HTTPS / WSS
-      - "23012:9091"  # Prometheus 指标
+      - "23010:9080"            # HTTP（开发演示；生产仅保留 HTTPS 并强制跳转）
+      - "23011:9443"            # HTTPS / WSS
+      - "127.0.0.1:23012:9091"  # Prometheus 指标（仅本机绑定）
     environment:
       APISIX_STAND_ALONE: "true"
     extra_hosts:
@@ -146,7 +151,10 @@ services:
       retries: 20
 
   flink-jobmanager:
-    image: flink:2.3-java21
+    build:
+      context: ..
+      dockerfile: deploy/docker/flink.Dockerfile
+    image: hqpush/flink-jobs:1.0.0
     profiles: ["flink"]
     ports: ["127.0.0.1:23006:8081", "127.0.0.1:23030:9250"] # 23030 -> Flink Prometheus reporter (JM，仅本机绑定)
     extra_hosts: ["host.docker.internal:host-gateway"] # 作业连接 Kafka 广播地址 host.docker.internal:23003
@@ -162,10 +170,13 @@ services:
     command: jobmanager
 
   flink-taskmanager:
-    image: flink:2.3-java21
+    build:
+      context: ..
+      dockerfile: deploy/docker/flink.Dockerfile
+    image: hqpush/flink-jobs:1.0.0
     profiles: ["flink"]
     depends_on: [flink-jobmanager]
-    ports: ["127.0.0.1:23031:9250"] # 23031 -> Flink Prometheus reporter (TM，仅本机绑定)
+    ports: ["127.0.0.1:23044:9250"] # 23044 -> Flink Prometheus reporter (TM，释放 23031 给 pc-web)
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment:
       KAFKA_BROKERS: kafka:29092
@@ -228,23 +239,28 @@ services:
       - ./observability/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     depends_on: [tempo]
 
-  # 状态页/维护页（infra 提供的镜像；可选演示 profile status，宿主端口 23040 与 APISIX /status 路由对齐）
+  # 状态页/维护页（可选 profile status，宿主端口 23040 仅本机绑定，与 APISIX /status 路由对齐）
   status-page:
-    image: ghcr.io/hqpush/status-page:0.1.0
+    build:
+      context: ..
+      dockerfile: deploy/status-page/Dockerfile
+    image: ghcr.io/hqpush/status-page:1.0.0
     profiles: ["status"]
-    ports: ["23040:8080"]
+    ports: ["127.0.0.1:23040:8080"]
 
-  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23043；前端 VITE_RUM_ENDPOINT 指向此服务）
+  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23043；仅本机绑定）
   rum-collector:
     build:
       context: ..
       dockerfile: deploy/docker/go.Dockerfile
       args:
         CMD_PATH: services/rum-collector/cmd/rum-collector
-    image: hqpush/rum-collector:0.1.0
+        HEALTH_PORT: "23043"
+    image: hqpush/rum-collector:1.0.0
     profiles: ["obs"]
-    ports: ["23043:23043"]
+    ports: ["127.0.0.1:23043:23043"]
     environment:
+      <<: *hq-dev-env
       RUM_ALLOWED_ORIGINS: ${RUM_ALLOWED_ORIGINS:-*}
 
   # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
@@ -264,7 +280,7 @@ services:
     ports: ["127.0.0.1:23007:9090"]
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./observability/prometheus/rules.yml:/etc/prometheus/rules.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
       - ./observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -313,14 +329,14 @@ services:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
-  # Doris 单节点（all-in-one，FE+BE；docs/04 §4 外表映射/自有表明细归档）。
-  # 资源要求高（≥4GB 内存），按需 --profile doris 启用；/quote/kline 读路径 U0 直读 CK（docs/09 §5.1）
+  # Doris 单节点（all-in-one，FE+BE；外表映射/自有表明细归档）。
+  # 资源要求高（≥4GB 内存），按需 --profile doris 启用；/quote/kline 默认直读 CK
   doris:
     image: apache/doris:doris-all-in-one-2.1.7-x86_64
     profiles: ["doris"]
     ports:
-      - "23013:8030" # FE HTTP
-      - "23014:9030" # FE MySQL 协议查询口
+      - "127.0.0.1:23013:8030" # FE HTTP（仅本机绑定）
+      - "127.0.0.1:23014:9030" # FE MySQL 协议查询口（仅本机绑定）
     environment:
       FE_SERVERS: "fe1:host.docker.internal:9010"
       FE_ID: 1

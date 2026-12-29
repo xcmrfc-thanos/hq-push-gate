@@ -7,7 +7,7 @@ metadata:
   name: rum-collector-config
   namespace: ns-infra
 data:
-  RUM_ALLOWED_ORIGINS: "https://app.example.com,https://m.example.com" # 生产替换为真实 pc/h5 域名（逗号分隔；* 仅供开发）
+  RUM_ALLOWED_ORIGINS: "https://hqpush.example.com,https://api.hqpush.example.com" # 生产替换为真实 pc/h5 域名（逗号分隔；* 仅供开发）
   RUM_MAX_BODY_BYTES: "32768"
 ---
 apiVersion: apps/v1
@@ -39,7 +39,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: rum-collector
-          image: ghcr.io/hqpush/rum-collector:0.1.0 # prod overlay 需 pin 为不可变 release tag（见 docs/ops/rum.md）
+          image: ghcr.io/hqpush/rum-collector:1.0.0 # prod overlay 锁定不可变 release tag
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 23043 }

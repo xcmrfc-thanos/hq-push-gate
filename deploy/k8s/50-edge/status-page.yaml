@@ -34,7 +34,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: status-page
-          image: ghcr.io/hqpush/status-page:0.1.0 # 由 deploy/status-page/Dockerfile 构建
+          image: ghcr.io/hqpush/status-page:1.0.0 # 由 deploy/status-page/Dockerfile 构建
           ports:
             - { containerPort: 8080, name: http }
           readinessProbe:

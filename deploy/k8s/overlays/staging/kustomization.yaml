@@ -1,6 +1,4 @@
-# 预发环境 overlay（docs/13 P0-6 收口）：与 prod 共享拓扑，使用不可变 Git SHA 镜像 tag 与较低副本数。
-# 发布流水线在临时副本中执行 `kustomize edit set image ghcr.io/hqpush/<svc>=<registry>/hqpush/<svc>:<release-tag>`，
-# 不覆盖 latest；web 基础镜像名同样为 ghcr.io/hqpush/web（与 20-workloads/ns-web.yaml 对齐）。
+# 预发环境 overlay：与 prod 共享拓扑，使用不可变 release tag（发版流水线按需覆盖）与较低副本数。
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -9,6 +7,8 @@ resources:
   - ../../20-workloads
   - ../../30-jobs
   - ../../50-edge
+configurations:
+  - flink-image-config.yaml
 labels:
   - pairs:
       hq-env: staging
@@ -19,33 +19,33 @@ labels:
     includeTemplates: true
 images:
   - name: ghcr.io/hqpush/hq-gateway
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/quote-push
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/notify
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ws-gateway
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ingest-worker
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/outbox-publisher
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/biz-service
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/ai-query
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/web
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/db-backup
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/db-migrate
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/status-page
-    newTag: REPLACE_WITH_RELEASE_TAG
+    newTag: 1.0.0
   - name: ghcr.io/hqpush/rum-collector
-    newTag: REPLACE_WITH_RELEASE_TAG
-# 预发保持 prod-like 的 fail-closed 配置（HQ_PROFILE=prod 才会触发缺失密钥启动失败），
-# 仅对 infra-endpoints 显式固化，避免基础清单漂移。
+    newTag: 1.0.0
+  - name: ghcr.io/hqpush/flink-jobs
+    newTag: 1.0.0
 patches:
   - path: patch-hq-profile-prod.yaml
     target:

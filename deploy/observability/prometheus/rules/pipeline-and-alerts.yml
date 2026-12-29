@@ -1,0 +1,226 @@
+# Prometheus 告警规则：通知可靠性、LLM 上游、数据链路、背压与熔断韧性
+groups:
+  - name: hq-alert-reliability
+    rules:
+      - alert: DeadLetterGrowing
+        expr: increase(notify_dead_letters_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "死信增长"
+          description: "15 分钟内新增 {{ $value }} 条死信，需人工排查并重放。"
+
+      - alert: NotifyRetryBacklog
+        expr: increase(notify_retries_total[10m]) > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "notify 重试量异常"
+          description: "10 分钟重试 {{ $value }} 次，下游投递可能受阻（PostgreSQL/Redis/路由索引）。"
+
+      - alert: NotifyDispatchQueueFull
+        expr: increase(notify_dispatch_queue_full_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "notify 渠道异步发送队列满丢弃事件"
+          description: "5 分钟内异步队列满丢弃 {{ $value }} 次，检查 NOTIFY_DISPATCH_WORKERS/NOTIFY_DISPATCH_QUEUE_SIZE 与外部渠道耗时。"
+
+      - alert: NotifyChannelFailedHigh
+        expr: |
+          (
+            sum by (channel) (rate(notify_channel_failed_total[5m]))
+              /
+            clamp_min(sum by (channel) (rate(notify_channel_sent_total[5m]) + rate(notify_channel_failed_total[5m])), 0.001)
+          ) > 0.1
+          and sum by (channel) (increase(notify_channel_failed_total[5m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知渠道失败率 >10% ({{ $labels.channel }})"
+          description: "渠道 {{ $labels.channel }} 近 5 分钟失败占比 {{ $value | humanizePercentage }}，检查服务商凭据、额度与出口连通性。"
+
+      - alert: AlertOfflineBacklog
+        expr: increase(notify_alert_offline_total[30m]) > 1000
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "离线投递积压"
+          description: "30 分钟内 {{ $value }} 条投递仅落库等待补拉，确认补拉窗口与 DB 压力。"
+
+  - name: hq-llm
+    rules:
+      - alert: LlmUpstreamErrorRateHigh
+        expr: |
+          (
+            sum by (channel) (rate(llm_upstream_requests_total{result="fail"}[5m]))
+              /
+            clamp_min(sum by (channel) (rate(llm_upstream_requests_total[5m])), 0.001)
+          ) > 0.2
+          and sum by (channel) (increase(llm_upstream_requests_total{result="fail"}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 上游通道失败率 >20% ({{ $labels.channel }})"
+          description: "通道 {{ $labels.channel }} 近 5 分钟失败率 {{ $value | humanizePercentage }}，检查模型供应商可用性、限流或 API Key。"
+
+      - alert: LlmUpstreamLatencyP95High
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le, channel) (rate(llm_upstream_seconds_bucket[5m]))
+          ) > 15
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "LLM 上游 P95 延迟 >15s ({{ $labels.channel }})"
+          description: "通道 {{ $labels.channel }} 近 5 分钟 P95 延迟 {{ $value }}s，关注熔断切换与网关 90s 读超时余量。"
+
+  - name: hq-pipeline
+    rules:
+      - alert: OutboxPublishFailing
+        expr: increase(outbox_publish_failures_total[10m]) > 5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 发布失败"
+          description: "10 分钟 {{ $value }} 次发布 rule_bcast 失败，规则同步将延迟。"
+
+      - alert: OutboxDeadEvents
+        expr: increase(outbox_dead_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "outbox 事件超过重试上限"
+          description: "存在超限 FAILED 事件，需人工修复后重置状态重放。"
+
+      - alert: IngestWriteErrors
+        expr: increase(ingest_write_errors_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ClickHouse 写入失败"
+          description: "10 分钟 {{ $value }} 次写入失败，明细数据将依赖重放。"
+
+      - alert: WsStaleMessagesSurge
+        expr: increase(ws_stale_messages_total[10m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ws-gateway fencing 过滤量异常"
+          description: "10 分钟过滤 {{ $value }} 条旧实例消息，槽位租约可能频繁迁移或存在僵尸实例。"
+
+      - alert: WsAckForwardFailing
+        expr: rate(ws_acks_failed_total[5m]) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WS ACK 转发失败率过高"
+          description: "ACK 转发持续失败，投递状态将停留 PENDING/SENT，依赖补拉兜底。"
+
+      - alert: QuotePushStalled
+        expr: rate(quote_push_ws_push_messages_total[5m]) == 0 and rate(quote_push_ticks_consumed_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "quote-push 消费中但未产出 ws_push"
+          description: "消费与扇出失衡：路由索引为空或写入持续失败。"
+
+      - alert: WsConnectionsRejectedSurge
+        expr: increase(ws_connections_rejected_total[10m]) > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ws-gateway 因连接上限/摘流拒绝连接增多"
+          description: "10 分钟拒绝 {{ $value }} 个连接，检查 WS_GATEWAY_MAX_CONNS、扩容/滚动发布 drain 与重连风暴。"
+
+  - name: hq-resilience
+    rules:
+      - alert: CircuitBreakerOpen
+        expr: hq_resilience_state{breaker=~".+"} == 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖熔断器打开: {{ $labels.breaker }}"
+          description: "{{ $labels.job }} 的 {{ $labels.breaker }} 依赖连续失败已熔断（state=2=open），检查 PG/Redis/Kafka 下游与超时配置。"
+
+      - alert: CircuitBreakerHalfOpenStuck
+        expr: hq_resilience_state{breaker=~".+"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖熔断器半开状态持续: {{ $labels.breaker }}"
+          description: "{{ $labels.job }} 的 {{ $labels.breaker }} 熔断器 10 分钟未恢复 closed，检查探测调用与下游恢复情况。"
+
+      - alert: ResilienceTimeoutsHigh
+        expr: |
+          sum by (job, breaker) (rate(hq_resilience_calls_total{outcome=~"timeout|rejected"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "依赖调用超时/熔断拒绝速率高: {{ $labels.breaker }} ({{ $labels.job }})"
+          description: "近 5 分钟 {{ $labels.breaker }} 超时或熔断拒绝 {{ $value }}/s，检查下游延迟与连接池。"
+
+  - name: hq-backpressure
+    rules:
+      - alert: QuotePushQueueBacklog
+        expr: quote_push_queue_depth > 500 and deriv(quote_push_queue_depth[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "quote-push 待刷/待扇出队列深度持续升高 ({{ $labels.instance }})"
+          description: "quote_push_queue_depth 当前 {{ $value }} 且 10 分钟趋势仍在上升，检查下游 Redis/Kafka 与消费滞后。"
+
+      - alert: TickE2ELatencyHigh
+        expr: |
+          label_replace(
+            histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m]))),
+            "pipeline", "quote-push", "", ""
+          ) > 1500
+          or
+          label_replace(
+            histogram_quantile(0.99, sum by (le) (rate(ws_push_e2e_latency_ms_bucket[5m]))),
+            "pipeline", "ws-gateway", "", ""
+          ) > 1500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "行情端到端延迟 P99 >1500ms ({{ $labels.pipeline }})"
+          description: "{{ $labels.pipeline }} 端到端延迟 P99={{ $value }}ms（阈值 1500ms），检查行情接入、合并窗口与网络抖动。"
+
+      - alert: WsSlowConsumerDropSpike
+        expr: |
+          sum by (tier, msg_type) (increase(ws_slow_consumer_drops_total[5m])) > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "WS 慢消费者队列满丢弃突增 ({{ $labels.tier }}/{{ $labels.msg_type }})"
+          description: "5 分钟内 tier={{ $labels.tier }} msg_type={{ $labels.msg_type }} 丢弃 {{ $value }} 条，检查客户端消费速度与下行带宽。"
+
+      - alert: NotifyEndpointDegraded
+        expr: increase(notify_endpoint_degraded_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "外部 Webhook 端点连续失败降级"
+          description: "15 分钟内新增 {{ $value }} 次端点降级（连续失败触发自动熔断），检查目标 URL 可达性与签名配置。"

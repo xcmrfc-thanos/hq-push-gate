@@ -43,7 +43,7 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
         - name: web
-          image: ghcr.io/hqpush/web:0.1.0
+          image: ghcr.io/hqpush/web:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 8080, name: http }

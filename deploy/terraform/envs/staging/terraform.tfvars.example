@@ -8,6 +8,7 @@ availability_zones   = ["ap-northeast-1a", "ap-northeast-1c"]
 public_subnet_cidrs  = ["10.30.0.0/20", "10.30.16.0/20"]
 private_subnet_cidrs = ["10.30.48.0/20", "10.30.64.0/20"]
 enable_nat_gateway   = true
+multi_az_nat_gateway = false
 
 domain_name        = "staging.hqpush.example.com"
 api_domain_name    = "api.staging.hqpush.example.com"
@@ -16,6 +17,7 @@ ws_domain_name     = "ws.staging.hqpush.example.com"
 create_dns_zone    = true
 route53_zone_id    = ""
 apisix_lb_dns_name = "REPLACE_WITH_APISIX_LB_DNS_NAME"
+apisix_lb_zone_id  = "REPLACE_WITH_APISIX_LB_ZONE_ID"
 
 rds_identifier                 = "hq-pg-staging"
 rds_instance_class             = "db.t4g.medium"

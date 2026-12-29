@@ -9,6 +9,7 @@ availability_zones   = ["ap-northeast-1a", "ap-northeast-1c", "ap-northeast-1d"]
 public_subnet_cidrs  = ["10.20.0.0/20", "10.20.16.0/20", "10.20.32.0/20"]
 private_subnet_cidrs = ["10.20.48.0/20", "10.20.64.0/20", "10.20.80.0/20"]
 enable_nat_gateway   = true
+multi_az_nat_gateway = true
 
 # DNS（占位域名替换为真实域名；records 由 APISIX LoadBalancer DNS 驱动）
 domain_name        = "hqpush.example.com"
@@ -18,6 +19,7 @@ ws_domain_name     = "ws.hqpush.example.com"
 create_dns_zone    = true
 route53_zone_id    = ""
 apisix_lb_dns_name = "REPLACE_WITH_APISIX_LB_DNS_NAME"
+apisix_lb_zone_id  = "REPLACE_WITH_APISIX_LB_ZONE_ID"
 
 # RDS PostgreSQL 18（确认目标区域支持对应 engine_version/family；multi_az 生产必须 true）
 rds_identifier                 = "hq-pg-prod"

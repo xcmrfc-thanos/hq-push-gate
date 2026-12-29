@@ -1,0 +1,103 @@
+# APISIX 路由：AI 选股（/api/v1/ai/*）与前端 RUM 匿名上报（/api/v1/rum）
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: ai-query
+  namespace: ns-ai
+spec:
+  http:
+    - name: ai-query-api
+      match: { paths: ["/api/v1/ai/*"] }
+      backends:
+        - serviceName: ai-query
+          servicePort: 23041
+      authentication:
+        enable: true
+        type: jwtAuth
+        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
+      plugins:
+        # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约）
+        - name: serverless-post-function
+          enable: true
+          config:
+            functions:
+              - |
+                return function(conf, ctx)
+                  local spoof = { "X-User-Id", "X-User-ID", "X-Authenticated-User", "X-Auth-User", "X-Forwarded-User", "X-Uid" }
+                  for _, h in ipairs(spoof) do ngx.req.clear_header(h) end
+                  local token
+                  local auth = ngx.var.http_authorization
+                  if auth and auth ~= "" then
+                    token = auth:match("^[Bb]earer%s+(.+)$") or auth
+                  end
+                  if not token then
+                    local args = ngx.req.get_uri_args()
+                    if args and type(args.jwt) == "string" then token = args.jwt end
+                  end
+                  if not token then
+                    local cookie = ngx.var.cookie_jwt
+                    if cookie and cookie ~= "" then token = cookie end
+                  end
+                  if not token then return end
+                  local _, dot = token:find("%.", 1, true)
+                  if not dot then return end
+                  local rest = token:sub(dot + 1)
+                  local dot2 = rest:find("%.", 1, true)
+                  local b64 = (dot2 and rest:sub(1, dot2 - 1) or rest):gsub("%-", "+"):gsub("_", "/")
+                  local rem = #b64 % 4
+                  if rem > 0 then b64 = b64 .. string.rep("=", 4 - rem) end
+                  local payload = ngx.decode_base64(b64)
+                  if not payload then return end
+                  local obj = require("cjson.safe").decode(payload)
+                  if type(obj) ~= "table" then return end
+                  if obj.typ ~= "access" then
+                    ngx.header["Content-Type"] = "application/json"
+                    ngx.status = 401
+                    ngx.say('{"code":40101,"msg":"access token required"}')
+                    return ngx.exit(401)
+                  end
+                  local uid = obj.uid or obj.sub
+                  if type(uid) ~= "string" or #uid < 8 or #uid > 64 or not uid:match("^[0-9a-fA-F%-]+$") then return end
+                  ngx.req.set_header("X-User-Id", uid)
+                end
+        - name: limit-count
+          enable: true
+          config:
+            count: 30
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: rum-collector
+  namespace: ns-infra
+spec:
+  http:
+    - name: rum-collector
+      match: { paths: ["/api/v1/rum"] }
+      backends:
+        - serviceName: rum-collector
+          servicePort: 23043
+      plugins:
+        - name: limit-count
+          enable: true
+          config:
+            count: 120
+            time_window: 60
+            rejected_code: 429
+            key: remote_addr
+            policy: redis
+            redis_host: redis-hq-master.ns-infra.svc
+            redis_port: 6379
+            redis_database: 0
+            redis_timeout: 1000
+            allow_degradation: true

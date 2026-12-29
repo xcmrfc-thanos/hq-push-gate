@@ -1,5 +1,5 @@
 # Web 镜像（pc-web + h5，同一个 Caddy 托管；admin 仅内网 dev 运行，不进镜像）
-# 构建上下文 = 仓库根：docker build -f deploy/docker/web.Dockerfile -t hqpush/web:0.1.0 .
+# 构建上下文 = 仓库根：docker build -f deploy/docker/web.Dockerfile -t hqpush/web:1.0.0 .
 FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS deps
 WORKDIR /build
 COPY web/package.json web/package-lock.json ./
@@ -24,6 +24,7 @@ ARG CADDY_GRACE_PERIOD=5s
 ENV CADDY_SHUTDOWN_DELAY=${CADDY_SHUTDOWN_DELAY} CADDY_GRACE_PERIOD=${CADDY_GRACE_PERIOD}
 COPY --from=builder /out /srv
 COPY deploy/web/Caddyfile /etc/caddy/Caddyfile
+RUN mkdir -p /data /config && chown -R 10001:10001 /data /config
 USER 10001
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1

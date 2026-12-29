@@ -44,10 +44,12 @@ spec:
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
+            runAsGroup: 10001
             fsGroup: 10001
+            seccompProfile: { type: RuntimeDefault }
           containers:
             - name: backup
-              image: ghcr.io/hqpush/db-backup:0.1.0 # 由 scripts/backup/Dockerfile 构建
+              image: ghcr.io/hqpush/db-backup:1.0.0 # 由 scripts/backup/Dockerfile 构建
               imagePullPolicy: IfNotPresent
               command: ["/bin/bash", "/app/scripts/backup.sh"]
               args: ["--mode", "full"]

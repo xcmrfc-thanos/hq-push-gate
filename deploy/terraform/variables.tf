@@ -61,9 +61,15 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_nat_gateway" {
-  description = "Create a NAT gateway for private subnet egress (images/updates)"
+  description = "Create NAT gateway(s) for private subnet egress (images/updates)"
   type        = bool
   default     = true
+}
+
+variable "multi_az_nat_gateway" {
+  description = "Create one NAT gateway per AZ for cross-AZ HA (recommended true in prod, false in staging)"
+  type        = bool
+  default     = false
 }
 
 # ---- DNS ----
@@ -105,6 +111,12 @@ variable "route53_zone_id" {
 
 variable "apisix_lb_dns_name" {
   description = "DNS name of the APISIX LoadBalancer; empty disables record creation"
+  type        = string
+  default     = ""
+}
+
+variable "apisix_lb_zone_id" {
+  description = "Route53 hosted zone ID of the APISIX AWS LoadBalancer (enables apex A Alias record for domain_name)"
   type        = string
   default     = ""
 }

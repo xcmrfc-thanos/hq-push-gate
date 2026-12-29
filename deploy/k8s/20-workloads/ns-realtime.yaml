@@ -47,7 +47,7 @@ spec:
             matchLabels: { app: hq-gateway }
       containers:
         - name: app
-          image: ghcr.io/hqpush/hq-gateway:0.1.0
+          image: ghcr.io/hqpush/hq-gateway:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23021, name: http }
@@ -56,6 +56,12 @@ spec:
           env:
             - name: HQ_GATEWAY_SOURCE
               value: "off"
+            - name: HQ_GATEWAY_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_GATEWAY_INTERNAL_TOKEN }
+            - name: HQ_GATEWAY_INGEST_TOKEN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_GATEWAY_INGEST_TOKEN }
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://otel-collector.ns-infra.svc:4317"
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -163,7 +169,7 @@ spec:
             matchLabels: { app: quote-push }
       containers:
         - name: app
-          image: ghcr.io/hqpush/quote-push:0.1.0
+          image: ghcr.io/hqpush/quote-push:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23022, name: http }

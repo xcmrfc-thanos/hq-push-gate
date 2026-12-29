@@ -1,5 +1,4 @@
-# 可选：CloudNativePG Pooler（PgBouncer）连接池（docs/13 二「连接池」/ docs/ops/terraform.md）
-# 默认不纳入 40-stateful/kustomization.yaml，由集成发布时确认后加入 resources。
+# CloudNativePG Pooler（PgBouncer）连接池（已纳入 40-stateful/kustomization.yaml）
 # 前置：CNPG Operator >= 1.20（Pooler CRD 已含于 cnpg-1.26.0 清单）；pg-hq 集群已就绪。
 # 连接预算（初始）：notify 20 + outbox 10 + ai-query 5 + biz Hikari 10 ≈ 45；pooler 提供
 # pg-hq-pooler.ns-infra.svc:5432 (type=rw, transaction pooling)，target PG max_connections=300。

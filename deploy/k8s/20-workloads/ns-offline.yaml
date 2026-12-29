@@ -40,13 +40,16 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/hqpush/ingest-worker:0.1.0
+          image: ghcr.io/hqpush/ingest-worker:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23027, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
           env:
+            - name: INGEST_CLICKHOUSE_DSN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: INGEST_CLICKHOUSE_DSN }
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://otel-collector.ns-infra.svc:4317"
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -73,6 +76,16 @@ spec:
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingest-worker
+  namespace: ns-offline
+spec:
+  selector: { app: ingest-worker }
+  ports:
+    - { port: 23027, targetPort: 23027, name: http }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -124,13 +137,19 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/hqpush/outbox-publisher:0.1.0
+          image: ghcr.io/hqpush/outbox-publisher:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23025, name: http }
           envFrom:
             - configMapRef: { name: infra-endpoints }
           env:
+            - name: OUTBOX_PUB_PG_DSN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: OUTBOX_PUB_PG_DSN }
+            - name: HQ_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_INTERNAL_TOKEN }
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://otel-collector.ns-infra.svc:4317"
             - name: OTEL_EXPORTER_OTLP_PROTOCOL
@@ -157,6 +176,16 @@ spec:
             - { name: tmp, mountPath: /tmp }
       volumes:
         - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: outbox-publisher
+  namespace: ns-offline
+spec:
+  selector: { app: outbox-publisher }
+  ports:
+    - { port: 23025, targetPort: 23025, name: http }
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget

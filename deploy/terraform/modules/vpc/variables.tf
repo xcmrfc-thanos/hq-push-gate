@@ -24,9 +24,15 @@ variable "private_subnet_cidrs" {
 }
 
 variable "enable_nat_gateway" {
-  description = "Create NAT gateway for private subnet egress"
+  description = "Create NAT gateway(s) for private subnet egress"
   type        = bool
   default     = true
+}
+
+variable "multi_az_nat_gateway" {
+  description = "Create one NAT gateway per AZ (true for HA in prod, false for single shared NAT)"
+  type        = bool
+  default     = false
 }
 
 variable "tags" {

@@ -56,7 +56,7 @@ spec:
             matchLabels: { app: ws-gateway }
       containers:
         - name: app
-          image: ghcr.io/hqpush/ws-gateway:0.1.0
+          image: ghcr.io/hqpush/ws-gateway:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23024, name: ws }
@@ -66,10 +66,13 @@ spec:
           env:
             - name: WS_GATEWAY_INTERNAL_TOKEN
               valueFrom:
-                secretKeyRef: { name: app-secrets, key: INTERNAL_TOKEN }
+                secretKeyRef: { name: app-secrets, key: WS_GATEWAY_INTERNAL_TOKEN }
             - name: WS_GATEWAY_JWT_SECRET
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: WS_GATEWAY_JWT_SECRET }
+            - name: HQ_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_INTERNAL_TOKEN }
             # 连接上限/keepalive/优雅排空（runtime docs/ops/ws-gateway-capacity.md；
             # 50000 连接×15~25KB≈0.75~1.25GiB，适配 2Gi limit；HPA 阈值 20000 < MAX_CONNS；
             # terminationGracePeriodSeconds 60s >= DRAIN_GRACE+5s；nofile/sysctl 见 docs/ops/apisix-gateway.md §7）
@@ -99,7 +102,7 @@ spec:
             preStop:
               exec: { command: ["sleep", "5"] } # 停止接收新租约，应用 SIGTERM drain 收尾
           resources:
-            # B24：按 docs/02 §6.2-B 内存预算上调（512Mi 连用户态连接状态都不足）
+            # 按连接态内存预算（50k 连接 ≈ 1GiB）配置 1Gi/2Gi
             requests: { cpu: "1", memory: 1Gi }
             limits: { cpu: "2", memory: 2Gi }
           securityContext:
@@ -196,7 +199,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/hqpush/notify:0.1.0
+          image: ghcr.io/hqpush/notify:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23023, name: http }
@@ -205,7 +208,16 @@ spec:
           env:
             - name: NOTIFY_INTERNAL_TOKEN
               valueFrom:
-                secretKeyRef: { name: app-secrets, key: INTERNAL_TOKEN }
+                secretKeyRef: { name: app-secrets, key: NOTIFY_INTERNAL_TOKEN }
+            - name: NOTIFY_HOOK_SECRET
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: NOTIFY_HOOK_SECRET }
+            - name: NOTIFY_PG_DSN
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: NOTIFY_PG_DSN }
+            - name: HQ_MASTER_KEYS
+              valueFrom:
+                secretKeyRef: { name: app-secrets, key: HQ_MASTER_KEYS }
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: "http://otel-collector.ns-infra.svc:4317"
             - name: OTEL_EXPORTER_OTLP_PROTOCOL

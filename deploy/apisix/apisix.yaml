@@ -1,18 +1,10 @@
-# APISIX 路由 / 消费者 / TLS 定义（standalone yaml，改动后重启容器生效）
+# APISIX 路由 / 消费者 / 上游 / TLS 定义（standalone yaml，改动后重启容器生效）
 #
-# 边界口径（docs/07 §5.3 冻结）：
+# 边界口径：
 #   - 公网 TLS 在 APISIX 终止；边缘做基础 JWT 校验（与 biz-service/ws-gateway 共用 HS256 密钥）
-#   - ws-gateway 在 Upgrade 阶段仍做业务复核（短期 token + 用户/标的授权），网关校验不是替代
-#   - 内部 API（/internal/*）不创建公网路由，网关显式 403；notify(8083) 本身不在网关后
-#
-# 网关加固（docs/ops/apisix-gateway.md）：
-#   - 所有业务 upstream 启用主动/被动健康检查（http_path=/healthz）、connect/send/read 超时与有限重试；
-#     非幂等/防重放路由（auth-public、open-api、ai-query、ws、notify hooks）retries=0，避免重复提交；
-#   - limit-count 使用 policy: redis（共享计数，多副本不再按节点放大额度）；开发环境 Redis 地址为
-#     compose 服务名 `redis`，K8s 集群为 `redis-hq-master.ns-infra.svc`（见 deploy/k8s/50-edge/apisix-routes.yaml）；
-#     Redis 开启认证时由部署流水线注入 redis_password（禁止入库），allow_degradation=true 保证 Redis 短暂
-#     不可用时网关降级放行而不是全站 503。
-#   - ws 路由 limit-conn 为单节点连接计数（APISIX 连接级限制不支持共享），单实例连接上限由 ws-gateway 自身上限兜底。
+#   - ws-gateway 在 Upgrade 阶段执行一次性票据（TicketAuth GETDEL）与 JWT 复核
+#   - 内部 API（/internal/*，除 /internal/hooks/*）与运维管理面（/api/v1/admin/*）显式 403
+#   - 被动健康检查仅将 5xx 判为上游不健康，禁止将 429 纳入（避免限流误摘除健康节点）
 
 consumers:
   - username: hqweb
@@ -20,199 +12,191 @@ consumers:
       jwt-auth:
         key: hqweb-key
         # 与 biz-service TokenService 的开发密钥对齐：dev-jwt-secret 右填充 '0' 至 32 字节（HS256 要求 256 位）。
-        # 生产通过部署流水线注入真实密钥，禁止提交。
         secret: "dev-jwt-secret000000000000000000"
         algorithm: HS256
 
-routes:
-  # 匹配优先级（APISIX radixtree）：精确 uri > 更深的前缀 uri；同 uri 才比 priority。
-  # 因此下方 /api/v1/auth/*、/api/v1/ai/* 会先于 /api/* 命中，/* 仅兜底未匹配的路径。
+upstreams:
+  - id: biz-service-noretry
+    name: biz-service-noretry
+    type: roundrobin
+    nodes: { "host.docker.internal:23026": 1 }
+    timeout: { connect: 3, send: 15, read: 30 }
+    retries: 0
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 2, successes: 2 }, unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
 
-  # ---- 匿名认证接口：登录/注册/换发必须免 JWT（否则会被 /api/* 的 jwt-auth 拦截，走网关无法登录）----
-  # 更严的 IP 限流防撞库；retries=0 避免登录失败重试被放大
+  - id: biz-service
+    name: biz-service
+    type: roundrobin
+    nodes: { "host.docker.internal:23026": 1 }
+    timeout: { connect: 3, send: 30, read: 60 }
+    retries: 1
+    retry_timeout: 2
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 2, successes: 2 }, unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: ai-query
+    name: ai-query
+    type: roundrobin
+    nodes: { "host.docker.internal:23041": 1 }
+    timeout: { connect: 3, send: 30, read: 90 }
+    retries: 0
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 2, successes: 2 }, unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: rum-collector
+    name: rum-collector
+    type: roundrobin
+    nodes: { "host.docker.internal:23043": 1 }
+    timeout: { connect: 2, send: 5, read: 10 }
+    retries: 1
+    retry_timeout: 1
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 1, healthy: { interval: 5, successes: 2 }, unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 204], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: ws-gateway
+    name: ws-gateway
+    type: roundrobin
+    nodes: { "host.docker.internal:23024": 1 }
+    timeout: { connect: 3, send: 3600, read: 3600 }
+    retries: 0
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 5, successes: 2 }, unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [101, 200], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: notify
+    name: notify
+    type: roundrobin
+    nodes: { "host.docker.internal:23023": 1 }
+    timeout: { connect: 3, send: 10, read: 30 }
+    retries: 0
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 2, successes: 2 }, unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 201, 204], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: status-page
+    name: status-page
+    type: roundrobin
+    nodes: { "host.docker.internal:23040": 1 }
+    timeout: { connect: 2, send: 5, read: 10 }
+    retries: 1
+    retry_timeout: 1
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 1, healthy: { interval: 5, successes: 2 }, unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+
+  - id: web
+    name: web
+    type: roundrobin
+    nodes: { "web:8080": 1 }
+    timeout: { connect: 2, send: 5, read: 10 }
+    retries: 1
+    retry_timeout: 1
+    checks:
+      active: { type: http, http_path: /healthz, timeout: 1, healthy: { interval: 5, successes: 2 }, unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
+      passive: { healthy: { http_statuses: [200, 204, 206, 304], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
+
+  - id: blackhole
+    name: blackhole
+    type: roundrobin
+    nodes: { "127.0.0.1:1": 1 }
+
+plugin_configs:
+  - id: limit-20
+    plugins:
+      limit-count: { count: 20, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
+
+  - id: limit-60
+    plugins:
+      limit-count: { count: 60, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
+
+  - id: limit-120
+    plugins:
+      limit-count: { count: 120, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
+
+  - id: jwt-limit-20
+    plugins:
+      jwt-auth: { header: Authorization, query: jwt, cookie: jwt, hide_credentials: false }
+      limit-count: { count: 20, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
+
+  - id: jwt-limit-120
+    plugins:
+      jwt-auth: { header: Authorization, query: jwt, cookie: jwt, hide_credentials: false }
+      limit-count: { count: 120, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
+
+  - id: deny-403
+    plugins:
+      fault-injection: { abort: { http_status: 403, body: "forbidden" } }
+
+routes:
+  # ---- 匿名认证接口（登录/注册/换发，retries=0）----
   - uri: /api/v1/auth/*
     name: auth-public
-    upstream:
-      nodes:
-        "biz-service:23026": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 15, read: 30 }
-      retries: 0
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      limit-count:
-        count: 20
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+    upstream_id: biz-service-noretry
+    plugin_config_id: limit-20
 
-  - uri: /api/v1/auth/ws-token
-    name: auth-ws-token
-    upstream:
-      nodes:
-        "biz-service:23026": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 10, read: 20 }
-      retries: 1
-      retry_timeout: 2
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      jwt-auth:
-        header: Authorization
-        query: jwt
-        cookie: jwt
-        hide_credentials: false
-      limit-count:
-        count: 20
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+  # ---- 需鉴权认证端点：一次性 WS 票据换发与登出（精确路径优先于 /api/v1/auth/*）----
+  - uri: /api/v1/auth/ws-ticket
+    name: auth-ws-ticket
+    methods: ["POST"]
+    upstream_id: biz-service-noretry
+    plugin_config_id: jwt-limit-20
 
-  # ---- 运维管理面：严禁经公网暴露，显式 403（P0-1 收口，仅内网直连或内网网关访问）----
+  - uri: /api/v1/auth/logout
+    name: auth-logout
+    methods: ["POST"]
+    upstream_id: biz-service-noretry
+    plugin_config_id: jwt-limit-20
+
+  # ---- 运维管理面：公网显式 403 ----
   - uris: ["/api/v1/admin", "/api/v1/admin/*"]
     name: admin-deny
-    upstream:
-      nodes:
-        "127.0.0.1:1": 1
-    plugins:
-      fault-injection:
-        abort:
-          http_status: 403
-          body: "forbidden"
+    upstream_id: blackhole
+    plugin_config_id: deny-403
 
-  # ---- 开放平台 /open/v1/*：AK/SK 防重放签名由 biz-service 校验，边缘仅做 IP 限流（docs/11 §4 & docs/14 P1-4）----
-  # 防重放签名要求请求不可重放，retries=0
+  # ---- 开放平台 /open/v1/*：AK/SK 防重放签名由 biz-service 校验，retries=0 ----
   - uri: /open/v1/*
     name: open-api
-    upstream:
-      nodes:
-        "biz-service:23026": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 15, read: 30 }
-      retries: 0
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      limit-count:
-        count: 120
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+    upstream_id: biz-service-noretry
+    plugin_config_id: limit-120
 
-  # ---- AI 选股：浏览器请求 /api/v1/ai/*（与 vite dev 代理同口径），比 /api/* 更深的前缀优先命中，转 ai-query ----
-  # LLM 调用耗时长且非幂等：read 90s、retries=0，避免重复计费
+  # ---- AI 选股：/api/v1/ai/*（JWT + 剥离客户端伪造头注入可信 X-User-Id + retries=0）----
   - uri: /api/v1/ai/*
     name: ai-query-api
-    upstream:
-      nodes:
-        "host.docker.internal:23041": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 30, read: 90 }
-      retries: 0
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
+    upstream_id: ai-query
     plugins:
-      jwt-auth:
-        header: Authorization
-        query: jwt
-        cookie: jwt
-        hide_credentials: false
-      # X-User-Id 防伪造：剥离客户端值并从已验证 JWT 注入 uid（LLM 按用户配额契约 docs/ops/apisix-gateway.md §5）
+      jwt-auth: { header: Authorization, query: jwt, cookie: jwt, hide_credentials: false }
       serverless-post-function:
         functions:
           - |
             return function(conf, ctx)
-              -- 剥离客户端伪造头（大小写不敏感），只允许网关注入可信 uid
               local spoof = { "X-User-Id", "X-User-ID", "X-Authenticated-User", "X-Auth-User", "X-Forwarded-User", "X-Uid" }
-              for _, h in ipairs(spoof) do
-                ngx.req.clear_header(h)
-              end
-              -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
+              for _, h in ipairs(spoof) do ngx.req.clear_header(h) end
               local token
               local auth = ngx.var.http_authorization
-              if auth and auth ~= "" then
-                token = auth:match("^[Bb]earer%s+(.+)$")
-                if not token then
-                  token = auth
-                end
-              end
+              if auth and auth ~= "" then token = auth:match("^[Bb]earer%s+(.+)$") or auth end
               if not token then
                 local args = ngx.req.get_uri_args()
-                if args and type(args.jwt) == "string" then
-                  token = args.jwt
-                end
+                if args and type(args.jwt) == "string" then token = args.jwt end
               end
               if not token then
                 local cookie = ngx.var.cookie_jwt
-                if cookie and cookie ~= "" then
-                  token = cookie
-                end
+                if cookie and cookie ~= "" then token = cookie end
               end
               if not token then return end
               local _, dot = token:find("%.", 1, true)
               if not dot then return end
               local rest = token:sub(dot + 1)
               local dot2 = rest:find("%.", 1, true)
-              local payload_b64 = dot2 and rest:sub(1, dot2 - 1) or rest
-              local b64 = payload_b64:gsub("%-", "+"):gsub("_", "/")
+              local b64 = (dot2 and rest:sub(1, dot2 - 1) or rest):gsub("%-", "+"):gsub("_", "/")
               local rem = #b64 % 4
               if rem > 0 then b64 = b64 .. string.rep("=", 4 - rem) end
               local payload = ngx.decode_base64(b64)
               if not payload then return end
-              local cjson = require("cjson.safe")
-              local obj = cjson.decode(payload)
+              local obj = require("cjson.safe").decode(payload)
               if type(obj) ~= "table" then return end
               if obj.typ ~= "access" then
                 ngx.header["Content-Type"] = "application/json"
@@ -221,337 +205,55 @@ routes:
                 return ngx.exit(401)
               end
               local uid = obj.uid or obj.sub
-              if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
-              if not uid:match("^[0-9a-fA-F%-]+$") then return end
+              if type(uid) ~= "string" or #uid < 8 or #uid > 64 or not uid:match("^[0-9a-fA-F%-]+$") then return end
               ngx.req.set_header("X-User-Id", uid)
             end
-      limit-count:
-        count: 30
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+      limit-count: { count: 30, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
 
-  # ---- RUM 匿名上报：POST /api/v1/rum -> rum-collector（精确路径优先于 /api/*，不挂 JWT；CORS/OPTIONS 由服务端处理）----
+  # ---- RUM 匿名上报 ----
   - uri: /api/v1/rum
     name: rum-collector
-    upstream:
-      nodes:
-        "host.docker.internal:23043": 1 # Compose 环境 rum-collector 服务映射 23043；宿主机进程也可直连
-      type: roundrobin
-      timeout: { connect: 2, send: 5, read: 10 }
-      retries: 1
-      retry_timeout: 1
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 1
-          healthy: { interval: 5, successes: 2 }
-          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 204], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      limit-count:
-        count: 120
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+    upstream_id: rum-collector
+    plugin_config_id: limit-120
 
-  # ---- REST API：边缘 JWT + IP 限流（60s 窗口 120 次，超限 429）----
-  # 上游为容器网络内服务端口（业务服务统一监听 23021~23026，宿主机映射同号段）
+  # ---- REST API（边缘 JWT + Redis 共享限流）----
   - uri: /api/*
     name: rest-api
-    upstream:
-      nodes:
-        "biz-service:23026": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 30, read: 60 }
-      retries: 1
-      retry_timeout: 2
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      jwt-auth:
-        header: Authorization
-        query: jwt
-        cookie: jwt
-        hide_credentials: false
-      limit-count:
-        count: 120
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+    upstream_id: biz-service
+    plugin_config_id: jwt-limit-120
 
-  # ---- WebSocket：WSS Upgrade 代理 + 单 IP 并发连接限流 ----
-  # WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 ws-gateway（TicketAuth GETDEL -> JWTAuth），
-  # 因此本路由不挂 jwt-auth（否则会直接 401 拦截 ?token=tk_... 一次性票据）；订阅上限/帧速率由 ws-gateway 复核
+  # ---- WebSocket（鉴权收口于 ws-gateway TicketAuth/JWTAuth；边缘防刷限流）----
   - uri: /ws
     name: ws-gateway
-    upstream:
-      nodes:
-        "ws-gateway:23024": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 3600, read: 3600 } # 长连接，不能沿用短读超时
-      retries: 0 # 握手失败由客户端重连
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 5, successes: 2 }
-          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [101, 200], successes: 2 }
-          unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
+    upstream_id: ws-gateway
     enable_websocket: true
     plugins:
-      # 不挂 jwt-auth：WS 握手同时支持一次性 `tk_` 票据与 JWT，鉴权统一收口在 ws-gateway
-      # （TicketAuth GETDEL -> JWTAuth HS256+exp+typ=access 双重校验）；保留边缘防刷限流
-      limit-conn:
-        conn: 10
-        burst: 5
-        default_conn_delay: 0.1
-        key: remote_addr
-      limit-req:
-        rate: 5
-        burst: 2
-        rejected_code: 429
-        key: remote_addr
+      limit-conn: { conn: 10, burst: 5, default_conn_delay: 0.1, key: remote_addr }
+      limit-req: { rate: 5, burst: 2, rejected_code: 429, key: remote_addr }
 
-  # ---- 服务商回调 /internal/hooks/*：优先于 /internal/* 命中，由 notify 校验 X-Hook-Sign（docs/11 §4）----
-  # 回调重试由服务商驱动，网关 retries=0 防重复投递
+  # ---- 服务商回调 /internal/hooks/*（由 notify 校验 X-Hook-Sign；retries=0）----
   - uri: /internal/hooks/*
     name: notify-provider-hooks
-    upstream:
-      nodes:
-        "host.docker.internal:23023": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 10, read: 30 }
-      retries: 0
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      limit-count:
-        count: 60
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
+    upstream_id: notify
+    plugin_config_id: limit-60
 
-  # ---- 内部 API：显式拒绝，不出公网 ----
+  # ---- 内部 API：显式 403 ----
   - uris: ["/internal", "/internal/*"]
     name: internal-deny
-    upstream:
-      nodes:
-        "127.0.0.1:1": 1 # 黑洞节点（不会被命中：fault-injection 先行中断）
-    plugins:
-      fault-injection:
-        abort:
-          http_status: 403
-          body: "forbidden"
+    upstream_id: blackhole
+    plugin_config_id: deny-403
 
-  # ---- AI 筛选：公网短路径（开放平台/脚本兼容保留；Web 走上方 /api/v1/ai/*）----
-  - uri: /ai/*
-    name: ai-query
-    upstream:
-      nodes:
-        "host.docker.internal:23041": 1
-      type: roundrobin
-      timeout: { connect: 3, send: 30, read: 90 }
-      retries: 0
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 2
-          healthy: { interval: 2, successes: 2 }
-          unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }
-          unhealthy: { http_statuses: [429, 500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
-    plugins:
-      jwt-auth:
-        header: Authorization
-        query: jwt
-        cookie: jwt
-        hide_credentials: false
-      proxy-rewrite:
-        regex_uri: ["^/ai/(.*)$", "/api/v1/ai/$1"] # 公网短路径 → 服务内部路径
-      # 与 /api/v1/ai/* 同口径：剥离客户端 X-User-Id 并从已验证 JWT 注入 uid
-      serverless-post-function:
-        functions:
-          - |
-            return function(conf, ctx)
-              -- 剥离客户端伪造头（大小写不敏感），只允许网关注入可信 uid
-              local spoof = { "X-User-Id", "X-User-ID", "X-Authenticated-User", "X-Auth-User", "X-Forwarded-User", "X-Uid" }
-              for _, h in ipairs(spoof) do
-                ngx.req.clear_header(h)
-              end
-              -- token 口径与 jwt-auth 完全一致：Authorization（裸 token 亦取整串），其次 query jwt，再次 cookie jwt；严禁读取未验签查询参数
-              local token
-              local auth = ngx.var.http_authorization
-              if auth and auth ~= "" then
-                token = auth:match("^[Bb]earer%s+(.+)$")
-                if not token then
-                  token = auth
-                end
-              end
-              if not token then
-                local args = ngx.req.get_uri_args()
-                if args and type(args.jwt) == "string" then
-                  token = args.jwt
-                end
-              end
-              if not token then
-                local cookie = ngx.var.cookie_jwt
-                if cookie and cookie ~= "" then
-                  token = cookie
-                end
-              end
-              if not token then return end
-              local _, dot = token:find("%.", 1, true)
-              if not dot then return end
-              local rest = token:sub(dot + 1)
-              local dot2 = rest:find("%.", 1, true)
-              local payload_b64 = dot2 and rest:sub(1, dot2 - 1) or rest
-              local b64 = payload_b64:gsub("%-", "+"):gsub("_", "/")
-              local rem = #b64 % 4
-              if rem > 0 then b64 = b64 .. string.rep("=", 4 - rem) end
-              local payload = ngx.decode_base64(b64)
-              if not payload then return end
-              local cjson = require("cjson.safe")
-              local obj = cjson.decode(payload)
-              if type(obj) ~= "table" then return end
-              if obj.typ ~= "access" then
-                ngx.header["Content-Type"] = "application/json"
-                ngx.status = 401
-                ngx.say('{"code":40101,"msg":"access token required"}')
-                return ngx.exit(401)
-              end
-              local uid = obj.uid or obj.sub
-              if type(uid) ~= "string" or #uid < 8 or #uid > 64 then return end
-              if not uid:match("^[0-9a-fA-F%-]+$") then return end
-              ngx.req.set_header("X-User-Id", uid)
-            end
-      limit-count:
-        count: 30
-        time_window: 60
-        rejected_code: 429
-        key: remote_addr
-        policy: redis
-        redis_host: redis
-        redis_port: 6379
-        redis_database: 0
-        redis_timeout: 1000
-        allow_degradation: true
-
-  # ---- 状态页 / 维护页（匿名可达；docs/ops/status-page.md）----
-  # 单机开发时在宿主机运行 deploy/status-page 镜像并映射 23040 端口（或把 upstream 改为服务名）。
-  - uri: /status
-    name: status-page-root
-    upstream:
-      nodes:
-        "host.docker.internal:23040": 1
-      type: roundrobin
-      timeout: { connect: 2, send: 5, read: 10 }
-      retries: 1
-      retry_timeout: 1
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 1
-          healthy: { interval: 5, successes: 2 }
-          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-
-  - uri: /status/*
+  # ---- 状态页 / 维护页 ----
+  - uris: ["/status", "/status/*"]
     name: status-page
-    upstream:
-      nodes:
-        "host.docker.internal:23040": 1
-      type: roundrobin
-      timeout: { connect: 2, send: 5, read: 10 }
-      retries: 1
-      retry_timeout: 1
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 1
-          healthy: { interval: 5, successes: 2 }
-          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
+    upstream_id: status-page
 
-  # ---- Web 静态资源（pc 根路径、h5 在 /h5/；deploy/web/Caddyfile 负责 SPA 回退与缓存头）----
-  # 兜底路由：所有未被上方 API/WS 路由命中的路径都交给 web，不做 JWT（登录页需匿名可达）
+  # ---- Web 静态资源兜底 ----
   - uri: /*
     name: web
-    upstream:
-      nodes:
-        "web:8080": 1
-      type: roundrobin
-      timeout: { connect: 2, send: 5, read: 10 }
-      retries: 1
-      retry_timeout: 1
-      checks:
-        active:
-          type: http
-          http_path: /healthz
-          timeout: 1
-          healthy: { interval: 5, successes: 2 }
-          unhealthy: { interval: 2, http_failures: 3, tcp_failures: 3, timeouts: 3 }
-        passive:
-          healthy: { http_statuses: [200, 204, 206, 304], successes: 2 }
-          unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 }
+    upstream_id: web
 
-# ---- TLS：自签开发证书 ----
-# 注意：standalone 模式下 ssls.cert/key 只接受 PEM 内容字符串（schema 要求 >=128 字符），
-# 不接受文件路径；且 SNI 匹配失败会直接中断握手，不会回落到 nginx 默认证书。
-# 证书（含私钥）不入库。回填步骤：
-#   1) bash scripts/gen-dev-cert.sh    # 生成 deploy/apisix/certs/dev.crt / dev.key（CN/SAN=localhost，仅本地开发用）
-#   2) 将 dev.crt 内容粘贴到下方 cert: |，dev.key 内容粘贴到 key: |（保持 6 空格缩进）；
-#      占位符不满足 schema 的 >=128 字符校验，APISIX 启动前必须替换为真实 PEM。
-# 生产 K8s 集群经 cert-manager Certificate + ApisixTls（deploy/k8s/50-edge/cert-manager.yaml）
-# 自动签发并挂载 Secret apisix-tls-public；禁止提交真实私钥。
+# ---- TLS：自签开发证书（执行 bash scripts/gen-dev-cert.sh 后粘贴 PEM；生产由 cert-manager 签发）----
 ssls:
   - cert: |
       <paste dev.crt PEM here — run scripts/gen-dev-cert.sh>

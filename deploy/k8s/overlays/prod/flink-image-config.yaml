@@ -1,0 +1,4 @@
+# Kustomize ImageTagTransformer 扩展：使 images 字段同样改写 FlinkDeployment.spec.image
+images:
+  - path: spec/image
+    kind: FlinkDeployment

@@ -2,11 +2,60 @@
 # 主动/被动健康检查（/healthz）、connect/send/read 超时、有限重试。
 # ApisixUpstream 按「服务所在 namespace + Service 名」关联到 ApisixRoute backends。
 # 与 deploy/apisix/apisix.yaml（standalone）保持同口径：
-#   - biz-service：connect 3s / send 30s / read 60s，retries=1（边缘登录/开放平台路由在 route 层关闭重试）
+#   - biz-service-noretry：独立 Service 绑定 retries=0（auth/open-api 防重放/防重试放大）
+#   - biz-service：connect 3s / send 30s / read 60s，retries=1（一般幂等 REST 路由）
 #   - ai-query：read 90s（LLM 长耗时），retries=0（避免重复计费）
 #   - ws-gateway：read/send 3600s（长连接），retries=0
 #   - notify：回调由服务商重试，retries=0
 #   - web/status-page：短超时 + retries=1
+#   - 被动健康检查仅将 5xx 判为不健康，禁止含 429（避免限流误摘除节点）
+---
+# 专用无重试 Service：供 auth-public / auth-ws-ticket / auth-logout / open-api 绑定 retries=0 的 ApisixUpstream
+apiVersion: v1
+kind: Service
+metadata:
+  name: biz-service-noretry
+  namespace: ns-query
+spec:
+  selector: { app: biz-service }
+  ports:
+    - { port: 23026, targetPort: 23026, name: http }
+---
+apiVersion: apisix.apache.org/v2
+kind: ApisixUpstream
+metadata:
+  name: biz-service-noretry
+  namespace: ns-query
+spec:
+  loadBalancer:
+    type: roundrobin
+  timeout:
+    connect: 3s
+    send: 15s
+    read: 30s
+  retries: 0
+  healthCheck:
+    active:
+      type: http
+      httpPath: /healthz
+      timeout: 2s
+      healthy:
+        interval: 2s
+        successes: 2
+      unhealthy:
+        interval: 1s
+        httpFailures: 3
+        tcpFailures: 3
+        timeouts: 3
+    passive:
+      healthy:
+        httpStatuses: [200, 201, 204, 206]
+        successes: 2
+      unhealthy:
+        httpStatuses: [500, 502, 503, 504]
+        httpFailures: 2
+        tcpFailures: 2
+        timeouts: 2
 ---
 apiVersion: apisix.apache.org/v2
 kind: ApisixUpstream
@@ -39,7 +88,7 @@ spec:
         httpStatuses: [200, 201, 204, 206]
         successes: 2
       unhealthy:
-        httpStatuses: [429, 500, 502, 503, 504]
+        httpStatuses: [500, 502, 503, 504]
         httpFailures: 2
         tcpFailures: 2
         timeouts: 2
@@ -75,7 +124,7 @@ spec:
         httpStatuses: [200, 201, 204, 206]
         successes: 2
       unhealthy:
-        httpStatuses: [429, 500, 502, 503, 504]
+        httpStatuses: [500, 502, 503, 504]
         httpFailures: 2
         tcpFailures: 2
         timeouts: 2
@@ -148,7 +197,7 @@ spec:
         httpStatuses: [200, 201, 204]
         successes: 2
       unhealthy:
-        httpStatuses: [429, 500, 502, 503, 504]
+        httpStatuses: [500, 502, 503, 504]
         httpFailures: 2
         tcpFailures: 2
         timeouts: 2
@@ -248,7 +297,7 @@ spec:
         httpStatuses: [200, 204]
         successes: 2
       unhealthy:
-        httpStatuses: [429, 500, 502, 503, 504]
+        httpStatuses: [500, 502, 503, 504]
         httpFailures: 2
         tcpFailures: 2
         timeouts: 2

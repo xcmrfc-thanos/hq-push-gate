@@ -1,10 +1,10 @@
-# Alertmanager 路由（U1：接入告警通知；接收器按环境替换 webhook/钉钉/企业微信等）
+# Alertmanager 分级告警路由与抑制规则（通过 ConfigMap / envsubst 按环境替换接收器 URL）
 global:
   resolve_timeout: 5m
 
 route:
   receiver: default
-  group_by: [alertname, job]
+  group_by: [alertname, job, severity]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
@@ -13,15 +13,43 @@ route:
       matchers:
         - severity = "critical"
       group_wait: 10s
-      repeat_interval: 1h
+      group_interval: 2m
+      repeat_interval: 30m
+    - receiver: warning
+      matchers:
+        - severity = "warning"
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 2h
+
+inhibit_rules:
+  # 同告警/同服务下，critical 抑制 warning 与 info，避免告警风暴
+  - source_matchers:
+      - severity = "critical"
+    target_matchers:
+      - severity =~ "warning|info"
+    equal: [alertname, job, instance]
+  # 实例完全下线（ServiceDown）时，抑制同 job/instance 的低级延迟/错误类告警
+  - source_matchers:
+      - alertname = "ServiceDown"
+    target_matchers:
+      - severity =~ "warning|info"
+    equal: [job, instance]
 
 receivers:
-  - name: default
-    webhook_configs:
-      # U0 演示：指向不存在的本地接收器仅记录发送失败，不阻塞告警流程；接入时替换 URL
-      - url: "http://localhost:5001/alerts"
-        send_resolved: true
+  # 部署前通过 ConfigMap / Secret / envsubst 替换占位 Webhook URL（禁止提交真实令牌）
   - name: critical
     webhook_configs:
-      - url: "http://localhost:5001/alerts"
+      - url: "https://REPLACE_WITH_ALERT_WEBHOOK_CRITICAL"
         send_resolved: true
+        max_alerts: 20
+  - name: warning
+    webhook_configs:
+      - url: "https://REPLACE_WITH_ALERT_WEBHOOK_WARNING"
+        send_resolved: true
+        max_alerts: 50
+  - name: default
+    webhook_configs:
+      - url: "https://REPLACE_WITH_ALERT_WEBHOOK_DEFAULT"
+        send_resolved: true
+        max_alerts: 50

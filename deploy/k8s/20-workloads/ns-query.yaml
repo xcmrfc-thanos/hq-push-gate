@@ -40,7 +40,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: ghcr.io/hqpush/biz-service:0.1.0
+          image: ghcr.io/hqpush/biz-service:1.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - { containerPort: 23026, name: http }
@@ -62,6 +62,14 @@ spec:
             - name: HQ_CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: { name: app-secrets, key: HQ_CLICKHOUSE_PASSWORD }
+            - name: OTEL_SDK_DISABLED
+              value: "false"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.ns-infra.svc:4317"
+            - name: OTEL_EXPORTER_OTLP_PROTOCOL
+              value: "grpc"
+            - name: OTEL_SERVICE_NAME
+              value: "biz-service"
           readinessProbe:
             httpGet: { path: /actuator/health/readiness, port: 23026 }
             initialDelaySeconds: 15

@@ -1,4 +1,4 @@
-# OTel Collector（U0/U1 可观测栈）：接收服务/Flink 的 OTLP traces，转发 Tempo。
+# OTel Collector（可观测栈）：接收服务/Flink 的 OTLP traces，转发 Tempo。
 # 端口：4317 OTLP gRPC / 4318 OTLP HTTP；Compose 宿主机映射 23034/23035。
 receivers:
   otlp:

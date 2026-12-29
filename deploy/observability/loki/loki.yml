@@ -1,5 +1,5 @@
-# Loki 单节点日志存储（U0/U1 开发与预发观测栈；生产可替换为托管/HA 后端，接口不变）。
-# 部署：Compose `--profile obs`（loki + alloy）或 K8s `deploy/k8s/40-stateful/observability-loki.yaml`。
+# Loki 单节点日志存储（开发与预发观测栈；生产可替换为托管/HA 后端，接口不变）。
+# 部署：Compose `--profile obs`（loki + alloy）或 K8s `deploy/k8s/40-obs-local/observability-loki.yaml`。
 # 日志保留：limits_config.retention_period + compactor retention_enabled 双重生效（默认 14 天）。
 auth_enabled: false
 

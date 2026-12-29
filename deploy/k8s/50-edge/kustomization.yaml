@@ -1,7 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - apisix-routes.yaml
+  - routes/auth-rest.yaml
+  - routes/ai-rum.yaml
+  - routes/ws-hooks-web.yaml
   - apisix-upstreams.yaml
   - cert-manager.yaml
   - status-page.yaml
