@@ -12,12 +12,12 @@
 |---|---|
 | [01-overview.md](architecture/01-overview.md) | 项目定位、目标指标、业务边界与系统全景 |
 | [02-system-architecture.md](architecture/02-system-architecture.md) | 分层架构、四条主链路数据流与高可用/高性能/高并发设计 |
-| [03-data-and-contracts.md](architecture/03-data-and-contracts.md) | Protobuf、Kafka Topic、PG/CK/Doris DDL、REST API、WS 协议、事件幂等与回放 |
-| [04-capacity-and-perf.md](architecture/04-capacity-and-perf.md) | 容量模型、集群资源预算与压测实验场景 |
+| [03-data-and-contracts.md](architecture/03-data-and-contracts.md) | Protobuf、Kafka Topic、PG/CK DDL（含 90 天 `alert_event_detail`）、REST API、WS 协议、事件幂等与回放 |
+| [04-capacity-and-perf.md](architecture/04-capacity-and-perf.md) | 容量模型、集群资源预算与压测基准场景 |
 | [05-security-and-api.md](architecture/05-security-and-api.md) | 报文信封、错误码表、鉴权矩阵、AK/SK 防重放与凭据加密 |
 | [06-slo-and-baseline.md](architecture/06-slo-and-baseline.md) | SLO 基线、资源档位、投递语义与集群验收口径 |
 | [07-adr.md](architecture/07-adr.md) | ADR-001 ~ ADR-048 关键技术决策、演进边界与运行时大升级记录 |
-| [08-adr-v1-perf-scoring.md](architecture/08-adr-v1-perf-scoring.md) | ADR-049 ~ ADR-051：3 MB 内存快照与 L0 解析器、日频四维客观评分、`0001_` 迁移命名规范 |
+| [08-adr-v1-perf-scoring.md](architecture/08-adr-v1-perf-scoring.md) | ADR-049 ~ ADR-053：3 MB 内存快照、四维评分、`0001_` 迁移、Go 7→4 精简拓扑与可插拔实时计算引擎 |
 
 ---
 

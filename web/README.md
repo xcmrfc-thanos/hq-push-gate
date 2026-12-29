@@ -65,8 +65,9 @@ CI（`.github/workflows/ci.yml` 的 `web` job）依次执行 `check` → `typech
 | `/api/v1/auth/*`（登录/注册/换发） | `biz-service-noretry` | 否（20 次/分钟/IP） |
 | `POST /api/v1/auth/ws-ticket` | `biz-service-noretry` | 是（换发 60s 一次性 `tk_` 票据） |
 | `POST /api/v1/auth/logout` | `biz-service-noretry` | 是 |
+| `/api/v1/scores/*` | `ai-query` | 是（统一四维客观评分单查与批量接口） |
 | `/api/v1/ai/*` | `ai-query` | 是（网关剥离伪造头并注入可信 `X-User-Id`） |
-| `/api/v1/rum` | `rum-collector` | 否（匿名上报，120 次/分钟/IP） |
+| `/api/v1/rum` | `hq-gateway` | 否（匿名上报，SLRU+TTL 按 IP 限流，120 次/分钟/IP） |
 | `/api/*` | `biz-service` | 是 |
 | `/ws` | `ws-gateway` | 由 `ws-gateway` 统一校验（一次性 `tk_` 票据优先，兼容 JWT） |
 | `/api/v1/admin/*`、`/internal/*`（除 `/internal/hooks/*`） | — | 公网 403 |

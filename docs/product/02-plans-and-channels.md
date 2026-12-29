@@ -445,7 +445,7 @@ CREATE TABLE api_developer_config (
 | 用户表达 | 请求示例 | 生成规则 |
 |---|---|---|
 | "跌破 9.8 提醒我" | `{"type":"price_below","price":9.8}` | #2 |
-| "涨到 15 卖" | `{"type":"price_above","price":15,"once":true}` | #1 + once |
+| "涨到 15 提醒我" | `{"type":"price_above","price":15,"once":true}` | #1 + once |
 | "涨超 5% 通知" | `{"type":"pct_change","pct":5,"direction":"up"}` | #4 |
 | "60 秒拉了 2 个点" | `{"type":"spike","pct":2,"window_sec":60}` | #7 |
 | "快涨停了叫我" | `{"type":"limit_up"}` | #9 |

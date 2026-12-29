@@ -12,9 +12,9 @@
 |---|---|---|
 | 001 | 部署 | 生产底座缩容部署，不追全量生产拓扑 |
 | 018 | 部署 | 验收资源分层：dev 功能闭环 / benchmark-small / benchmark-large |
-| 002 | 存储 | CK 存明细 + Doris 查询层，两层不可互替 |
-| 016 | 存储 | Doris 3.x LTS 主选，StarRocks 为性能逃生门 |
-| 003 | 存储 | 入库独立消费任务（ingest-worker），与 Flink 解耦 |
+| 002 | 存储 | `[Superseded by ADR-052]` 早期 CK+Doris 双层设想；现移除常驻 Doris，90d `alert_event_detail` 入 CK |
+| 016 | 存储 | `[Superseded by ADR-052]` 早期 Doris 主选；现未来 BI 可经外部 Catalogs 按需挂载 |
+| 003 | 存储 | `[Superseded by ADR-052]` 早期独立入库进程；现由 `market-worker` 承担 CK 批量入库（开关隔离） |
 | 023 | 存储 | `[Superseded by ADR-043/044]` 早期单库不拆库策略（现已定型为 PG 18） |
 | 004 | 可靠性 | 规则同步：Kafka 广播为主 + Debezium 对账兜底 |
 | 019 | 可靠性 | 告警 event_id/delivery_id + alert-inbox + cursor 补拉 + ACK |
@@ -24,11 +24,11 @@
 | 027 | 可靠性 | 灾备 RPO/RTO 目标与跨 AZ 演练分期 |
 | 028 | 可靠性 | Flink checkpoint S3 外部存储 + savepoint 发布（阶段 生产化） |
 | 030 | 可靠性 | Kafka Schema 冻结 + 生产可靠性（acks/幂等 阶段 起） |
-| 009 | 实时链路 | quote-push 独立扇出服务，不进 Flink |
+| 009 | 实时链路 | `[Superseded by ADR-052]` 扇出逻辑现并入 `market-worker`（开关独立、不进 Flink） |
 | 021 | 实时链路 | 规则广播与用户投递解耦（RuleMsg 不带 user_ids） |
 | 014 | 连接层 | 百万 WS 连接：Go 连接层 + 集群化 + 分级推送 |
 | 040 | 连接层 | token 吊销语义 + WS 套餐 5min 复核（v1.0 落地） |
-| 041 | 连接层 | 掘金式订阅：kline 扇出归属 quote-push、channels 路由（v1.0） |
+| 041 | 连接层 | 掘金式订阅：kline 扇出归属 `market-worker`（原 quote-push）、channels 路由（v1.0） |
 | 022 | 安全 | 公网 TLS 在 APISIX、WS 鉴权边界在 ws-gateway |
 | 033 | 安全 | JWT claim 契约三方对齐（uid/typ/key，v1.0） |
 | 034 | 安全 | 开放面 AK/SK 签名 + WS ticket（v1.0） |
@@ -44,7 +44,7 @@
 | 007 | 网关 | 独立 APISIX 集群 |
 | 015 | 网关 | APISIX 细化（否决 Spring Cloud Gateway/自研 Go） |
 | 011 | 序列化 | 内部 Protobuf，对外 REST/WS JSON |
-| 012 | 实验 | 压测与混沌为内建能力（论文核心） |
+| 012 | 压测 | 压测与混沌为内建能力（工程核心） |
 | 017 | 选型 | 全栈技术选型冻结总表 V2.2（快照，基线以 031 为准） |
 | 031 | 选型 | 运行时与中间件版本基线（权威） |
 | 008 | 前端 | pnpm/npm monorepo 双端 + 共享 SDK |
@@ -63,22 +63,20 @@
 ## ADR-001 部署路线：生产底座缩容部署
 
 - **状态**：已采纳（解决 早期需求调研 L1388 原型路线 vs L1468 终局架构的矛盾）
-- **决策**：架构按生产级设计（Kafka+Flink+CK+Doris），部署从最小集群起步（3 broker、少量 TM），随规模加节点，不中途更换技术栈。
-- **理由**：项目目标是论文/技术体现，架构演进本身是论文内容；中途换栈（Redis Stream→Kafka）会产生不可比的实验数据。
+- **决策**：架构按生产级设计（Kafka + 实时计算引擎 + ClickHouse + PG 18 + Redis 8），部署从最小集群起步，随规模加节点，不中途更换契约与总线。
+- **理由**：保持全环境架构演进连续性与压测数据可比性；中途换栈（Redis Stream→Kafka）会导致基准指标不可比。
 - **否决方案**：Redis Stream + DuckDB 轻量原型路线——保留为**本地开发最小依赖模式**（docker-compose 单机），不作为正式架构。
 - **后果**：初期运维面大；通过 compose 一键起全链路缓解。
 
-## ADR-002 时序存储：ClickHouse 存明细 + Doris 做查询层
+## ADR-002 [Superseded by ADR-052] 早期时序存储设想：ClickHouse + Doris
 
-- **状态**：已采纳（解决 早期需求调研 单 Doris vs CK vs CK+Doris 的摇摆）
-- **决策**：tick/K线原始数据写 ClickHouse（Replicated + Distributed，扛写入）；Doris 通过外表映射 CK，承载业务查询、统计、AI 筛选；Doris 自有表仅存告警事件/统计结果。
-- **理由**：CK 写入吞吐强但 Join/并发弱；Doris 查询与 兼容 SQL 协议对业务友好。组合是量化平台生产验证过的方案，且是论文中"存储分层"的体现点。
-- **否决方案**：单 Doris（tick 高写入下压力风险）、TDengine/InfluxDB（多条件筛选弱）、DuckDB（嵌入式，无分布式）。
+- **状态**：已取代（2026-12-29，见 [ADR-052](./08-adr-v1-perf-scoring.md)）
+- **历史记录**：早期曾评估 ClickHouse 存明细、Apache Doris 做查询层；v1.0.0 精简架构已移除常驻 Doris 与原独立 Doris 迁移目录，将 90 天 `alert_event_detail` 归档迁入 ClickHouse（`migrations/clickhouse/0001_init.sql`），实时选股由 `ai-query` 3 MB 进程内快照承担（ADR-049）。未来若需跨多维表 BI 分析，可通过外部 Doris External Catalogs 挂载 ClickHouse/PG。
 
-## ADR-003 入库链路：独立消费任务，与 Flink 解耦
+## ADR-003 [Superseded by ADR-052] 入库链路：独立消费任务，与 Flink 解耦
 
-- **状态**：已采纳（解决 早期需求调研 L343/L1407/L1569 三种入库说法并存的矛盾）
-- **决策**：统一采用独立 ingest-worker 消费 Kafka 写 CK；**Flink 不直接承担入库**（Flink Sink 写 CK 仅保留为开发期简化开关）。
+- **状态**：已采纳后并入 `market-worker`（2026-12-29，见 [ADR-052](./08-adr-v1-perf-scoring.md)）
+- **决策**：入库与 Flink 保持故障域解耦；早期为独立 `ingest-worker` 进程，v1.0.0 精简后并入 `market-worker`（由 `MARKET_WORKER_ENABLE_INGEST` / `MARKET_WORKER_ENABLE_ALERT_ARCHIVE` 开关控制，高负载仍可拆角色副本）。
 - **理由**：OLAP 故障/慢写不触碰实时链路；ingest 可独立重启、可重放 Kafka 补数；预警（主业务）与入库（次业务）故障域隔离。
 - **后果**：多一个服务；换来链路隔离与可重放性。
 
@@ -93,21 +91,21 @@
 
 - **状态**：已采纳（非商业定位）
 - **决策**：历史K线用 AKShare 批量拉取灌入 CK；实时链路使用自研模拟 tick 发生器（可配置：标的数、tick 速率、脉冲模式、价格游走模型）；hq-gateway 按统一接口对接，未来可无缝替换为商业源。
-- **理由**：零版权成本；模拟源压力可编程控制，是论文压测实验的可控变量（比真实行情可复现）。
-- **后果**：论文中需声明数据为模拟；架构上行情源适配层保证替换成本最低。
+- **理由**：零版权成本；模拟源压力可编程控制，是压测基准的可控变量（比真实行情可复现）。
+- **后果**：基准报告需注明数据来源为模拟源；架构上行情源适配层保证替换成本最低。
 
 ## ADR-006 推送渠道：自建 WS 集群为核心，其余渠道适配器化
 
 - **状态**：已采纳
 - **决策**：PC/H5 双端统一走自建 ws-gateway 集群（WSS）；邮件/公众号/Webhook 实现为 notify 的可选适配器插件，默认关闭。
-- **理由**：非商业定位下公众号非必需；自建 WS 集群是论文高并发（10w~100w 连接）的核心验证对象。
+- **理由**：非商业定位下公众号非必需；自建 WS 集群是高并发（10w~100w 连接）的核心验证对象。
 - **后果**：减少外部依赖；公众号模板消息的金融类目限制问题不再相关。
 
 ## ADR-007 API 网关：独立 APISIX 集群
 
 - **状态**：已采纳
 - **决策**：部署独立 APISIX（≥2 节点）作为唯一公网入口，承担 JWT 校验、限流、WSS 透传、路由。
-- **理由**：限流/鉴权/观测是论文高并发实验的测量点；业务服务内置鉴权会使限流策略无法统一观测。
+- **理由**：限流/鉴权/观测是高并发基准的关键测量点；业务服务内置鉴权会使限流策略无法统一观测。
 - **否决方案**：原型期业务内置鉴权（损失观测点，且后期迁移成本高）。
 
 ## ADR-008 前端仓库：pnpm monorepo 双端 + 共享 SDK
@@ -117,10 +115,10 @@
 - **理由**：PC/H5 交互差异大（多栏 vs 单列、完整管理 vs 移动轻量），双应用共享 SDK 与类型，避免逻辑重复实现两遍。
 - **否决方案**：单响应式站点（推送策略、页面结构差异大，强行统一劣化两端体验）。
 
-## ADR-009 实时行情扇出：quote-push 独立服务，不进 Flink
+## ADR-009 [Superseded by ADR-052] 实时行情扇出：独立于 Flink
 
-- **状态**：已采纳（对 早期需求调研 "Flink 更新 Redis 快照"的修正）
-- **决策**：新增 quote-push（Go）服务：消费 `tick_raw`，内存维护最新价，合并窗口刷 Redis 并按 `gateway_slot` 路由到固定 `ws_push`；Flink 专注有状态计算（K线/指标/规则），仅输出 K线闭合与告警事件。
+- **状态**：已采纳后并入 `market-worker`（2026-12-29，见 [ADR-052](./08-adr-v1-perf-scoring.md)）
+- **决策**：快照扇出保持与 Flink 解耦；早期为独立 `quote-push` 进程，v1.0.0 精简后并入 `market-worker`（`MARKET_WORKER_ENABLE_PUSH` 开关隔离）。
 - **注记（2026-09-10）**：合并窗口设计初值 500ms，实现默认 **200ms**（`QUOTE_PUSH_MERGE_WINDOW` 可调，联调/smoke 实测值）；窗口只影响行情快照与扇出批量，不在告警链路上。阶段 压测按扇出效率与 Redis 写放大复评是否上调至 500ms，调整走 env/ADR 注记。
 - **理由**：快照扇出是无状态 IO 密集型工作，Go 处理更高效；行情展示流与预警计算流故障域隔离；避免 Flink 承担高频外部写。
 - **后果**：tick 被 Flink 与 quote-push 两组消费（Kafka 广播消费组，正常设计）。
@@ -139,7 +137,7 @@
 
 ## ADR-012 压测与混沌为内建能力
 
-- **状态**：已采纳（论文核心）
+- **状态**：已采纳（工程核心）
 - **决策**：模拟 tick 发生器、WS 客户端模拟器（可开 10w 连接）、批量用户/规则生成器、Chaos Mesh 故障注入全部作为平台内置模块（管理后台可控），而非外部脚本。
 - **理由**：实验可复现、可编排；"压测即服务"本身是工程亮点。
 
@@ -161,7 +159,7 @@
 - **状态**：已采纳（目标从 10w 提升到 100w 并发连接）
 - **决策**：
   1. 连接层 **Go**（实际 gorilla/websocket；"标准库 net 深度调优/gnet"为目标态可选），单实例按 20w 连接规划，百万连接目标为 6 个工作实例+2 个故障冗余实例；Netty 为备选（单机密度优先时切换，JVM/ZGC 调优成本换密度）；
-  2. **smart-socket 否决**：能力可达成，但社区规模、生产案例、论文可引用性均弱于 Netty/Go；
+  2. **smart-socket 否决**：能力可达成，但社区规模与生产案例均弱于 Netty/Go；
   3. **分级推送**：目标态为客户端可见性三级（QUOTE_FULL/QUOTE_SLOW/ALERT_ONLY，阶段+ 扩展），**现行实现为套餐权益差频**（free 10s / vip 3s，ADR-040/041）——分级削峰目标不变，维度演进为套餐档位；不做分级扇出需 40Gbps egress（不可行），分级后 ≤10Gbps；
   4. 公网 TLS 在 APISIX 终止，ws-gateway 复核 WS token；恒速准入（5w conn/s，目标态）+ 客户端抖动退避对抗重连风暴。
 - **理由**：百万连接的本质是内核 fd/内存预算 + 集群架构 + 出口带宽问题，不是语言之争（Go/Netty 均有 C1M 实战先例）；选 Go 与团队栈和既有推送服务一致。
@@ -175,7 +173,7 @@
 
 | 方案 | 内核 | 吞吐 | 否决/采纳原因 |
 |---|---|---|---|
-| **APISIX** | Nginx+LuaJIT | 10w~100w QPS/节点 | **采纳**：Nginx 级性能；插件生态全（jwt-auth/limit-req/prometheus）；etcd 热更新；Apache 顶级项目论文可引用；中文社区强 |
+| **APISIX** | Nginx+LuaJIT | 10w~100w QPS/节点 | **采纳**：Nginx 级性能；插件生态全（jwt-auth/limit-req/prometheus）；etcd 热更新；Apache 顶级项目成熟度高；中文社区强 |
 | Spring Cloud Gateway | Java/Netty | 数万 QPS/节点 | **否决**："Java 网关"是伪需求——边缘网关无业务逻辑，Java 生态优势兑现不了，吞吐低一个量级 + JVM 内存开销；且与团队"重业务用 Java"的分工原则矛盾 |
 | Kong | Nginx+Lua/Go | 同级 | 否决：能力接近，国内案例与中文资料少于 APISIX |
 | Traefik | Go | 中 | 否决：云原生路由强，但限流/鉴权插件生态弱，金融类边缘策略不够 |
@@ -184,22 +182,11 @@
 - **WSS 特殊处理**：APISIX 终止公网 TLS 并代理 HTTP Upgrade 到 ws-gateway；ws-gateway 复核 token 和业务授权，避免把 L4 透传与应用层 JWT 校验混为一谈。
 - **理由**：边缘网关选型逻辑是"成熟插件 + 性能内核 + 热配置"，不是语言站队；Java/Go 留给自研的领域网关（ws-gateway/hq-gateway），那才是语言能力有差异的地方。
 
-## ADR-016 OLAP 层：Apache Doris（主）+ ClickHouse（明细），StarRocks 为升级备选
+## ADR-016 [Superseded by ADR-052] 早期 OLAP 层设想：Apache Doris + StarRocks 备选
 
-- **状态**：已采纳（细化 ADR-002，回应 Doris 同类产品疑问）
-- **决策**：维持 **CK 存 tick/kline 明细 + Doris 外表查询层**；Doris 选 **Apache Doris 3.x LTS**；**若 S4 实验多表 Join P99 > 1s 则切换 Doris 4.1.x 或 StarRocks**（兼容 SQL 协议兼容，业务代码零改动，仅换部署）。
-- **同类对比**：
-
-| 产品 | 定位 | 判定 | 原因 |
-|---|---|---|---|
-| **Apache Doris 3.x LTS** | MPP 实时 OLAP | **主选** | 兼容 SQL 协议、Join/并发强、外表映射 CK、社区中立（Apache 顶级项目）、论文引用规范 |
-| StarRocks | Doris 同源商业开源分支 | 备选 | 向量化/多表 Join 更强、存算分离成熟；但版本节奏快、兼容 兼容 SQL 协议可平替——作为性能不达标时的逃生门 |
-| Apache Druid | 实时摄入+预聚合 | 否决 | 运维重（ZK+深存储+historical/broker 多角色）；SQL/Join 弱；更适合日志指标监控 |
-| DolphinDB | 量化一体（时序+因子+脚本） | 否决 | 量化场景契合度高，但**核心闭源商业授权**，与开源论文定位冲突 |
-| TDengine / InfluxDB | 时序库（设备监控模型） | 否决 | 多条件筛选、复杂 Join、AI 选股批量扫描弱（早期需求调研 已论证）；tag 模型不适配金融多维分析 |
-| Greenplum | 传统 MPP 数仓 | 否决 | 高频小批量实时摄入弱，适合 T+1 离线批处理 |
-
-- **职责边界**（重申）：明细写入压力给 CK（ReplacingMergeTree 去重 + 分区分片 + 物化视图预聚合）；Doris 只做查询/筛选/统计/AI 执行引擎——**两层都不可被单一产品替代**（单 CK Join/并发弱；单 Doris 高频写入明细风险）。
+- **状态**：已取代（2026-12-29，见 [ADR-052](./08-adr-v1-perf-scoring.md)）
+- **历史记录**：早期曾将 Apache Doris 3.x LTS 作为外表查询层主选、StarRocks 作为升级逃生门；v1.0.0 已收敛为 ClickHouse 单一 OLAP（含 90 天 `alert_event_detail`），不再在主仓库部署 Doris。若未来多维 BI 需求触发（见 ADR-047），可在外部按需部署 Doris 并通过 ClickHouse/PG Catalogs 零侵入接入。
+- **否决备忘**：Apache Druid（运维重、SQL/Join 弱）、DolphinDB（核心闭源商业授权，与开源定位冲突）、TDengine/InfluxDB（不适配多条件筛选）、Greenplum（高频摄入弱）。
 
 ## ADR-017 全栈技术选型冻结总表（V2.2）
 
@@ -238,7 +225,7 @@
 
 - **状态**：已采纳
 - **决策**：最终实施基线采用 Go 1.27.4、Java 21 LTS、Flink 2.3.1、Kafka 4.4.0、ClickHouse 26.8 LTS、Doris 3.x LTS、Redis 8.2、React 19.x、Node.js 24.x LTS。Flink 2.x、Doris 4.1.x、Redis 8.x 不作为首发基线，只有完成兼容矩阵、回归压测、状态恢复和 Operator 验证后，才能新增 ADR 升级。
-- **理由**：原基线中的 Go 1.22、Flink 1.18、Kafka 3.7、ClickHouse 24.x、Doris 2.1 和 React 18 对新项目偏旧；但直接追逐所有最新大版本会增加状态恢复、客户端、Operator 和前端生态风险。采用成熟运行时与保守大版本组合，兼顾维护周期、性能和论文复现性。
+- **理由**：原基线中的 Go 1.22、Flink 1.18、Kafka 3.7、ClickHouse 24.x、Doris 2.1 和 React 18 对新项目偏旧；但直接追逐所有最新大版本会增加状态恢复、客户端、Operator 和前端生态风险。采用成熟运行时与保守大版本组合，兼顾维护周期、性能与可复现性。
 - **版本规则**：镜像和构建文件固定 major.minor；安全 patch 可自动升级；任何 major/minor 升级必须先通过兼容矩阵、契约测试、基准压测和故障恢复验证。
 
 ## V2.1 冻结补充 ADR
@@ -294,8 +281,8 @@
 
 ### ADR-026 [Superseded] 业务事件采用 PostgreSQL 18 Outbox（SKIP LOCKED）
 
-- **状态**：已采纳
-- **决策**：规则、订阅等业务写入与 `outbox_event` 写入放在同一 PostgreSQL 18 事务中；outbox-publisher 以 `FOR UPDATE SKIP LOCKED` 批量取未发布事件，幂等发布到 Kafka `rule_bcast`，成功后标记已发布。Debezium 只用于对账和审计，不作为 阶段 唯一发布机制。
+- **状态**：已采纳（2026-12-29 注记：原 `outbox-publisher` 进程已并入 `notify` 内置 Outbox 中继，见 [ADR-052](./08-adr-v1-perf-scoring.md)）
+- **决策**：规则、订阅等业务写入与 `outbox_event` 写入放在同一 PostgreSQL 18 事务中；`notify` 内置 Outbox 中继以 `FOR UPDATE SKIP LOCKED` 批量认领并幂等发布至 Kafka `rule_bcast(compact)`（`USER_DATA_DELETE` 进程内处理）。
 - **注记（实现现状）**：阶段 单实例为按 id 顺序轮询发布（store.go 注释明示）；`FOR UPDATE SKIP LOCKED` 行级认领随 阶段 多实例引入。Debezium 对账 多阶段 关闭（仓库工程规范 §3.0）。
 - **理由**：避免“业务已提交但 Kafka 广播丢失”的双写不一致；Outbox 可在单库阶段落地，复杂度低于直接引入分布式事务。
 
@@ -435,7 +422,7 @@
 - **决策**：
   1. **OLTP 主库单一收敛至 PostgreSQL 18（`postgres:18-alpine` / CloudNativePG `postgresql:18`）**，全量替换早期关系型主库，不保留多库兼容抽象层；
   2. **绿地 Schema 基线**：统一收敛为 `migrations/postgres/0001_init.sql`，全面启用 `JSONB`、`BOOLEAN`、`TIMESTAMPTZ`、`UUID DEFAULT uuidv7()` 与统一 `set_updated_at()` 触发器；保留字表/列名双引号规范化（`"user"`、`"condition"`）；
-  3. **三端驱动统一**：Go（`notify`、`outbox-publisher`）切 `github.com/jackc/pgx/v5/stdlib`；Java（`biz-service`）切 `org.postgresql:postgresql`（Spring Boot 4.1.4 BOM 管理）；Python（`ai-query` 与运维脚本）切 `psycopg[binary]==3.3.10` + `psycopg-pool==3.3.4`；仅 `ingest-worker/doris_store.go` 因 Apache Doris FE 走 兼容线协议保留 `go-sql-driver/mysql`；
+  3. **三端驱动统一**：Go（`notify`）切 `github.com/jackc/pgx/v5/stdlib`；Java（`biz-service`）切 `org.postgresql:postgresql`（Spring Boot 4.1.4 BOM 管理）；Python（`ai-query` 与运维脚本）切 `psycopg[binary]==3.3.10` + `psycopg-pool==3.3.4`（注：随 [ADR-052](./08-adr-v1-perf-scoring.md) 移除 Doris 后，不再保留兼容协议驱动）；
   4. **缓存基线升级 Redis 8（`redis:8.2-alpine`）**：同步更新 Compose 与 K8s Operator CR，沿用现有 `go-redis/v9`、`spring-boot-starter-data-redis` 与 `redis-py 7.x` 客户端协议栈；
   5. **ClickHouse 保持 OLAP 宽表角色不变**（负责 tick/kline/stock_daily 实时选股与历史行情扫描），不将高频时序行情塞入 PostgreSQL。
 - **理由**：
@@ -498,19 +485,19 @@
      - **缓存**：Redis 8 只保存可过期的热状态（快照、订阅索引、租约、限流、冷却、LLM 配额等），不作为历史库或事件日志；
      - **事件日志**：Kafka 是唯一实时事件总线与可重放日志（`tick_raw`/`rule_bcast`/`alert_event`/`snapshot_kline`/`ws_push`/`notify_retry`/`dead_letter`，保留期 3d/1h/7d 见 docs/architecture/03-data-and-contracts.md §2），Kafka 不作为业务数据库；不引入 Flume 作为主链路（当前未采用）；
      - **对象存储**：S3/兼容对象存储用于 Flink checkpoint/savepoint 与 PostgreSQL 备份上传（`backup.sh`、Terraform S3 模块）；ClickHouse 冷数据归档 S3 仍为设计目标（当前 `tick_local` TTL 12 个月已落地，`kline_local` 无 TTL，冷归档待演进）；
-     - **Doris 可选分析/归档**：Doris 是可选分析/归档层（Compose profile 默认关闭，阶段 起按需启用；`ingest-worker` 可归档 `alert_event`），不进入实时告警/行情热路径；StarRocks 当前未采用。
+     - **Doris 历史备注（ADR-052）**：v1.0.0 已移除主仓库 Doris 部署与迁移，90 天 `alert_event_detail` 归档迁入 ClickHouse；未来若有独立 BI 分析诉求，可外部挂载 ClickHouse/PG Catalogs；StarRocks 当前未采用。
   2. **事件驱动热路径，不使用 DB/CDC 驱动行情与告警**：继续沿 `行情源 → hq-gateway → Kafka → Flink/quote-push/ingest-worker → alert_event/ws_push → notify/ws-gateway` 事件链路；各消费方独立消费组异步物化，行情快照写 Redis、明细写 CK、告警投递走 `alert-inbox`。Debezium CDC 仅保留为 PostgreSQL 规则变更的**对账/审计选项**（ADR-004；当前未默认部署/启用，阶段 起可选），不得作为行情/告警/规则下发的第二条实时热路径；新增数据需求优先事件日志 + 消费组，不以 CDC 替代事件总线。
   3. **事件契约与回放/幂等原则**（落地细节见 docs/architecture/03-data-and-contracts.md §9）：沿用 `event_id`（`r{rule_id}-v{version}-w{trigger_window}`）、`delivery_id`（`event_id + ":u" + user_id`）、`rule_id/version`、`trigger_ts`、`trace_id`；事件时间以行情自身时间戳为准（Tick.timestamp_ms），到达时间当前无独立契约字段（待演进）；重复/乱序/迟到由规则版本覆盖、`delivery_id` 唯一键、客户端去重、watermark/窗口丢弃与 CK 版本列共同约束；Kafka 保留窗内支持重放，但不承诺全局 exactly-once。
   4. **OceanBase（及 Oracle）评估边界——保持 PostgreSQL 18**：当前项目不做交易/资金托管，PostgreSQL 18 + CloudNativePG 主从/跨 AZ 备份已覆盖现有事务与规则数据。仅当出现**真实多地域强一致金融账本/清算需求**（真实交易/资金/清算账本、跨地域多活且要求 RPO=0 强一致，经容量与故障演练证明 PG 18/CloudNativePG 方案无法满足）时，才单独立项评估 OceanBase 并新增 ADR；Oracle 因商业授权与 ADR-043 单一 OLTP 收敛原则不引入，不保留 传统关系型库 多库兼容层。
-  5. **StarRocks / Doris 评估边界——二选一，不同时引入**：继续以 ClickHouse 作为主 OLAP（选股宽表/日频指标在 CK，不扫描原始 tick 全表）。仅当出现**复杂多表实时数仓/CDC 分析需求**（例如 6+ 张独立维度表、需要高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join；或现有 CK + 可选 Doris 双集群维护成本/查询 P99 无法满足验收线）时，先做 POC 基准（查询 P99、写入/更新、运维成本、迁移代价），在 StarRocks / Apache Doris 3.x 中**只选一个**并通过新 ADR 决策；优先单 OLAP 替代，不长期维护 CK+Doris+StarRocks 多套分析栈。**当前两者均未切换：StarRocks 未采用，Doris 仅为可选归档/分析（默认关闭）。**
-  6. **Kdb+ / DolphinDB 不采用**：两者面向量化因子/高频时序研究，Kdb+ 为商业授权、DolphinDB 核心闭源商业授权（与项目开源/论文定位冲突，ADR-016 已否决 DolphinDB），且当前没有独立的 Tick 级量化回测/因子研究流水线需求；不引入第二套时序/内存列存栈。若未来出现独立的量化研究课题，需单独立项评估开源替代与成本，不在本平台主链路内预埋。
+  5. **StarRocks / Doris 评估边界——二选一，不同时引入**：继续以 ClickHouse 作为主 OLAP（选股宽表/日频指标在 CK，不扫描原始 tick 全表）。仅当出现**复杂多表实时数仓/CDC 分析需求**（例如 6+ 张独立维度表、需要高频 Primary Key 实时 Upsert + AI 生成复杂多表 Join）时，先做 POC 基准（查询 P99、写入/更新、运维成本、迁移代价），在 StarRocks / Apache Doris 中**只选一个**并通过新 ADR 决策，优先外部 Catalogs 挂载，不长期维护多套重叠分析栈。**当前现状（ADR-052）：StarRocks 未采用，主仓库已移除 Doris 运行时与迁移目录。**
+  6. **Kdb+ / DolphinDB 不采用**：两者面向量化因子/高频时序研究，Kdb+ 为商业授权、DolphinDB 核心闭源商业授权（与项目开源定位冲突，ADR-016 已否决 DolphinDB），且当前没有独立的 Tick 级量化回测/因子研究流水线需求；不引入第二套时序/内存列存栈。若未来出现独立的量化研究需求，需单独立项评估开源替代与成本，不在本平台主链路内预埋。
   7. **明确非目标（当前不做，不预埋代码）**：
      - 不做**内存撮合引擎/订单簿（orderbook）**：项目边界明确不做交易、下单、撮合、资金托管（docs/product/01-ai-screener-and-hooks.md §1.2），也不实现 L2/逐笔委托簿；
      - 不将 **Aeron / UDP Multicast** 用于公网或客户端推送：客户端继续 WSS + ws-gateway 集群（固定 64 槽位 ws_push + 租约 fencing），公网/NAT/移动端不支持组播且无可靠性保证；告警可靠投递继续 `alert_event → alert-inbox → ws_push/补拉 ACK`；
      - 当前不引入 **SBE / FPGA / RDMA**：内部契约继续 Protobuf（ADR-011），当前无硬件直连/内核旁路/低延迟网卡环境与明确收益，引入成本与可维护性不匹配；
      - 不引入 Flume/Oracle/内存撮合/订单簿/商业行情协议适配等未验证组件作为主链路依赖。
   8. **未来低延迟内部扇出触发条件**：只有在**受控内网/同机房部署**且集群 benchmark 证明现有 `Kafka → quote-push → ws_push` 内部扇出路径的延迟/吞吐成为瓶颈（例如 benchmark-small/large 实测 P99、背压或出口带宽无法通过现有水平扩容满足验收线）时，才单独立项评估 Aeron（或 UDP Multicast）作为内部低延迟 fanout 方案；评估必须含对比压测、丢包/乱序/重传与组播网络运维方案、故障域隔离，并通过新 ADR；**永不用于公网/客户端推送**。
-- **理由**：评审中最有价值的可借鉴点是存储职责分层与事件日志驱动，而不是“把交易/量化基础设施整套搬来”。当前项目核心是行情预警/AI 选股/Hooks 订阅，规模瓶颈和一致性需求尚未达到引入 OceanBase、StarRocks 或 Aeron 的触发条件；提前引入会显著抬高运维、论文可比性和故障面，且违反既有冻结项（单 OLTP、Kafka 唯一总线、对外 WSS）。把边界和触发条件写明，既吸收原则又防止后续“为了架构而架构”。
+- **理由**：评审中最有价值的可借鉴点是存储职责分层与事件日志驱动，而不是“把交易/量化基础设施整套搬来”。当前项目核心是行情预警/AI 选股/Hooks 订阅，规模瓶颈和一致性需求尚未达到引入 OceanBase、StarRocks 或 Aeron 的触发条件；提前引入会显著抬高运维、基准可比性和故障面，且违反既有冻结项（单 OLTP、Kafka 唯一总线、对外 WSS）。把边界和触发条件写明，既吸收原则又防止后续“为了架构而架构”。
 - **后果/约束**：本 ADR 不改变任何代码、部署或契约；当前已实现能力与未采用组件需在文档中明确区分（docs/architecture/03-data-and-contracts.md §9、技术选型基线 §3.8、生产就绪基线 文末、docs/product/01-ai-screener-and-hooks.md §6）。任何触发条件成立后的引入必须先做 POC/基准与新 ADR，不得直接在生产路径切换；对象存储冷归档、受控 replay 脚本、CK-vs-实时 K 线对账、队列背压/慢消费者指标与事件排序/去重审计列入演进待办（生产就绪基线 架构演进待办）。
 
 ---
@@ -524,10 +511,10 @@
      - **Java 统一 21 LTS**：`biz-service` 升级至 **Spring Boot `4.1.4`** + `mybatis-spring-boot-starter 4.1.0` + `jjwt 0.13.0` + `spring-boot-jackson2` 兼容层 + **OTel Java Agent `2.34.0`**（SHA-256 校验落盘）；`services/flink` 升级至 **Apache Flink `2.3.1`** + `flink-connector-kafka 5.1.0-2.3` + **Java 21 LTS**（消除 17/21 混用）+ `Jackson 2.23.1` + `Log4j 2.26.1` + `protobuf 4.37.1` + `lz4-java 1.11.4`；
      - **Go / Python / Web**：Go `1.27.4` + `alpine:3.23`（含 `tzdata` 修复美股 DST）；Python `3.13-slim` + `FastAPI 0.168.4` + `Starlette 1.11.2` + `cryptography 51.0.1`；Web 保持 Node `24 LTS` + React `19` + 统一 `react-router-dom ^7.18.7`；
      - **中间件与观测栈**：PostgreSQL `18`（绿地基线 `migrations/postgres/0001_init.sql`，原生 `BOOLEAN`/`JSONB`/UUIDv7）、Redis `8.2`、Apache Kafka `4.4.0` KRaft、ClickHouse `26.8` LTS、APISIX `3.21.0`、`otel-collector-contrib:0.167.0`、`tempo:3.1.2`、`prometheus:v3.13.7` LTS、`loki:3.7.11`、`alloy:v1.23.0`、`grafana:13.4.0`。
-  2. **Flink 规则计算与容错定型**：`TickRuleJob` 采用 `ticks.keyBy(market:symbol).connect(rules.withIdleness.keyBy(market:symbol))` 的 `KeyedCoProcessFunction` 分片状态模型（取代早期 `BroadcastState`）；全流切换 `ProtoTypeSerializer` 彻底消除 Java 21 下 Kryo 反射回退；`rule_bcast` 启用 `cleanup.policy=compact` 保障无 savepoint 冷重启不丢历史活跃规则；补齐 `deploy/docker/flink.Dockerfile` 并纳入 14 镜像发布矩阵。
+  2. **Flink 规则计算与容错定型**：`TickRuleJob` 采用 `ticks.keyBy(market:symbol).connect(rules.withIdleness.keyBy(market:symbol))` 的 `KeyedCoProcessFunction` 分片状态模型（取代早期 `BroadcastState`）；全流切换 `ProtoTypeSerializer` 彻底消除 Java 21 下 Kryo 反射回退；`rule_bcast` 启用 `cleanup.policy=compact` 保障无 savepoint 冷重启不丢历史活跃规则；补齐 `deploy/docker/flink.Dockerfile` 并纳入不可变镜像发布矩阵（v1.0.0 精简后为 11 镜像，见 ADR-052）。
   3. **供应链与安全审计转正为 CI 硬门禁**：全仓 **8 个生产 Dockerfile** 全部通过 `scripts/security/verify-pins.sh` 钉不可变 `@sha256:` digest；新增 `.github/dependabot.yml` 覆盖 7 个生态；`.github/workflows/ci.yml` 的 `security` 任务（`govulncheck` / `npm audit` / `pip-audit` / `osv-scanner`）在漏洞清零后移除 `continue-on-error`，正式阻断合并；凭据统一走跨语言 `SecretBox`（AES-256-GCM）加解密。
   4. **仓库结构与文档防漂移**：采用四象限文档目录（`architecture/`、`product/`、`ops/`、`plans/`）与独立 `web/` Monorepo，移除 `GitHub Actions `，引入文档相对链接自动校验门禁（`scripts/docs/check-links.py`）。
 - **代价/约束**：K8s 集群侧 Flink Kubernetes Operator 须确认支持 `flinkVersion: v2_3`；Spring Boot 4 现阶段通过 `spring-boot-jackson2` 兼容 `jjwt-jackson` 与内部 `ObjectMapper`，待下游生态全面迁至 Jackson 3 后再移除兼容层。
 
-> 后续决策（ADR-049 ~ ADR-051：3 MB 内存快照与 L0 解析器、日频四维客观评分、`0001_` 迁移命名规范）见 [08-adr-v1-perf-scoring.md](./08-adr-v1-perf-scoring.md)。
+> 后续决策（ADR-049 ~ ADR-053：3 MB 内存快照与 L0 解析器、日频四维客观评分、`0001_` 迁移命名规范、Go 7→4 精简拓扑与去 Doris、可插拔 `go|flink` 实时计算引擎）见 [08-adr-v1-perf-scoring.md](./08-adr-v1-perf-scoring.md)。
 

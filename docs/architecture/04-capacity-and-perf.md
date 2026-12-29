@@ -1,6 +1,6 @@
 # 容量规划与性能压测方案
 
-> 项目：hq-push-gate 智析平台 | 版本：V2.1 冻结基线 | 本文档为论文实验设计的核心
+> 项目：hq-push-gate 智析平台 | 版本：V2.2（v1.0.0 精简架构版） | 生产压测与容量规划基准
 >
 > 环境和验收统一口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
 
@@ -30,7 +30,7 @@ tick 行数/年  = 速率 × 交易日秒数
 3 年累计量    ≈ 6~7 TB（热 1 年 ≈2.2TB 于 CK，TTL 12 个月滚动；更冷归档 S3）
 ```
 
-> 说明：原文"百亿/3年"对应快照级行情；逐笔级模拟可达千亿行。架构按 10^11~10^12 行设计（CK 水平分片 + 分区 + TTL + S3 归档），论文灌入规模取 100~500 亿行验证查询性能随数据量的变化。
+> 说明：原文"百亿/3年"对应快照级行情；逐笔级模拟可达千亿行。架构按 10^11~10^12 行设计（CK 水平分片 + 分区 + TTL + S3 归档），基准灌入规模取 100~500 亿行验证查询性能随数据量的变化。
 
 ### 1.3 其它容量
 
@@ -45,20 +45,19 @@ tick 行数/年  = 速率 × 交易日秒数
 | `biz-service` 连接池与调度 | Hikari `maximum-pool-size: 20`；`RadarScheduler` `FOR UPDATE SKIP LOCKED` + JDK 21 虚拟线程并发（默认 `32`）+ 5s 去重缓存 |
 | 前端首屏包优化 | Admin 7 个懒加载 Tab（首屏 chunk `957 kB → 112 kB`）；PC/H5 rAF 批处理 `upsertQuotes` + 逐行 `useQuote` 记忆化 |
 
-## 2. 集群规格（论文实验环境，10~15 台 8C16G）
+## 2. 集群规格（基准压测环境，10~15 台 8C16G）
 
 | 组件 | 规格 | 部署 |
 |---|---|---|
 | K8s master | 3×4C8G | 独立小节点（或托管） |
 | Kafka | 3 broker（8C16G 混部 ns-realtime） | RF=3 |
-| Flink | 2 JM(ha) + 4~8 TM（各 4C8G） | on K8s |
-| ClickHouse | 2 分片 × 2 副本（各 8C16G + 500G SSD） | 混部或独立 |
-| Doris | 3 FE + 3 BE | 混部 ns-query |
+| Flink（`flink` 模式） | 2 JM(ha) + 4~8 TM（各 4C8G） | on K8s（`go` 模式可省） |
+| ClickHouse | 2 分片 × 2 副本（各 8C16G + 500G SSD） | 混部或独立（含 90d `alert_event_detail`） |
 | PostgreSQL 18 | 1主2从（4C8G，CloudNativePG） | 同步/流复制 |
-| Redis Cluster | 3主3从（混部） | 每分片 4G |
+| Redis | `RedisReplication` + `RedisSentinel`（百万连接扩 3 主 3 从 Cluster） | 每分片 4G |
 | APISIX | 2×2C4G | ns-query |
 | ws-gateway | benchmark-small：按 10 万总连接配置；benchmark-large：8 个专用 8C16G 节点承载 6×4C16G 工作实例 + 2 个冗余实例，单实例按 20 万规划 | ns-push，双可用区打散 |
-| 业务服务/notify/quote-push/ingest | 各 2~4×2C4G | HPA |
+| biz-service / notify(+Outbox) / market-worker / hq-gateway(+RUM) | 各 2~4×2C4G | HPA |
 | 模拟源/压测控制器 | 2~4×4C8G | ns-offline，与被测集群资源隔离 |
 
 ## 3. 压测工具链（内建，ADR-012）
@@ -86,10 +85,10 @@ tick 行数/年  = 速率 × 交易日秒数
 | S3a 单机密度 | Go GC 调优对照（GOGC/GOMEMLIMIT） | ✅ env 可配 |
 | S3b 重连风暴 | 实例kill 注入 | ✅ 已演练（MTTR 9s 实测） |
 | S3c 长稳 / S6 全矩阵 | Chaos Mesh 原生编排、长稳环境 | ❌ 规划态（当前手动 kill 演练） |
-| S4 Doris 对比组 | Doris 启用 | ❌ 阶段 按需启用（CK 对照组现在可跑） |
+| S4 ClickHouse 查询基准 | ClickHouse `kline_local` / 宽表分区裁剪 | ✅ 已就绪（无常驻 Doris） |
 | REST 压测 | k6/wrk2 | ❌ 未引入（可用 wrk/ab 等现成工具替代） |
 
-### 3.2 实验通则（统计与记录规范，论文可复现性）
+### 3.2 基准压测通则（统计与可复现性规范）
 
 - **重复与口径**：每组 ≥3 次（S6 ≥5 次），报 P50/P95/P99 与均值±标准差，不单点采信；
 - **基线/对照**：S1 以 1w tick/s 档为基准外推点；S2 以 10w 规则档为基准档（对照 50w/100w 规则档）；
@@ -98,7 +97,7 @@ tick 行数/年  = 速率 × 交易日秒数
 - **环境快照**：每次实验归档 git commit、模拟源随机种子（tick-source 现为时间种子，GBM 固定
   种子落地后实验完全可复现）、拓扑版本（compose/K8s manifest hash）、机器规格。
 
-## 4. 实验设计（论文六组实验）
+## 4. 压测基准场景（S1 ~ S6）
 
 ### S1 吞吐实验
 
@@ -127,7 +126,7 @@ benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两�
 ### S4 查询性能实验
 
 - 变量：缓存命中率（冷/热）、数据量（10/100/500 亿行）、并发（1k→1w QPS）
-- 输出：缓存命中 P99 < 10ms 验证；Doris 分区裁剪效果（扫描行数对比）；缓存命中率-吞吐曲线
+- 输出：缓存命中 P99 < 10ms 验证；ClickHouse minmax 跳数索引与分区裁剪效果（扫描行数对比）；缓存命中率-吞吐曲线
 
 ### S5 扩展性实验
 
@@ -141,7 +140,7 @@ benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两�
 - 输出：MTTR 分布、告警丢失数（目标 0）、数据丢失数（ingest 死信计数）、客户端恢复时间线图
 - 亮点实验：**kill Flink 全部 TM** → 验证 checkpoint 恢复后规则状态完整（100w 规则版本对账一致）
 
-## 5. 实验数据呈现建议（论文）
+## 5. 基准报告图表清单
 
 | 图表 | 内容 |
 |---|---|
@@ -167,4 +166,4 @@ benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两�
 | NFR-8 | S6 | 单组件 MTTR < 5min |
 | NFR-9 | S6 | 服务端事件丢失 0，保留窗口内客户端可补拉 100% |
 | NFR-10 | S5 | 线性度 ≥ 0.7 |
-| NFR-7/11/12/13 | — | 非论文实验项，以 docs/architecture/06-slo-and-baseline.md §9 与工程验收口径为准 |
+| NFR-7/11/12/13 | — | 工程验收项，以 docs/architecture/06-slo-and-baseline.md §9 为准 |

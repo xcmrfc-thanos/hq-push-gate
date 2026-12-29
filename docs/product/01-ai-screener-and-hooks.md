@@ -27,9 +27,9 @@
 - **关键事实**：盘中实时选股查的是 **全市场 ~5,300 只标的的当前宽表**（`stock_snapshot_latest`）和 **近 1~2 年日频指标宽表**（`stock_daily_indicator`），不在选股查询中全表扫描数十亿行原始 tick。
 - **当前架构（`v1.0.0`）**：
   - OLTP 业务主库：PostgreSQL `18`（原生 `BOOLEAN` / `JSONB` / UUIDv7，基线 `migrations/postgres/0001_init.sql`）；
-  - OLAP 宽表与历史时序：ClickHouse `26.8`（基线 `migrations/clickhouse/0001_init.sql`），10~50ms 选股响应；
+  - OLAP 宽表、历史时序与 90 天告警归档：ClickHouse `26.8`（基线 `migrations/clickhouse/0001_init.sql`，含 `alert_event_detail` 90 天 TTL），10~50ms 选股响应；
   - 热状态与缓存：Redis `8.2`（K8s `RedisReplication` + `RedisSentinel`）；
-  - 可选归档层：Apache Doris（默认关闭，`migrations/doris/0001_alert_event_detail.sql` 90 天动态分区）。
+  - 无常驻 Apache Doris：主仓库已移除 Doris 运行时与迁移（ADR-052）；未来若需要跨多维表 BI 分析，可在外部按需部署 Doris 并通过 ClickHouse / PostgreSQL External Catalogs 零侵入挂载。
 - **升级逃生门**：仅当数据模型扩展至 6+ 张独立维度表且需要高频 Primary Key 实时 Upsert + AI 多表 Join 时，按 [07-adr.md](../architecture/07-adr.md)（ADR-047）在 StarRocks 与 Apache Doris 中**二选一** POC 评估后立项；不长期维护多套重叠分析栈。
 
 ---
@@ -60,7 +60,7 @@
 | **历史股性** | `behavior` | 近 120 日波动率、最大回撤、平均振幅、涨停天数与成交量稳定性，显式标记 `nature: "neutral_style_profile"`（中性风格画像，无方向含义） | `stock_daily` |
 
 - **透明可调**：默认四维等权 `25/25/25/25`，前端支持用户自定义权重实时重算综合分并展开全部子因子分位（`factors_json`）。
-- **查询接口**：`GET /api/v1/scores/{market}/{symbol}`、`POST /api/v1/scores/batch`（`biz-service`）、`GET /api/v1/ai/scores/{market}/{symbol}?days=30`（`ai-query`，含 CK `stock_daily_score` 历史曲线与内存快照兜底）。
+- **统一查询接口（`services/ai-query`）**：`GET /api/v1/scores/{market}/{symbol}?days=30`（3 MB 快照优先 + PG 回退 + CK `stock_daily_score` 历史曲线）与 `POST /api/v1/scores/batch`（最多 200 标的，快照优先 + 单次 PG `ANY` 回退）；旧 AI 前缀评分路由与 `biz-service` 重复评分接口已移除（ADR-052）。
 - **零诱导免责声明**：所有接口与 UI 卡片固定展示：“以上统计与评分仅基于公开历史与行情数据客观计算，供自行参考，不构成任何投资建议。”
 
 ### 3.3 Hooks 订阅、策略雷达与多端点引擎（`biz-service` + `rule-core` + `notify`）
@@ -73,19 +73,19 @@
 | 12 个统一模板变量 | `event_type`、`market`、`trigger_time`、`symbol`、`name`、`price`、`pct`、`title`、`detail`、`radar_name`、`count`、`symbols_text` |
 | 防轰炸与可靠性 | 用户级/端点级静默时段 DND（`quiet_hours_json`）、突发聚合窗口（`batch_window_sec` + 50 条上限 + 停机 Drain 零丢弃）、端点健康度自动降级（连续失败 ≥10 → `degraded`，成功自动恢复 `healthy`） |
 | 试跑、预览与重放 | `POST /api/v1/rules/dry-run`、批量启停 `/batch-status`、`POST /api/v1/hooks/endpoints/preview-template`、Test Ping（SSRF 校验 + 禁重定向）、策略雷达 `exit` 失败保底重试、死信重放 `scripts/ops/replay_dlq.py` |
-| 流式规则与推送 | Flink `2.3.1` `KeyedCoProcessFunction` + 滑动窗口 `SPIKE` + `ProtoTypeSerializer` + `once`/`session`/`expire_at` 闭环；`ws-gateway` 一次性 `POST /api/v1/auth/ws-ticket`、`sub_ack` 与 RTT `ping`/`pong` |
+| 流式规则与推送 | 可插拔实时计算引擎（`MARKET_WORKER_COMPUTE_MODE=go|flink`：`market-worker` Go 引擎默认用于 Compose/`dev-desktop`，Flink `2.3.1` 用于 `staging`/`prod`，共享 `valid_rule.json`/`invalid_rule.json` 夹具）；`notify` 内置 Outbox 中继；`ws-gateway` 一次性 `POST /api/v1/auth/ws-ticket`、`sub_ack` 与 RTT `ping`/`pong` |
 
 ### 3.4 前端工作台与交付门禁
 
 - **PC / H5 / Admin**：PC 端涵盖 `ScreenFilters` 可视化面板、动态指标列、8 套精选模板、CSV 导出（BOM/防公式注入）、对话撤回、K 线叠加均线与预警横线；H5 同步多轮对话与微盘摘要；`@hq/web-core` 统一共享 `watchlistStore`；Admin 覆盖渠道、LLM、Few-shot、质量报表、套餐、用户治理与指标概览。
-- **CI/CD 与镜像矩阵**：全量采用 **GitHub Actions**（`.github/workflows/ci.yml` + `.github/workflows/release.yml`），产出 **14 个不可变镜像**（含 `flink-jobs`、`rum-collector`、`db-backup`、`db-migrate`、`status-page`），8 份生产 Dockerfile 全量钉 SHA-256 digest，集成 Trivy 扫描、Syft CycloneDX SBOM 与 cosign 签名。
+- **CI/CD 与镜像矩阵**：全量采用 **GitHub Actions**（`.github/workflows/ci.yml` + `.github/workflows/release.yml`），产出 **11 个不可变镜像**（`hq-gateway`、`market-worker`、`notify`、`ws-gateway`、`ai-query`、`web`、`biz-service`、`flink-jobs`、`db-backup`、`db-migrate`、`status-page`），8 份生产 Dockerfile 全量钉 SHA-256 digest，集成 Trivy 扫描、Syft CycloneDX SBOM 与 cosign 签名。
 
 ---
 
 ## 4. 运维闭环与可观测能力
 
 - **受控回放与对账**：`scripts/ops/replay_kafka_ticks.py`（默认 dry-run、`replay-` 隔离消费组、时间窗/限速/审计）、`scripts/reconcile/kline_reconcile.py`（`1m/5m/15m/60m/1d` 多周期对账）、`scripts/ops/smoke_e2e.py`（端到端冒烟）。
-- **背压与端点健康指标**：`quote_push_queue_depth`、`quote_push_tick_e2e_latency_ms`、`ws_slow_consumer_drops_total`、`ws_push_e2e_latency_ms`、`notify_skipped_quiet_hours_total`、`notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`，告警配置见 [observability.md](../ops/observability/observability.md)。
+- **背压、RUM 与端点健康指标**：`market-worker`（保留兼容指标名 `quote_push_queue_depth`、`quote_push_tick_e2e_latency_ms` 与 `ingest_*`）、`hq-gateway`（`rum_*`）、`ws_slow_consumer_drops_total`、`ws_push_e2e_latency_ms`、`notify_skipped_quiet_hours_total`、`notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`，告警配置见 [observability.md](../ops/observability/observability.md)。
 - **W3C 全链路追踪**：跨 Go / Java / Python / Flink 统一传播标准 W3C `traceparent`。
 
 ---

@@ -29,9 +29,9 @@
 
 ## 核心能力
 
-- **🤖 AI 智能选股与四维客观评分（`services/ai-query`）**：**~3 MB 进程内全市场快照**（2s Redis 热刷 + 5m/事件 PG/CK 温刷）与 **L0 确定性解析器**（`fast_parser.py`），免引入 ES/Doris；多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 原子日配额）；支持 20 类白名单条件、16 种排序、14 项过滤、15m 频次预览缓存、多轮对话追问缓存与异步 `FewshotRepo` 飞轮；内置纯统计、零 LLM 的日频四维客观评分（基本面/资金面/消息面/历史股性中性画像，支持用户调权与透明因子分位，固定免责声明）。
-- **🪝 策略雷达与多端点 Hooks（`services/biz-service` + `services/rule-core` + `services/notify`）**：实时个股规则与全市场动态选股池雷达共享纯 Java `hq-rule-core`（`services/rule-core`）规则校验与交易日历；出站 HTTP 统一采用 JDK `21` `HttpClient`；支持自定义多端点（HMAC v2 Webhook / 飞书 / 钉钉 / 企业微信 / 邮件 / 短信）、**12 个统一模板变量**（`event_type`、`market`、`trigger_time`、`symbol`、`name`、`price`、`pct`、`title`、`detail`、`radar_name`、`count`、`symbols_text`）、DND 静默时段、突发聚合窗口、端点健康度自动降级/恢复、72h `alert-inbox` 可靠投递与 ACK 补拉、跨语言 `SecretBox`（AES-256-GCM）加密与 IPv4/IPv6 全链路 SSRF 防护。
-- **⚡ 流式计算与海量实时推送（`services/hq-gateway` + `services/flink` + `services/quote-push` + `services/ws-gateway`）**：`hq-gateway` 内置 `FailoverSource` 多源故障转移与有界 LRU 限流；Flink `2.3.1` `KeyedCoProcessFunction` 分片规则匹配（`ProtoTypeSerializer` 去 Kryo、`rule_bcast` 日志压缩、`withIdleness` 状态清理、`once` 自动回写闭环）、滑动窗口 `SPIKE` 检测与 Watermark 防乱序 1m K 线差值聚合；`quote-push` 200ms 合并刷 Redis `8.2` 快照并扇出 64 固定槽位；`ws-gateway` 64 分片 Hub + 一次性 `POST /api/v1/auth/ws-ticket` 票据 + 权益差频回源 + 租约 fencing 校验 + 优雅排空停机；K8s Redis 拓扑采用 `RedisReplication` + `RedisSentinel`。
+- **🤖 AI 智能选股与四维客观评分（`services/ai-query`）**：**~3 MB 进程内全市场快照**（2s Redis 热刷 + 5m/事件 PG/CK 温刷）与 **L0 确定性解析器**（`fast_parser.py`），免引入 ES 等重型检索引擎；多渠道 LLM 网关（加权轮询 + 熔断故障转移 + 原子日配额）；支持 20 类白名单条件、16 种排序、14 项过滤、15m 频次预览缓存、多轮对话追问缓存与异步 `FewshotRepo` 飞轮；统一承载纯统计、零 LLM 的日频四维客观评分接口（`GET /api/v1/scores/{market}/{symbol}?days=30` 与 `POST /api/v1/scores/batch`，快照优先 + PG 回退 + `SCORE_DISCLAIMER`）。
+- **🪝 策略雷达与多端点 Hooks（`services/biz-service` + `services/rule-core` + `services/notify`）**：实时个股规则与全市场动态选股池雷达共享纯 Java `hq-rule-core`（`services/rule-core`）规则校验与交易日历；出站 HTTP 统一采用 JDK `21` `HttpClient`；`notify` 内置 Outbox 中继（`USER_DATA_DELETE` 进程内处理），支持自定义多端点（HMAC v2 Webhook / 飞书 / 钉钉 / 企业微信 / 邮件 / 短信）、**12 个统一模板变量**（`event_type`、`market`、`trigger_time`、`symbol`、`name`、`price`、`pct`、`title`、`detail`、`radar_name`、`count`、`symbols_text`）、DND 静默时段、突发聚合窗口、端点健康度自动降级/恢复、72h `alert-inbox` 可靠投递与 ACK 补拉、跨语言 `SecretBox`（AES-256-GCM）加密与 IPv4/IPv6 全链路 SSRF 防护。
+- **⚡ 流式计算与海量实时推送（`services/hq-gateway` + `services/market-worker` + `services/flink` + `services/ws-gateway`）**：精简 **4 个 Go 服务**矩阵——`hq-gateway`（`:23021`）整合多源 `FailoverSource` 故障转移与 `POST /api/v1/rum`（SLRU+TTL 限流、`rum_*` 指标）；`market-worker`（`:23022`）整合 200ms 合并刷 Redis `8.2` 快照、64 槽位 `ws_push` 扇出、ClickHouse 批量入库（含 90 天 `alert_event_detail`）与**可插拔实时规则/1m K 线计算引擎**（`MARKET_WORKER_COMPUTE_MODE=go|flink`，与 Java `rule-core`/Flink 共享 `proto/fixtures/conditions/{valid,invalid}_rule.json` 夹具；Compose/`dev-desktop` 默认 `go`，`staging`/`prod` 默认 `flink`）；`flink`（`2.3.1`）以 `KeyedCoProcessFunction` + `ProtoTypeSerializer` + `rule_bcast` 日志压缩支撑大规模计算；`ws-gateway`（`:23024`）提供 64 分片 Hub、一次性 `POST /api/v1/auth/ws-ticket`、权益差频回源与租约 fencing 校验；K8s Redis 拓扑采用 `RedisReplication` + `RedisSentinel`。
 
 ---
 
@@ -51,10 +51,10 @@
 <summary>展开四条主链路速查（纯文本，终端可读）</summary>
 
 ```text
-1. 实时行情扇出：东财/sim → hq-gateway(FailoverSource) → Kafka(tick_raw) → quote-push(200ms合并) → Redis 8.2 + ws_push(64槽) → ws-gateway → PC/H5
-2. 规则预警闭环：biz-service(rule-core) → PG 18(Outbox) → outbox-publisher → Kafka(rule_bcast compact) → Flink 2.3.1(KeyedCoProcess/滑动SPIKE) → alert_event → notify(alert-inbox 72h) → ws-gateway / 多端点 Hooks
-3. AI 选股与雷达：PC/H5 → APISIX 3.21(JWT+可信X-User-Id) → ai-query(Python 3.13 + LLM熔断网关) → ClickHouse 26.8 宽表 + PG 18 → 策略雷达(biz-service) → notify 多端点 Hooks
-4. 全链路可观测：Go / Java / Python(OTLP/HTTP) / Flink / RUM → W3C traceparent → OTel Collector → Tempo + Prometheus + Loki + Alloy + Grafana
+1. 实时行情扇出：东财/sim → hq-gateway(FailoverSource + RUM) → Kafka(tick_raw) → market-worker(200ms合并 + CK批量入库) → Redis 8.2 + ws_push(64槽) → ws-gateway → PC/H5
+2. 规则预警闭环：biz-service(rule-core) → PG 18(Outbox) → notify(内置Outbox中继) → Kafka(rule_bcast compact) → market-worker(go) / Flink 2.3.1(flink) → alert_event → notify(alert-inbox 72h) → ws-gateway / 多端点 Hooks
+3. AI 选股与雷达：PC/H5 → APISIX 3.21(JWT+可信X-User-Id) → ai-query(Python 3.13 + 3MB快照 + 统一 /api/v1/scores/*) → ClickHouse 26.8 宽表 + PG 18 → 策略雷达(biz-service) → notify 多端点 Hooks
+4. 全链路可观测：Go(含 hq-gateway /api/v1/rum) / Java / Python(OTLP/HTTP) / Flink → W3C traceparent → OTel Collector → Tempo + Prometheus + Loki + Alloy + Grafana
 ```
 
 </details>
@@ -82,12 +82,10 @@ make web-dev-pc                  # 启动 PC 前端 (23031)
 ```bash
 make up                          # 启动 PG 18 / Redis 8.2 / Kafka 4.4 / ClickHouse 26.8
 make migrate-all
-make run-hq-gateway              # 23021（可配 HQ_GATEWAY_SOURCE=sim 或 eastmoney）
-make run-quote-push              # 23022
-make run-notify                  # 23023
+make run-hq-gateway              # 23021（含 POST /api/v1/rum；可配 HQ_GATEWAY_SOURCE=sim 或 eastmoney）
+make run-market-worker           # 23022（默认 MARKET_WORKER_COMPUTE_MODE=go；可选 flink）
+make run-notify                  # 23023（内置 Outbox 中继 + 多端点 Hooks）
 make run-ws-gateway              # 23024
-make run-outbox-publisher        # 23025
-make run-ingest-worker           # 23027
 (cd services/rule-core && mvn -q -DskipTests install)
 (cd services/biz-service && mvn spring-boot:run)   # 23026
 make web-install && make web-dev-pc                # 23031
@@ -111,11 +109,11 @@ make audit && bash scripts/security/verify-pins.sh # 四栈漏洞审计 + 8 份 
 
 | 目录 | 说明 |
 |---|---|
-| `services/` | 全部后端服务与流计算：`ai-query`（Python）、`rule-core` / `biz-service` / `flink`（Java）、`hq-gateway` / `quote-push` / `ws-gateway` / `notify` / `outbox-publisher` / `ingest-worker` / `rum-collector`（Go） |
+| `services/` | 全部后端服务与流计算：`ai-query`（Python，含统一 `/api/v1/scores/*`）、`rule-core` / `biz-service` / `flink`（Java）、**4 个 Go 服务** `hq-gateway`（含 RUM）/ `market-worker`（推送+CK入库+可插拔计算引擎）/ `ws-gateway` / `notify`（含 Outbox 中继） |
 | `packages/` | 纯 Go 共享基础包（`contract`、`kafkax`、`secretx`、`obs`、`resilience`、`httpx`、`configx`、`featureflags`） |
 | `web/` | 前端独立 Monorepo（`apps/{pc-web,h5,admin}` + `packages/{shared,api-client,web-core}`），详见 [web/README.md](web/README.md) |
 | `proto/` | 公共 Protobuf 消息契约、`buf*.yaml` 及 4 份跨语言条件夹具（`proto/fixtures/conditions/{valid_rule,invalid_rule,valid_query,invalid_query}.json`） |
-| `migrations/` | 绿地基线迁移（4 位零填充命名）：`migrations/postgres/0001_init.sql`（PG 18、`pg_trgm`、20 张表/UUIDv7）、`migrations/clickhouse/0001_init.sql`（minmax 跳数索引、`stock_daily_score`）、`migrations/doris/0001_alert_event_detail.sql` |
+| `migrations/` | 绿地基线迁移（4 位零填充命名）：`migrations/postgres/0001_init.sql`（PG 18、`pg_trgm`、20 张表/UUIDv7）、`migrations/clickhouse/0001_init.sql`（minmax 跳数索引、`stock_daily_score`、90 天 `alert_event_detail` 归档表） |
 | `deploy/` | 全部部署与基础设施：`docker/`、`docker-compose*.yml`、`apisix/`、`k8s/`（[README](deploy/k8s/README.md)）、`observability/`、`terraform/`（[README](deploy/terraform/README.md)）、`status-page/` |
 | `scripts/` | 运维、回填、日频指标、对账、迁移、备份恢复、供应链与安全检查、文档断链校验、动效渲染、压测与脚本回归测试（`scripts/tests/`） |
 | `docs/` | 三大活跃文档域（`architecture/`、`product/`、`ops/`）与动效资源（`assets/`），总入口见 [docs/README.md](docs/README.md) |
@@ -124,5 +122,5 @@ make audit && bash scripts/security/verify-pins.sh # 四栈漏洞审计 + 8 份 
 
 ## 免责声明与许可证
 
-- **业务边界**：仅提供行情展示、技术指标计算、条件预警、AI 条件筛选与消息触达；**不做实盘交易、买卖点推荐或资金托管**，所有输出均**不构成投资建议**。
+- **业务边界**：仅提供行情展示、技术指标计算、条件预警、AI 条件筛选与消息触达；**不做实盘交易、投资建议或资金托管**，所有输出均**不构成投资建议**。
 - **许可证**：本项目基于 [Apache-2.0](LICENSE) 协议开源，行情数据来自公开免费接口与内置模拟源。

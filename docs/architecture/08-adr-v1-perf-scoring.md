@@ -1,4 +1,4 @@
-# ADR 续篇：v1.0.0 性能架构、客观评分与迁移规范（ADR-049 ~ ADR-051）
+# ADR 续篇：v1.0.0 性能架构、客观评分、精简拓扑与可插拔计算引擎（ADR-049 ~ ADR-053）
 
 > 上接 [07-adr.md](./07-adr.md)（ADR-001 ~ ADR-048）。为保持单文档 `<= 600` 行，自 ADR-049 起在本续篇登记。
 
@@ -28,7 +28,7 @@
      - **资金面（`capital`）**：1/3/5 日主力净流入与占比、`vol_ratio_5d`、`turnover_rate` 分位（数据源 `symbol_fundflow_daily` + `stock_daily_indicator`）；
      - **消息面（`news`）**：近 7 日公告/事件分类计数（基线 `50.0`，`+6.0 / -8.0` 截断至 `[0, 100]`）并附最多 5 条原文引用（数据源 `symbol_event_daily`）；
      - **历史股性（`behavior`）**：近 120 个交易日波动率、最大回撤、平均振幅、涨停天数与成交量稳定性，显式标注 `nature: "neutral_style_profile"`（中性风格画像，不代表方向预测）；
-  2. **双存储分层落地**：历史曲线写入 ClickHouse `stock_daily_score`（3 年 TTL，按 `(market, toYYYYMM(date))` 分区）；最新快照写入 PostgreSQL `symbol_score_latest`（支撑全市场榜单排序、`GET /api/v1/scores/{market}/{symbol}`、`POST /api/v1/scores/batch` 与 `GET /api/v1/ai/scores/{market}/{symbol}?days=30`）；
+  2. **双存储分层与统一接口落地**：历史曲线写入 ClickHouse `stock_daily_score`（3 年 TTL，按 `(market, toYYYYMM(date))` 分区）；最新快照写入 PostgreSQL `symbol_score_latest`（支撑全市场榜单排序）；查询面统一收口于 `services/ai-query` 的 **`GET /api/v1/scores/{market}/{symbol}?days=30`**（3 MB 快照优先 + PG 回退 + ClickHouse 历史曲线 + `SCORE_DISCLAIMER`）与 **`POST /api/v1/scores/batch`**（最多 200 标的，快照优先 + 单次 PG `ANY` 回退 + `SCORE_DISCLAIMER`）；旧 AI 前缀评分路由与 `biz-service` 重复评分端点已移除（见 ADR-052）；
   3. **透明可调与零诱导约束**：默认等权 `25/25/25/25`，前端支持用户自定义四维权重实时重算综合分并展开全部子因子分位；全部 API 响应与 UI 卡片固定携带客观免责声明，禁止输出任何收益预测或倾向性操作指引。
 - **代价/约束**：消息面依赖规则分类统计，复杂语义理解暂不引入 LLM 打分；盘中不实时重算四维分位，仅按日频批处理更新。
 
@@ -41,8 +41,36 @@
 - **决策**：
   1. 统一全部迁移基线采用 **4 位零填充十进制前缀 + 下划线**：
      - PostgreSQL：`migrations/postgres/0001_init.sql`
-     - ClickHouse：`migrations/clickhouse/0001_init.sql`
-     - Doris（可选归档）：`migrations/doris/0001_alert_event_detail.sql`
+     - ClickHouse：`migrations/clickhouse/0001_init.sql`（含 90 天 TTL 的 `alert_event_detail` 归档表；原独立 Doris 迁移目录已随 ADR-052 移除）
   2. 后续增量迁移严格按 `0002_<desc>.sql`、`0003_<desc>.sql` 递增；`scripts/migrate/apply.sh` 与 `scripts/migrate/verify_migrations.py` 基于 4 位前缀按 base-10 严格校验并按序执行，配合 advisory lock 与 SHA-256 checksum 防篡改。
   3. 全仓文档、Makefile 与脚本禁止继续引用旧 `V1__` 路径。
 - **代价/约束**：仓库尚处于绿地基线阶段、无存量迁移历史表冲突，直接一次性收敛为 `0001_`；若未来接入已执行过 `V1__` 的历史环境，须先手工对齐 `schema_migrations` 记录后再运行新脚本。
+
+---
+
+## ADR-052：Lean v1.0.0 精简服务拓扑（Go 7→4、去 Doris、统一评分接口）
+
+- **状态**：已采纳并落地（2026-12-29；取代 ADR-002/003/009/016/026 中关于独立进程与常驻 Doris 的部署形态）
+- **背景**：v1.0.0 早期拆分的 7 个 Go 小服务（`hq-gateway`、`quote-push`、`ingest-worker`、`ws-gateway`、`notify`、`outbox-publisher`、`rum-collector`）与常驻 Apache Doris 归档层在单机/中小规模部署时引入了过多的镜像、探针、运维配置和内存开销；同时四维客观评分同时存在于 `biz-service` 与 `ai-query`，存在双份实现与契约歧义。
+- **决策**：
+  1. **Go 服务矩阵由 7 个收敛为 4 个**：
+     - `services/hq-gateway`（`:23021`，`ns-realtime`）：保留多源行情接入，并入前端 RUM 上报端点 `POST /api/v1/rum`（SLRU+TTL 按 IP 限流与 `rum_*` 指标）；
+     - `services/market-worker`（`:23022`，`ns-realtime`）：合并原 `quote-push`（Redis `snap:*` / 64 槽 `ws_push` 扇出）与 `ingest-worker`（ClickHouse `tick_local` / `kline_local` / `alert_event_detail` 批量入库），并承载可插拔实时计算引擎（见 ADR-053）；
+     - `services/ws-gateway`（`:23024`，`ns-push`）：独立保留以支撑 10w~1M WebSocket 长连接弹性扩缩容；
+     - `services/notify`（`:23023`，`ns-push`）：合并原 `outbox-publisher` 为内置 Outbox 中继（`FOR UPDATE SKIP LOCKED` 认领与发布，`USER_DATA_DELETE` 进程内处理，零额外 HTTP 跳数）；
+  2. **移除 Apache Doris 活跃部署与原独立 Doris 迁移目录**：将 90 天保留期的 `alert_event_detail` 归档表迁入 `migrations/clickhouse/0001_init.sql`（`ReplacingMergeTree(ingest_version)`，按月分区 + `90 DAY DELETE` TTL）；未来若确需跨多维表 BI 分析，可在外部按需部署 Doris 并通过 ClickHouse / PostgreSQL External Catalogs 零侵入挂载，不再于主仓库维护 Doris 迁移与运行时；
+  3. **统一单一评分 API 至 `services/ai-query`**：收敛为 `GET /api/v1/scores/{market}/{symbol}?days=30` 与 `POST /api/v1/scores/batch`（最多 200 标的），默认优先读取 3 MB 进程内快照，未命中回退 PG `symbol_score_latest`，单查叠加 ClickHouse `stock_daily_score` 历史曲线，全部响应固定附带 `SCORE_DISCLAIMER`；彻底删除旧 AI 前缀评分路由与 `biz-service` 重复评分接口；
+  4. **发布矩阵同步瘦身**：不可变发布镜像由 14 个收敛为 **11 个**（8 份生产 Dockerfile 继续全量钉不可变 `@sha256:` digest）。
+- **代价/约束**：`market-worker` 同时承载推送与批量落库（通过 `MARKET_WORKER_ENABLE_PUSH` / `MARKET_WORKER_ENABLE_INGEST` / `MARKET_WORKER_ENABLE_ALERT_ARCHIVE` 开关保持独立启停能力，高负载生产环境仍可按角色拆分 Deployment 副本）；`quote_push_*` 与 `ingest_*` Prometheus 指标名原样保留以兼容现有监控面板与告警规则。
+
+---
+
+## ADR-053：可插拔实时计算引擎（`MARKET_WORKER_COMPUTE_MODE=go|flink`）
+
+- **状态**：已采纳并落地（2026-12-29）
+- **背景**：中小规模与本地桌面开发（Compose、`dev-desktop`）场景下，启动 Apache Flink JobManager/TaskManager + RocksDB 集群的资源门槛偏高；而大规模生产场景（`staging`/`prod`、高规则量与 100K tick/s 吞吐）仍需要 Flink `2.3.1` 的分布式状态恢复、Checkpoint/Savepoint 与水平扩容能力。
+- **决策**：
+  1. 在 `services/market-worker/internal/engine/` 实现轻量级 **Go 实时规则匹配与 1m K 线聚合引擎**，通过环境变量 `MARKET_WORKER_COMPUTE_MODE=go|flink` 在启动期切换（`flink` 为代码默认缺省值，Compose 与 `dev-desktop` overlay 显式设为 `go`，`staging`/`prod` 保持 `flink`）；
+  2. **冻结契约与单一事实源共享**：Go 引擎与 Java `rule-core`/Flink 消费完全相同的 Kafka Topic 与 Protobuf 消息（`tick_raw`、`rule_bcast`、`alert_event`、`snapshot_kline`），并共同通过 `proto/fixtures/conditions/{valid,invalid}_rule.json` 跨语言条件夹具测试，确保规则解析、边界判定、`once`/`expire_at`/`session`、`SPIKE` 滑动窗口与 1m K 线差值聚合语义严格一致；
+  3. **零停机平滑扩容**：从小规模 `go` 模式升级至大规模 `flink` 模式时，只需拉起 Flink 作业并将 `MARKET_WORKER_COMPUTE_MODE` 切为 `flink`，业务服务、Kafka 契约、前端与下游 `notify`/`ws-gateway` 零改动。
+- **代价/约束**：`go` 模式面向单机与轻量部署，不提供 RocksDB 跨节点状态分片与 Savepoint 回滚；当规则量、tick 速率或高可用状态恢复要求超出单实例能力时，必须切换至 `flink` 模式运行。

@@ -152,7 +152,7 @@
       <rect x="232" y="172" width="184" height="68" rx="14" fill="url(#cardGlass)" stroke="#38BDF8" stroke-opacity="0.52"/>
       <rect x="232" y="172" width="184" height="3.5" rx="1.75" fill="url(#gCyan)"/>
       <text x="324" y="201" text-anchor="middle" font-size="14" font-weight="700" fill="#F8FAFC">hq-gateway</text>
-      <text x="324" y="223" text-anchor="middle" font-size="10.5" fill="#94A3B8">清洗 · Protobuf · Trace</text>
+      <text x="324" y="223" text-anchor="middle" font-size="10.5" fill="#94A3B8">清洗 · Protobuf · Trace · RUM</text>
       <rect x="286" y="248" width="76" height="20" rx="10" fill="#0B2239" stroke="#38BDF8" stroke-opacity="0.5"/>
       <text x="324" y="262" text-anchor="middle" font-size="10" font-weight="600" fill="#7DD3FC">≈ 5 ms</text>
     </g>
@@ -171,8 +171,8 @@
     <g filter="url(#cardShadow)">
       <rect x="682" y="96" width="214" height="64" rx="14" fill="url(#cardGlass)" stroke="#FB7185" stroke-opacity="0.58"/>
       <rect x="682" y="96" width="214" height="3.5" rx="1.75" fill="url(#gRose)"/>
-      <text x="789" y="123" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">Flink 2.3.1 规则 / K 线</text>
-      <text x="789" y="144" text-anchor="middle" font-size="10.5" fill="#FDA4AF">KeyedCoProcess · ≤ 300ms</text>
+      <text x="789" y="123" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">go 引擎 / Flink 2.3.1</text>
+      <text x="789" y="144" text-anchor="middle" font-size="10.5" fill="#FDA4AF">COMPUTE_MODE=go|flink · ≤ 300ms</text>
     </g>
 
     <!-- notify -->
@@ -180,23 +180,23 @@
       <rect x="938" y="96" width="180" height="64" rx="14" fill="url(#cardGlass)" stroke="#FBBF24" stroke-opacity="0.55"/>
       <rect x="938" y="96" width="180" height="3.5" rx="1.75" fill="url(#gAmber)"/>
       <text x="1028" y="123" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">notify · Hooks</text>
-      <text x="1028" y="144" text-anchor="middle" font-size="10.5" fill="#FCD34D">inbox 72h · 多端点 · 30ms</text>
+      <text x="1028" y="144" text-anchor="middle" font-size="10.5" fill="#FCD34D">inbox 72h · Outbox · 多端点</text>
     </g>
 
-    <!-- quote-push -->
+    <!-- market-worker (push) -->
     <g filter="url(#cardShadow)">
       <rect x="682" y="174" width="214" height="64" rx="14" fill="url(#cardGlass)" stroke="#38BDF8" stroke-opacity="0.55"/>
       <rect x="682" y="174" width="214" height="3.5" rx="1.75" fill="url(#gCyan)"/>
-      <text x="789" y="201" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">quote-push</text>
+      <text x="789" y="201" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">market-worker (push)</text>
       <text x="789" y="222" text-anchor="middle" font-size="10.5" fill="#7DD3FC">200ms 合并 · 64 槽扇出</text>
     </g>
 
-    <!-- ingest-worker -->
+    <!-- market-worker (ingest) -->
     <g filter="url(#cardShadow)">
       <rect x="682" y="252" width="214" height="64" rx="14" fill="url(#cardGlass)" stroke="#60A5FA" stroke-opacity="0.5"/>
       <rect x="682" y="252" width="214" height="3.5" rx="1.75" fill="url(#gBlue)"/>
-      <text x="789" y="279" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">ingest-worker</text>
-      <text x="789" y="300" text-anchor="middle" font-size="10.5" fill="#93C5FD">独立落库 · 可靠 DLQ（异步）</text>
+      <text x="789" y="279" text-anchor="middle" font-size="13.5" font-weight="700" fill="#F8FAFC">market-worker (ingest)</text>
+      <text x="789" y="300" text-anchor="middle" font-size="10.5" fill="#93C5FD">CK 批量落库 · 90d 告警归档</text>
     </g>
 
     <!-- ClickHouse -->
@@ -234,7 +234,7 @@
       <rect x="155" y="366" width="152" height="34" rx="4" fill="url(#gPurple)"/>
       <text x="231" y="387" fill="#0E0720">Kafka 2×10ms</text>
       <rect x="310" y="366" width="530" height="34" rx="4" fill="url(#gRose)"/>
-      <text x="575" y="387" fill="#20050C">Flink 2.3.1 规则 / K 线 ≤ 300ms</text>
+      <text x="575" y="387" fill="#20050C">实时计算 ≤ 300ms (go | flink)</text>
       <rect x="843" y="366" width="184" height="34" rx="4" fill="url(#gAmber)"/>
       <text x="935" y="387" fill="#1F1002">inbox / notify 30ms</text>
       <rect x="1030" y="366" width="192" height="34" rx="4" fill="url(#gEmerald)"/>
