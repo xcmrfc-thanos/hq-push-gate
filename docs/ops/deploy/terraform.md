@@ -7,7 +7,7 @@
   `modules/rds`（PostgreSQL 18 RDS：Multi-AZ、存储加密、14 天自动备份、Secrets Manager 托管 master 口令、`max_connections=300`）、
   `modules/s3`（4 个桶：`hq-pg-backup` / `hq-db-backup` / `hq-flink-ckpt` / `hq-flink-ha`，版本化 + SSE + 生命周期 + 桶策略拒绝非 TLS + 可选 IRSA Role）；
 - 环境示例：`envs/prod/terraform.tfvars.example`、`envs/staging/terraform.tfvars.example`（仅占位，不含真实密钥/域名/邮箱）；
-- 校验状态：本机未安装 terraform/tofu，未执行 `terraform fmt/validate`；已人工检查 HCL 结构。接入真实账号前执行：
+- 校验状态：待在具备 Terraform ≥1.6 与云凭据的受控环境执行 `fmt`/`validate`/`plan`：
   ```bash
   cd deploy/terraform
   terraform fmt -check -recursive
@@ -56,7 +56,7 @@
 
 - 清单：`deploy/k8s/40-stateful/pgbouncer.yaml`（`Pooler/pg-hq-pooler`，`2` 实例，`type: rw`，`poolMode: transaction`，`default_pool_size: 50`、`reserve_pool_size: 10`、`max_db_connections: 100`、`max_client_conn: 1000`）。
 - 已纳入 `deploy/k8s/40-stateful/kustomization.yaml`；部署前需确认集群已安装 CNPG Operator（含 Pooler CRD，如 `cnpg-1.26.0`）。
-- 连接预算：`notify`（含内置 Outbox relay）20 + `market-worker`（仅 `COMPUTE_MODE=go` 时需连接 PG）5 + `ai-query` 5 + `biz-service` Hikari 10 ≈ 40；PgBouncer 单实例 `max_db_connections=100`，PG `max_connections=300`（已在 `40-stateful/operators-cr.yaml` 设置），保留余量给迁移/备份/运维连接。
+- 连接预算：`notify`（含内置 Outbox relay）20 + `market-worker`（仅 `COMPUTE_MODE=go` 时需连接 PG）5 + `ai-query` 5 + `biz-service` Hikari 20 ≈ 50；PgBouncer 单实例 `max_db_connections=100`，PG `max_connections=300`（已在 `40-stateful/operators-cr.yaml` 设置），保留余量给迁移/备份/运维连接。
 - 路由分工：`deploy/k8s/10-config/infra.yaml` 中在线服务（`HQ_PG_HOST`、`NOTIFY_PG_DSN`、以及 `MARKET_WORKER_PG_DSN`）已统一指向 **`pg-hq-pooler.ns-infra.svc:5432`**；迁移（`30-jobs/migrate-job.yaml`）与备份（`30-jobs/backup.yaml`）保持直连 **`pg-hq-rw.ns-infra.svc:5432`**。
 - 注意：
   - `transaction` pooling 不支持会话级状态（session `SET`、`LISTEN/NOTIFY`、会话级 advisory lock 等）；代码中如依赖需改 `poolMode: session` 或保留直连 `pg-hq-rw`；

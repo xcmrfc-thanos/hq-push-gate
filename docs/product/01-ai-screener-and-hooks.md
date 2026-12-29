@@ -1,7 +1,7 @@
 # AI 选股与 Hooks 订阅核心方案
 
 > **产品定位**：以 **AIQuery（分析与选股）** + **Hooks 订阅（实时监听与多端点推送）** 为双核心，**不做实盘交易**。
-> **版本**：`v1.0.0`（2026-12 定型）；冻结契约见 [03-data-and-contracts.md](../architecture/03-data-and-contracts.md)，安全与鉴权规范见 [05-security-and-api.md](../architecture/05-security-and-api.md)，架构演进边界见 [07-adr.md](../architecture/07-adr.md)。
+> **版本**：`v1.0.0`（2026-12 定型）；冻结契约见 [03-data-and-contracts.md](../architecture/03-data-and-contracts.md)，安全与鉴权规范见 [05-security-and-api.md](../architecture/05-security-and-api.md)，架构决策见 [07-adr.md](../architecture/07-adr.md) 与 [08-adr-v1-perf-scoring.md](../architecture/08-adr-v1-perf-scoring.md)。
 
 ---
 

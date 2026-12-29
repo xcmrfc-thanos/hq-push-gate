@@ -1,14 +1,14 @@
 # 容量规划与性能压测方案
 
-> 项目：hq-push-gate 智析平台 | 版本：V2.2（v1.0.0 精简架构版） | 生产压测与容量规划基准
+> 项目：hq-push-gate 智析平台 | 版本：v1.0.0（容量规划与压测基准） | 生产压测与容量规划基准
 >
-> 环境和验收统一口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
+> 环境和验收统一口径见 [06-slo-and-baseline.md](./06-slo-and-baseline.md)。
 
 ## 1. 容量模型
 
 ### 1.1 输入假设（模拟源可编程设定）
 
-业务规模按注册用户和峰值在线连接双指标分档；详细阶段定义和扩容触发条件见 [07-设计基线与验收口径](./06-slo-and-baseline.md) §4。
+业务规模按注册用户和峰值在线连接双指标分档；详细阶段定义和扩容触发条件见 [06-slo-and-baseline.md](./06-slo-and-baseline.md) §4。
 
 | 参数 | 基准值 | 压测峰值 |
 |---|---|---|
@@ -71,10 +71,7 @@ tick 行数/年  = 速率 × 交易日秒数
 | Chaos Mesh | 故障注入（kill/网络分区/IO 打满） |
 | Prometheus + Grafana | 全指标采集，实验期间快照存档 |
 
-> 实现现状（审计注记）：上表为目标态工具链。已落地：`bench/tick-source`（模拟源，时间种子/均匀漂移，
-> GBM 固定种子与脉冲档为规划态）、`bench/ws-bench`（WS 客户端，连接/订阅可配，profile 分级与
-> 多 pod 独立 IP 为规划态）、admin `/admin/bench/users|rules` 造数（即 user/rule seeder）。
-> k6/wrk2 与 Chaos Mesh 原生集成未引入（混沌当前以删除 pod 手段演练，MTTR 9s 实测）。
+> 实现现状注记：上表为目标态工具链。已落地：`scripts/bench/tick-source`（模拟源，配合 `scripts/load/run-tick-source.sh`）、`scripts/bench/ws-bench`（WS 客户端，配合 `scripts/load/run-ws-bench.sh`）、admin `/api/v1/admin/bench/users|rules` 造数与 `deploy/k8s/chaos/`（3 类 Chaos Mesh 清单及 [chaos.md](../ops/runbooks/chaos.md)）。GBM 固定种子、脉冲档、多 pod 独立源 IP 分级压测及 k6/wrk2 REST 压测仍属后续扩展项（待目标集群安装 Chaos Mesh 后执行全矩阵演练）。
 
 ### 3.1 实验 → 依赖就绪映射（哪些现在能跑）
 
@@ -92,7 +89,7 @@ tick 行数/年  = 速率 × 交易日秒数
 
 - **重复与口径**：每组 ≥3 次（S6 ≥5 次），报 P50/P95/P99 与均值±标准差，不单点采信；
 - **基线/对照**：S1 以 1w tick/s 档为基准外推点；S2 以 10w 规则档为基准档（对照 50w/100w 规则档）；
-  S3 以"不分级全量推送 40Gbps 反事实模型"（docs/architecture/02-system-architecture.md §6.2-C 扇出数学）为基线，以 28KB/连接、
+  S3 以"不分级全量推送 40Gbps 反事实模型"（[02-system-architecture.md](./02-system-architecture.md) §6.2-C 扇出数学）为基线，以 28KB/连接、
   10Gbps egress 为资源对照线；S4 以缓存未命中（冷查）为对照；S5 以 1 实例为基准点；
 - **环境快照**：每次实验归档 git commit、模拟源随机种子（tick-source 现为时间种子，GBM 固定
   种子落地后实验完全可复现）、拓扑版本（compose/K8s manifest hash）、机器规格。
@@ -115,7 +112,7 @@ tick 行数/年  = 速率 × 交易日秒数
 
 benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两者分别记录实测值，不将 small 的资源数据外推为 large 的实测结果。
 
-- 变量：连接数 10w → 50w → **100w**（与 ADR-014/docs/architecture/04-capacity-and-perf.md §2 分级序列统一；每档稳定 15min）；订阅 profile 按分级模型（10% FULL/30% SLOW/60% ALERT_ONLY）
+- 变量：连接数 10w → 50w → **100w**（与 ADR-014/[04-capacity-and-perf.md](./04-capacity-and-perf.md) §2 分级序列统一；每档稳定 15min）；订阅 profile 按分级模型（10% FULL/30% SLOW/60% ALERT_ONLY）
 - 观测：ws-gateway 内存/CPU（对照 28KB/连接预算）、连接-内存线性度、推送帧速率、集群 egress（对照 10Gbps 上限）、Kafka ws_push 吞吐、Redis 路由读写延迟
 - 专项子实验：
   - S3a 单机密度：单实例按 20w 规划并记录连接-内存曲线与 GC 停顿（Go GOGC/GOMEMLIMIT 调优前后对比）
@@ -136,7 +133,7 @@ benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两�
 
 ### S6 故障演练（混沌）实验
 
-- 场景：docs/architecture/02-system-architecture.md §4.2 故障矩阵全量执行，每项 5 次取均值
+- 场景：[02-system-architecture.md](./02-system-architecture.md) §4.2 故障矩阵全量执行，每项 5 次取均值
 - 输出：MTTR 分布、告警丢失数（目标 0）、数据丢失数（ingest 死信计数）、客户端恢复时间线图
 - 亮点实验：**kill Flink 全部 TM** → 验证 checkpoint 恢复后规则状态完整（100w 规则版本对账一致）
 
@@ -166,4 +163,4 @@ benchmark-small 验证 10 万连接；benchmark-large 验证百万连接。两�
 | NFR-8 | S6 | 单组件 MTTR < 5min |
 | NFR-9 | S6 | 服务端事件丢失 0，保留窗口内客户端可补拉 100% |
 | NFR-10 | S5 | 线性度 ≥ 0.7 |
-| NFR-7/11/12/13 | — | 工程验收项，以 docs/architecture/06-slo-and-baseline.md §9 为准 |
+| NFR-7/11/12/13 | — | 工程验收项，以 [06-slo-and-baseline.md](./06-slo-and-baseline.md) §9 为准 |

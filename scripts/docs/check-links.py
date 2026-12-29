@@ -2,7 +2,7 @@
 """Validate active Markdown docs for broken links, stale backticked repo paths, and removed paths.
 
 Scope:
-- README.md, CHANGELOG.md
+- README.md, CHANGELOG.md, web/README.md
 - docs/**/*.md (excluding docs/plans/archive/**)
 - deploy/**/*.md
 
@@ -34,7 +34,7 @@ FORBIDDEN_PATTERNS = (
 
 def iter_doc_files() -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
-    for name in ("README.md", "CHANGELOG.md"):
+    for name in ("README.md", "CHANGELOG.md", "web/README.md"):
         p = ROOT / name
         if p.exists():
             files.append(p)
@@ -75,7 +75,7 @@ def check_file(path: pathlib.Path) -> list[str]:
     rel_src = path.relative_to(ROOT).as_posix()
     for lineno, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         stripped = raw_line.lstrip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
+        if stripped.startswith(("```", "~~~")):
             in_fence = not in_fence
             continue
         if in_fence:

@@ -1,16 +1,16 @@
 # 数据模型与接口契约
 
-> 项目：hq-push-gate 智析平台 | 版本：V2.1 冻结基线
+> 项目：hq-push-gate 智析平台 | 版本：v1.0.0 冻结基线
 >
-> 统一设计和验收口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
+> 统一设计和验收口径见 [06-slo-and-baseline.md](./06-slo-and-baseline.md)。
 
 ## 1. Protobuf 消息定义（内部链路）
 
-> 权威契约以 `flink/src/main/proto/hq/v1/*.proto`（buf 管理、随契约冻结变更走 ADR）为准，本节为文档节选——与代码冲突时以 proto 为准。
+> 权威契约以 `proto/hq/v1/*.proto`（buf 管理，同步维护副本 `services/flink/src/main/proto/hq/v1/*.proto`，契约冻结变更须新增 ADR）为准，本节为文档节选——与代码冲突时以 proto 为准。
 
 ```protobuf
 syntax = "proto3";
-package hq.v1; // 注：文档节选笔误已修正（proto 实际为 hq.v1，2026-09-07 Step1 D04-1）
+package hq.v1;
 
 enum Market { A_SHARE = 0; HK = 1; US = 2; CRYPTO = 3; }
 
@@ -115,13 +115,14 @@ message QuoteBatch { repeated Tick ticks = 1; }  // 合并窗口内每 symbol �
 > 迁移命名统一为 4 位零填充（`0001_init.sql`，ADR-051/052），由 `scripts/migrate/apply.sh`（advisory lock + SHA-256 checksum）按 base-10 严格序执行；90 天 `alert_event_detail` 归档表已并入 `migrations/clickhouse/0001_init.sql`。
 
 ```sql
-CREATE TABLE market_dict (            -- 市场元数据（Flink 窗口参数来源）
+-- 以下为 PostgreSQL 18 核心表语义节选；完整索引与 set_updated_at() 触发器见 migrations/postgres/0001_init.sql
+CREATE TABLE market_dict (            -- 市场元数据（计算引擎窗口参数来源）
   market        VARCHAR(16) PRIMARY KEY,
   name          VARCHAR(32) NOT NULL,
   timezone      VARCHAR(32) NOT NULL,
-  sessions_json JSON        NOT NULL,  -- 交易时段/交易日历引用
-  tick_size     DECIMAL(10,4) NOT NULL,
-  enabled       TINYINT DEFAULT 1
+  sessions_json JSONB       NOT NULL,  -- 交易时段/交易日历引用
+  tick_size     NUMERIC(10,4) NOT NULL,
+  enabled       BOOLEAN NOT NULL DEFAULT TRUE
 );
 
 CREATE TABLE symbol_meta (
@@ -136,8 +137,8 @@ CREATE TABLE "user" (
   username      VARCHAR(64) NOT NULL UNIQUE,
   password_hash VARCHAR(128) NOT NULL,
   role          VARCHAR(16) NOT NULL DEFAULT 'USER',  -- USER/ADMIN
-  status        TINYINT DEFAULT 1,
-  created_at    DATETIME DEFAULT CURRENT_TIMESTAMP
+  status        SMALLINT NOT NULL DEFAULT 1,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE alert_rule (
@@ -146,58 +147,50 @@ CREATE TABLE alert_rule (
   market       VARCHAR(16) NOT NULL,
   symbol       VARCHAR(32) NOT NULL,
   rule_type    VARCHAR(32) NOT NULL,
-  condition    JSON NOT NULL,          -- 结构化条件，与 RuleMsg.condition 一致
-  cooldown_sec INT DEFAULT 60,
-  status       TINYINT DEFAULT 1,      -- 1启用 0停用
-  version      BIGINT NOT NULL DEFAULT 1,
-  KEY idx_user (user_id),
-  KEY idx_symbol (market, symbol, status)
-);
+  "condition"  JSONB NOT NULL,         -- 结构化条件，与 RuleMsg.condition 一致
+  cooldown_sec INT NOT NULL DEFAULT 60,
+  status       SMALLINT NOT NULL DEFAULT 1, -- 1启用 0停用
+  version      BIGINT NOT NULL DEFAULT 1
+); -- 索引：(user_id)、(market, symbol, status)
 
 CREATE TABLE outbox_event (             -- 业务事务与 Kafka 发布的可靠桥接
   id              UUID PRIMARY KEY DEFAULT uuidv7(),
-  aggregate_type  VARCHAR(32) NOT NULL, -- RULE / GROUP / SUBSCRIPTION
+  aggregate_type  VARCHAR(32) NOT NULL, -- RULE / GROUP / SUBSCRIPTION / USER
   aggregate_id    UUID NOT NULL,
-  event_type      VARCHAR(64) NOT NULL, -- RULE_UPSERT / RULE_DELETE
-  event_key       VARCHAR(128) NOT NULL,
-  payload         JSON NOT NULL,        -- 与 RuleMsg 等公共契约对应的业务载荷
+  event_type      VARCHAR(64) NOT NULL, -- RULE_UPSERT / RULE_DELETE / USER_DATA_DELETE
+  event_key       VARCHAR(128) NOT NULL UNIQUE,
+  payload         JSONB NOT NULL,       -- 与 RuleMsg 等公共契约对应的业务载荷
   status          VARCHAR(16) NOT NULL DEFAULT 'PENDING', -- PENDING/PUBLISHED/FAILED
   retry_count     INT NOT NULL DEFAULT 0,
-  next_retry_at   DATETIME(3) NOT NULL,
-  published_at    DATETIME(3) NULL,
+  next_retry_at   TIMESTAMPTZ NOT NULL,
+  published_at    TIMESTAMPTZ NULL,
   last_error      VARCHAR(512) NULL,
-  created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-  updated_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
-  UNIQUE KEY uk_event_key (event_key),
-  KEY idx_publish (status, next_retry_at, id)
-); -- 与业务写入同一事务；notify 内置 Outbox 中继成功发 Kafka 后再标记 PUBLISHED
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+); -- 索引：(status, next_retry_at, id)、(status, published_at)；notify 内置 Outbox 中继成功发布后置 PUBLISHED
 
 CREATE TABLE alert_record (            -- 用户投递记录（notify 内嵌 alert-inbox 的落库表）
-  id         UUID PRIMARY KEY DEFAULT uuidv7(),
+  id          UUID PRIMARY KEY DEFAULT uuidv7(),
   delivery_id VARCHAR(160) NOT NULL UNIQUE, -- event_id + ":u" + user_id
-  event_id   VARCHAR(128) NOT NULL,         -- r{rule_id}-v{version}-w{window}
-  rule_id    UUID NOT NULL,
-  user_id    UUID NOT NULL,
-  market     VARCHAR(16) NOT NULL,
-  symbol     VARCHAR(32) NOT NULL,
-  title      VARCHAR(128),
-  trigger_at DATETIME(3) NOT NULL,
-  status     VARCHAR(16) NOT NULL DEFAULT 'PENDING', -- PENDING/SENT/ACKED/EXPIRED
-  cursor_id  BIGINT NOT NULL,          -- 全局投递序号（单调递增，补拉游标）
-  KEY idx_user_time (user_id, trigger_at),
-  KEY idx_user_cursor (user_id, cursor_id, status),
-  KEY idx_event (event_id)
-); -- 运维口径：按日滚动清理，保留 72h；超窗未 ACK 置 EXPIRED；明细由 market-worker 归档 ClickHouse alert_event_detail（90d TTL）
+  event_id    VARCHAR(128) NOT NULL,        -- r{rule_id}-v{version}-w{window}
+  rule_id     UUID NOT NULL,
+  user_id     UUID NOT NULL,
+  market      VARCHAR(16) NOT NULL,
+  symbol      VARCHAR(32) NOT NULL,
+  title       VARCHAR(128),
+  trigger_at  TIMESTAMPTZ NOT NULL,
+  status      VARCHAR(16) NOT NULL DEFAULT 'PENDING', -- PENDING/SENT/ACKED/EXPIRED
+  cursor_id   BIGINT NOT NULL          -- 全局投递序号（单调递增，补拉游标）
+); -- 索引：(user_id, trigger_at)、(user_id, cursor_id, status)、(event_id)
 
 CREATE TABLE watch_group (
   id UUID PRIMARY KEY DEFAULT uuidv7(), user_id UUID NOT NULL,
-  name VARCHAR(64) NOT NULL, group_type TINYINT DEFAULT 0,  -- 0手动 1条件自动
-  condition JSON NULL,
-  KEY idx_user (user_id)
-);
+  name VARCHAR(64) NOT NULL, group_type SMALLINT NOT NULL DEFAULT 0, -- 0手动 1条件自动
+  "condition" JSONB NULL
+); -- 索引：(user_id)
 CREATE TABLE watch_group_item (
   group_id UUID NOT NULL, market VARCHAR(16) NOT NULL,
-  symbol VARCHAR(32) NOT NULL, added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  symbol VARCHAR(32) NOT NULL, added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (group_id, market, symbol)
 );
 ```
@@ -224,16 +217,16 @@ CREATE TABLE watch_group_item (
 
 辅助索引：`idx_hook_ep_user_health (user_id, health_status)`。兼容未迁移单测库的查询须使用 `COALESCE` 读取新增列。
 
-### 数据保留与清理（数据生命周期治理，版本演进记录 §1.1 #19）
+### 数据保留与清理（数据生命周期治理）
 
 | 表 | 策略 | 默认保留期 | 载体 |
 |---|---|---|---|
 | outbox_event | 仅删 `status='PUBLISHED'` 且 `published_at` 超期的行；PENDING/FAILED 保留供排查/重放 | 7d（`NOTIFY_OUTBOX_RETENTION`） | notify 内置 Outbox 清理 Job：每小时扫描，单批 1000（`NOTIFY_OUTBOX_CLEANUP_*`） |
 | notify_send_log | 按 `created_at` 批量删除 | 90d（`NOTIFY_SEND_LOG_RETENTION`） | notify 清理 Job：每小时扫描，单批 1000（`NOTIFY_CLEANUP_*`） |
-| alert_record | 不物理删除：超过 72h 补拉保留窗口的行置 `EXPIRED`（补拉按 cursor+窗口判空，旧行不参与投递） | 永久（阶段 起按量评估归档） | notify ExpireStale 扫描（docs/architecture/06-slo-and-baseline.md §6） |
-| tick/kline（CK） | TTL 12 个月 + S3 归档设计（docs/architecture/01-overview.md §3 数据维度） | 见 §4 DDL | ClickHouse TTL |
+| alert_record | 超过 72h 补拉保留窗口的行置 `EXPIRED` 并由定时清理任务分批删除终态行（详见 [compliance-privacy.md](../ops/security/compliance-privacy.md)） | 72h | `biz-service` `RetentionScheduler` + `notify` `ExpireStale` 扫描（[06-slo-and-baseline.md](./06-slo-and-baseline.md) §6） |
+| tick/kline（CK） | `tick_local` TTL 12 个月、`kline_local` 5 年、`stock_daily_indicator`/`stock_daily_score` 3 年、`alert_event_detail` 90 天 | 见 §4 DDL | ClickHouse TTL |
 
-清理索引：V9 迁移为 outbox_event 增加 `(status, published_at)`、为 notify_send_log 增加 `(created_at)`；删除按批 LIMIT 执行以控制单事务锁窗口，指标 `outbox_cleanup_deleted_total` / `notify_send_log_cleanup_total`。
+清理索引：基线迁移 `migrations/postgres/0001_init.sql` 已为 `outbox_event` 建立 `(status, published_at)`、为 `notify_send_log` 建立 `(created_at)`；删除按批 LIMIT 执行以控制单事务锁窗口，指标 `outbox_cleanup_deleted_total` / `notify_send_log_cleanup_total`。
 
 ## 4. ClickHouse DDL（时序明细）
 
@@ -329,54 +322,46 @@ TTL toDateTime(trigger_at) + INTERVAL 90 DAY DELETE;
 
 ## 6. REST API（/api/v1，JWT）
 
-> 版本注记（2026-09-07 契约登记补全）：本节由 docs/architecture/05-security-and-api.md-接口与安全规范 §1 统一口径——
-> 公网规范路径一律 `/api/v1/*`（`/ai/query` 仅是 APISIX 短别名，契约文档只登记规范路径）；
-> 开放面为 `/open/v1/*`（AK/SK 签名，docs/architecture/05-security-and-api.md §5）；内部面 `/internal/*` 不出公网、不版本化。
-> 错误码注册表见 docs/architecture/05-security-and-api.md §3。
+> 公网规范路径一律使用 `/api/v1/*`（已移除历史短路径）；开放面为 `/open/v1/*`（AK/SK 签名，见 [05-security-and-api.md](./05-security-and-api.md) §5）；内部面 `/internal/*` 不出公网、不版本化。错误码注册表见 [05-security-and-api.md](./05-security-and-api.md) §3。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | /auth/register, /auth/login, /auth/refresh | 注册/登录/换发 |
-| GET | /auth/ws-ticket | WS 短 token（演示辅助） |
-| GET | /quote/snapshot?market=&symbols= | 批量最新快照（≤50 symbol） |
-| GET | /quote/kline?market=&symbol=&period=&start=&end=&limit= | 历史K线（Redis 缓存 → CK 直查，全参数绑定） |
-| GET | /quote/search?keyword= | 标的搜索 |
-| GET/POST | /rules, /rules/{id} (PUT/DELETE) | 预警规则 CRUD（变更触发 bcast） |
-| PATCH | /rules/{id}/status | 启停 |
-| GET | /alerts?cursor=&limit= | 告警补拉（返回未 ACK 且未过期的投递，按 delivery_id 幂等；补拉窗口 72h） |
-| POST | /alerts/ack | ACK 投递（ws-gateway/前端回调） |
-| POST | /alarm/subscribe, DELETE ?subscribeKey=, GET | 订阅糖衣 API（docs/product/02-plans-and-channels.md §3.2） |
-| GET/POST | /developer/config, POST /config/rotate, PUT /config/push | 开发者接入配置（JWT 用户面；secret 一次下发） |
-| GET | /me/plan | 我的套餐（docs/product/02-plans-and-channels.md §3） |
-| PUT | /me/bindings/email, /me/bindings/phone, /me/bindings/webhooks | 自助绑定（email/phone/钉钉/飞书 webhook） |
-| POST | /api/v1/ai/query | 自然语言筛选（docs/architecture/05-security-and-api.md 规范路径；`/ai/query` 为 APISIX 别名）；响应含 condition(schema v2)/symbols/condition_version |
-| GET | /api/v1/ai/meta | 白名单元数据（静态只读：类型/字段边界/订阅映射 rule_type，v1.0 meta 驱动前端契约） |
-| POST | /api/v1/ai/screen | 条件直查（v1.0 编排器执行口：规范化条件 JSON 跳过 LLM 直接筛 CK，支持 all/any 组合树；非法 422） |
-| POST | /api/v1/ai/preview-frequency | AI 条件命中频次预览（15m Redis 缓存；请求 `{condition, filters?, market?, days?}`） |
-| GET | /api/v1/scores/{market}/{symbol}?days=30 | 统一四维客观评分详情 + ClickHouse `stock_daily_score` 历史曲线（`ai-query`，3 MB 快照优先 + PG 回退；`days` ∈ [1,120]，含固定 `SCORE_DISCLAIMER`） |
-| POST | /api/v1/scores/batch | 统一批量查询最新四维客观评分（`ai-query`，请求 `{market, symbols:[...]}`，上限 **200** 标的，快照优先 + 单次 PG `ANY` 回退，含 `SCORE_DISCLAIMER`） |
-| POST | /api/v1/rules/dry-run | 规则 Dry-Run 试跑（→ `{code:0, data:{matched, currentPrice, currentPct, currentVolume, currentAmount, reason}}`） |
-| POST | /api/v1/rules/batch-status | 规则批量启停（请求 `{ids:[...], status:0 或 1}`） |
-| POST | /api/v1/hooks/endpoints/preview-template | Hook 端点模板实时预览（请求 `{endpointType, templateBody}` → `{code:0, data:{rendered, sample}}`） |
-| POST | /api/v1/admin/users/{id}/disable | 管理端禁用用户（配套 `/enable` 启用） |
-| POST | /admin/bench/tick-source | 模拟源调压（管理员） |
-| POST | /admin/bench/users, /admin/bench/rules | 批量造压测用户/规则 |
-| GET | /admin/metrics/overview | 链路观测汇总 |
-| POST | /admin/commerce/grant | 套餐发放（管理员，X-Internal-Token+审计） |
-| POST | /open/v1/ws-ticket | 开放面 WS 一次性票据（AK/SK 签名） |
-| GET | /open/v1/developer/config | 开放面开发者配置（脱敏） |
-| GET | /open/v1/alarm/subscriptions | 开放面 API 订阅列表 |
+| POST | `/api/v1/auth/register`, `/login`, `/refresh`, `/logout` | 注册/登录/换发/登出（吊销 access `jti` 与 refresh） |
+| POST | `/api/v1/auth/ws-ticket` | 签发 60s 一次性 `tk_` WebSocket 连接票据（写 Redis `open:ws:{ticket}`） |
+| GET | `/api/v1/quote/snapshot?market=&symbols=` | 批量最新快照（≤50 symbol） |
+| GET | `/api/v1/quote/kline?market=&symbol=&period=&start=&end=&limit=` | 历史 K 线（Redis 缓存 → CK 直查，全参数绑定） |
+| GET | `/api/v1/quote/search?keyword=` | 标的搜索 |
+| GET/POST/PUT/DELETE | `/api/v1/rules`, `/rules/{id}` | 预警规则 CRUD（变更触发 `rule_bcast`） |
+| PATCH | `/api/v1/rules/{id}/status` | 单条启停 |
+| POST | `/api/v1/rules/dry-run`, `/rules/batch-status` | 规则试跑 / 批量启停（`{ids:[...], status:0\|1}`） |
+| GET | `/api/v1/alerts?cursor=&limit=` | 告警补拉（返回 72h 窗口内未 ACK 且未过期投递，按 `delivery_id` 幂等） |
+| POST | `/api/v1/alerts/ack` | ACK 投递（ws-gateway/前端回调） |
+| POST/DELETE/GET | `/api/v1/alarm/subscribe`（DELETE 带 `?subscribeKey=`） | 订阅糖衣 API（见 [02-plans-and-channels.md](../product/02-plans-and-channels.md) §3.2） |
+| GET/POST/PUT/DELETE | `/api/v1/hooks/endpoints`, `/{id}` | 多端点管理（自定义 Webhook / 飞书 / 钉钉 / 企业微信） |
+| POST | `/api/v1/hooks/endpoints/{id}/test`, `/preview-template` | 端点 Test Ping（SSRF 校验）/ 12 变量模板实时预览 |
+| GET/POST/PUT/DELETE | `/api/v1/radars`, `/{id}` | 策略雷达动态池 CRUD（含 `PATCH /{id}/status`） |
+| POST/GET | `/api/v1/radars/{id}/run`, `/{id}/logs`, `/{id}/logs/{logId}/replay` | 策略雷达手动触发、投递日志与单条重放 |
+| GET/POST/PUT | `/api/v1/developer/config`, `POST /config/rotate`, `PUT /config/push` | 开发者接入配置（JWT 用户面；`app_secret` 仅创建/轮换时一次下发） |
+| GET | `/api/v1/me/plan`, `/api/v1/me/export` | 我的套餐 / 账号数据导出（脱敏） |
+| PUT | `/api/v1/me/bindings/email`, `/me/bindings/phone` | 自助绑定邮箱/手机号 |
+| DELETE | `/api/v1/me/account` | 账号注销与跨服务持久清理（Outbox `USER_DATA_DELETE`） |
+| GET | `/api/v1/ai/meta` | 白名单元数据（类型/字段边界/订阅映射 `rule_type`） |
+| POST | `/api/v1/ai/parse`, `/query`, `/chat`, `/screen` | 纯解析分离 / 自然语言筛选 / 多轮对话追问 / 条件直查 |
+| POST | `/api/v1/ai/preview-frequency` | AI 条件命中频次预览（15m Redis 缓存） |
+| GET | `/api/v1/scores/{market}/{symbol}?days=30` | 统一四维客观评分详情 + CK `stock_daily_score` 历史曲线（`ai-query`，快照优先 + PG 回退 + `SCORE_DISCLAIMER`） |
+| POST | `/api/v1/scores/batch` | 统一批量四维客观评分（`ai-query`，上限 **200** 标的，含 `SCORE_DISCLAIMER`） |
+| GET/POST | `/api/v1/admin/users`, `/{id}/disable`, `/{id}/enable` | 管理端用户治理（APISIX 公网 403，内网 ADMIN JWT 或 `X-Internal-Token`） |
+| POST | `/api/v1/admin/bench/tick-source`, `/bench/users`, `/bench/rules` | 压测调压与造数（需 `HQ_BENCH_ENABLED=true`） |
+| GET/POST | `/api/v1/admin/metrics/overview`, `POST /admin/commerce/grant` | 链路观测汇总 / 套餐发放（审计入 `admin_audit_log`） |
+| POST/GET/DELETE | `/open/v1/ws-ticket`, `/developer/config`, `/alarm/subscriptions`, `/alarm/subscribe` | 开放面 AK/SK 签名接口 |
 
-内部面（`/internal/*`，X-Internal-Token，不出公网；完整清单以服务代码为准）：
-`POST /ingest/ticks`（hq-gateway）、`POST /internal/bench/tick-source`（hq-gateway）、
-`GET/POST /internal/alerts(/ack)`、`POST /internal/hooks/dmail|sms`、`GET/PUT /internal/v1/channels(/mail|sms)`、`POST /internal/v1/channels/mail/test`（notify）、
-`GET/POST/PUT /internal/v1/llm/providers(/models)`、`GET /internal/v1/fewshot(/stats)`、
-`PATCH /internal/v1/fewshot/{id}`（ai-query，few-shot 样本标注；补条件过白名单校验）、
-`POST /internal/v1/ai/cache/refresh`（ai-query，即时触发 `MarketSnapshotStore` 温刷 + 热刷，供日评分 CronJob 完成后调用）、
-`GET /internal/v1/stats/delivery`（notify，按规则聚合投递/ACK/过期，数据源 alert_record）。
+内部面（`/internal/*`，`X-Internal-Token`，不出公网；完整清单以服务代码为准）：
+`POST /ingest/ticks`、`POST /internal/bench/tick-source`（hq-gateway）、
+`GET/POST /internal/alerts(/ack)`、`POST /internal/hooks/dmail|sms`、`GET/PUT /internal/v1/channels(/mail|sms)`、`POST /internal/v1/channels/mail/test`、`POST /internal/v1/hooks/endpoint-test|radar|test`、`GET /internal/v1/users/{user_id}/export`、`DELETE /internal/v1/users/{user_id}/data`、`GET /internal/v1/stats/delivery`（notify）、
+`GET/POST/PUT /internal/v1/llm/providers(/models)`、`GET/PATCH /internal/v1/fewshot(/stats|/{id})`、`POST /internal/v1/ai/cache/refresh`（ai-query）、
+`GET /internal/v1/entitlement/{uid}`（biz-service）。
 
-> ⚠️ 契约已登记但代码未实现（待决策）：`GET/POST /groups, /groups/{id}/items`（分组管理，FR-4.1 优先级1，无 GroupController）、
-> `GET /api/v1/alarm/history`（docs/product/02-plans-and-channels.md §7 承诺，未实现）——未实现项以 版本演进记录 §1.1 登记为准，勿按契约表直接对接。
+> 说明：独立分组管理 `/groups` 与 `/api/v1/alarm/history` 别名未作为独立端点实现（告警历史与补拉统一使用 `GET /api/v1/alerts?cursor=`）。
 
 统一响应：`{code, msg, data}`；错误码注册表见 docs/architecture/05-security-and-api.md §3（4xxxx 客户端、5xxxx 服务端、503xx 降级附 stale 标记）。
 
@@ -437,9 +422,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 | 缓存命中率、查询 P99 | 业务服务 |
 | 模拟源注入速率 | 发生器自暴露 |
 
-> 实现现状（审计注记）：本表为目标态指标全集。已落地：连接数/推送/渠道投递/LLM 网关等
-> Counter/Gauge（各服务 obs.NewMetrics()）、Flink/CK/Kafka 导出器；**tick 链路各段延迟
-> Histogram 未实现**（packages/obs 已备 helper，无注册点），随 M4 压测接入。
+> 实现现状注记：连接数/推送/渠道投递/LLM 网关/背压/端到端延迟等指标已通过各服务 `/metrics`、Flink/CK/Kafka 导出器落地（`quote_push_tick_e2e_latency_ms`、`ws_push_e2e_latency_ms`）；更细粒度的分段延迟 Histogram 随大规模压测逐步补齐。
 
 ## 9. 事件契约、幂等/去重与回放原则（ADR-047）
 
@@ -456,7 +439,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 | `Tick` | `timestamp_ms`、`last_price` 等行情字段、`trace_id` | `timestamp_ms` 是行情事件时间；**Tick 契约当前无独立 `event_id` 字段**，CK 幂等键由 market-worker 派生为 `market:symbol:ts_ms`；无独立到达时间字段。 |
 | `Kline` | `begin_ts_ms`、OHLCV、`trace_id` | 窗口起点事件时间；`trace_id` 取窗口内最后一条非空 tick；CK `event_id = market:symbol:period_min:begin_ts`；**Kline 契约当前无独立 `event_id` 字段**。 |
 | `WsPushMsg` | `gateway_id`、`gateway_slot`、`trace_id`、`oneof{quotes, alert, kline}` | 固定 64 槽位 `ws_push`（保留 1h）；`quotes` 为合并窗口内每 symbol 最新（可丢旧保新），`alert` 内嵌 `AlertDelivery.delivery_id`，`kline` 为闭合 bar；告警幂等由内嵌 `delivery_id` 承担。 |
-| 链路追踪 | 上述 5 类消息的 `trace_id`；Kafka header `traceparent` / W3C `traceparent` | 按 ADR-045/048 在 `hq-gateway → Kafka → 计算引擎(go/flink) → notify/market-worker → ws-gateway` 透传，header 优先、proto 字段兜底；日志写入 trace_id。 |
+| 链路追踪 | 上述 5 类消息的 `trace_id`；W3C `traceparent` 消息头 | 按 ADR-045/048 在 `hq-gateway → Kafka → 计算引擎(go/flink) → notify/market-worker → ws-gateway` 透传，header 优先、proto 字段兜底；日志写入 `trace_id`。 |
 
 ### 9.2 事件时间 vs 到达时间、乱序与迟到
 
@@ -483,7 +466,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 | ClickHouse 明细 | `ReplacingMergeTree(ingest_version)` + 派生 `event_id` | 重复消费/重放依靠后写版本覆盖；查询侧按 `PARTITION BY event_id ORDER BY ingest_version DESC` 取 `row_number` 最新（`KlineService`），不依赖 `FINAL`（docs/architecture/06-slo-and-baseline.md §8）；回填与实时重叠为后写覆盖，不按事件时间排序。 |
 | ClickHouse 告警归档 | `alert_event_detail`（`ReplacingMergeTree(ingest_version)`，90 天 TTL） | `market-worker` 批量幂等归档 `alert_event`（受 `MARKET_WORKER_ENABLE_ALERT_ARCHIVE` 控制），按月分区过期自动清理。 |
 | Redis 热快照 | 快照按 symbol 最后写入覆盖 | `market-worker` 合并窗口内每 symbol 仅留最新；行情允许丢旧保新，告警不适用该语义（走 `alert-inbox` + `ws_push` + 补拉）。 |
-| 生产端约束 | Kafka `acks=all` + Snappy；outbox 至少一次 | `kafka-go` 当前无幂等生产者（生产就绪基线 已登记）；全链路语义为 **at-least-once + 下游幂等**，**不承诺全局 exactly-once**；`notify` 渠道异步队列满时丢弃渠道通知并计数 `notify_dispatch_queue_full_total`（WS/补拉不受影响）。 |
+| 生产端约束 | Kafka `acks=all` + Snappy；outbox 至少一次 | `kafka-go` 当前无幂等生产者（详见 ADR-030）；全链路语义为 **at-least-once + 下游幂等**，**不承诺全局 exactly-once**；`notify` 渠道异步队列满时丢弃渠道通知并计数 `notify_dispatch_queue_full_total`（WS/补拉不受影响）。 |
 
 ### 9.4 背压、慢消费者与队列指标
 

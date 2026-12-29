@@ -8,8 +8,8 @@
 | 组件 | 位置 | 说明 |
 |---|---|---|
 | RUM 采集端点 | `services/hq-gateway/`（内置） | `POST /api/v1/rum` 与行情接入共享 `:23021`、`/healthz`、`/readyz`、`/metrics` |
-| 前端埋点（PC） | `apps/pc-web/src/rum.ts` + `main.tsx` | 默认 no-op，仅在 `VITE_RUM_ENDPOINT` 非空时启用 |
-| 前端埋点（H5） | `apps/h5/src/rum.ts` + `main.tsx` | 同上，`app=h5` |
+| 前端埋点核心 | `web/packages/web-core/src/rum.ts`（`initRum`） | 默认 no-op，仅在 `VITE_RUM_ENDPOINT` 非空时启用 |
+| 前端接入（PC / H5） | `web/apps/pc-web/src/main.tsx`、`web/apps/h5/src/main.tsx` | 分别以 `appName: "pc-web"` / `"h5"` 初始化 |
 | Compose | `hq-gateway`（默认端口 `23021`） | 通过 `deploy/observability/prometheus.yml` 抓取 `/metrics` |
 | K8s | `deploy/k8s/20-workloads/ns-realtime.yaml`（`hq-gateway`） | 经 `infra-endpoints` 注入 `RUM_ALLOWED_ORIGINS` 与 `RUM_MAX_BODY_BYTES` |
 | 告警 | `deploy/observability/prometheus/rules/edge-and-availability.yml` 的 `hq-rum` 组 | API 失败占比、JS 报错速率、FCP P75 |
@@ -29,6 +29,7 @@
 
 ```bash
 # 生产同源（经 APISIX /api/v1/rum 转发到 hq-gateway:23021）
+cd web
 VITE_RUM_ENDPOINT=/api/v1/rum npm run build:pc
 VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 ```
@@ -60,7 +61,7 @@ VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 CORS：`OPTIONS /api/v1/rum` 返回 204；`Origin` 命中允许列表时回写
 `Access-Control-Allow-Origin`（或 `*`）与 `Vary: Origin`，否则 403。不带 `Origin` 的服务端调用放行。
 
-前端采集点（`src/rum.ts`）：
+前端采集点（`web/packages/web-core/src/rum.ts`）：
 
 - `page_load`：`load` 事件完成（优先 `PerformanceNavigationTiming.loadEventEnd`，兜底 `performance.now()`）；
 - `first_screen`：`PerformanceObserver` 观察 `paint`（`first-paint` → fp、`first-contentful-paint` → fcp）、
@@ -131,7 +132,7 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
 
 ```bash
 go test ./services/hq-gateway/...
-npm run typecheck --workspace apps/pc-web --workspace apps/h5
+(cd web && npm run typecheck --workspace apps/pc-web --workspace apps/h5)
 # 本地服务验证
 curl -fsS -X POST http://127.0.0.1:23021/api/v1/rum \
   -H 'Content-Type: application/json' \

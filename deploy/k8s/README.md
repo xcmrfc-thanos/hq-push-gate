@@ -1,5 +1,7 @@
 # K8s 生产拓扑（`deploy/k8s/`）
 
+> 返回 [运维文档索引](../../docs/ops/README.md) ｜ [仓库 README](../../README.md)
+
 参考 [docs/architecture/06-slo-and-baseline.md](../../docs/architecture/06-slo-and-baseline.md) 与发布回滚手册 [docs/ops/runbooks/release-rollback.md](../../docs/ops/runbooks/release-rollback.md)。
 
 ## 目录与安装顺序
@@ -23,6 +25,14 @@
 
 ## 渲染校验命令
 
+一键校验（含安全加固检查 + 全部 overlays 与 chaos）：
+
+```bash
+make k8s-check
+```
+
+等价分步命令：
+
 ```bash
 kubectl kustomize deploy/k8s/00-platform >/dev/null
 kubectl kustomize deploy/k8s/10-config >/dev/null
@@ -31,8 +41,10 @@ kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs >/de
 kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful >/dev/null
 kubectl kustomize deploy/k8s/40-obs-local >/dev/null
 kubectl kustomize deploy/k8s/50-edge >/dev/null
+kubectl kustomize deploy/k8s/overlays/dev-desktop >/dev/null
 kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
 kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
+kubectl kustomize deploy/k8s/chaos >/dev/null
 ```
 
 ## 与开发态（Docker Compose）的差异

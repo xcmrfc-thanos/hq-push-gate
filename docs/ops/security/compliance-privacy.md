@@ -14,7 +14,7 @@
 - 鉴权：`Authorization: Bearer <access token>`；仅返回当前 `uid` 自身数据，不包含 `password_hash`、Webhook `secret`、`app_secret` 或带 token 的 webhook URL。
 - 涵盖 `biz-service` 业务表（`user`、`alert_rule`、`watch_group*`、`user_vip`、`user_webhook_endpoint`、`api_developer_config`、`open_usage_log`、`strategy_radar`、`radar_trigger_log`、`admin_audit_log`）并聚合 `notify` 内部导出接口。
 
-## 3. 账号注销（`DELETE /api/v1/me/account`，兼容 `POST /api/v1/me/account/delete`）
+## 3. 账号注销（`DELETE /api/v1/me/account`）
 
 - 事务内按依赖顺序清理业务数据（`open_usage_log`、`outbox_event`、`radar_trigger_log`、`strategy_radar`、`alert_rule`、`watch_group_item`、`watch_group`、`user_webhook_endpoint`、`api_developer_config`、`user_vip`、`"user"`）。
 - `afterCommit` 吊销身份：删除 Redis `refresh:{uid}`、写入 `auth:deleted:{uid}` 墓碑（TTL=2h）并清除 `user_vip:{uid}` 缓存。

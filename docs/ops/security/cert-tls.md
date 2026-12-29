@@ -79,4 +79,4 @@ cert-manager 暴露 `certmanager_certificate_expiration_timestamp_seconds`（Uni
 ## 4. 待外部环境落实
 - 真实域名与 DNS 托管记录、ACME 邮箱注入；
 - 公网 80/443 入口与 APISIX Ingress Controller 实际部署验证（ACME 挑战实测）；
-- cert-manager 指标抓取与 §3 告警规则由 obs 合入。
+- §3 告警规则已纳入 `deploy/observability/prometheus/rules/platform-and-capacity.yml`，上线前需在集群 Prometheus 配置 `cert-manager`（`:9402/metrics`）抓取目标。

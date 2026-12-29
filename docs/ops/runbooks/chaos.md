@@ -1,6 +1,6 @@
 # 混沌工程与故障演练（Chaos Mesh）
 
-本文档说明 `deploy/k8s/chaos/` 的 Chaos Mesh 清单、安装前置、实验步骤、观测口径与清理方式，对应 `docs/architecture/04-capacity-and-perf.md` §3/§4（S3b 重连风暴、S6 故障演练）与 安全与生产基线「压测与混沌」缺口收口。README 中关于 Chaos Mesh 的 集群验收 集群执行口径现由本目录清单支撑（本包不修改 README）。
+本文档说明 `deploy/k8s/chaos/` 的 Chaos Mesh 清单、安装前置、实验步骤、观测口径与清理方式，对应 `docs/architecture/04-capacity-and-perf.md` §3/§4（S3b 重连风暴、S6 故障演练）。
 
 ## 1. 清单
 

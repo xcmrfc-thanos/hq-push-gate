@@ -38,7 +38,7 @@ ClickHouse 26.8 (时序/选股/90d 告警归档)  +  Redis 8.2 (热快照/租约
 | 延迟 | 预警端到端（源→客户端收到） | P50 < 500ms，P99 < 2s |
 | 并发 | WebSocket 长连接 | 架构目标 **100 万**（见 [06-slo-and-baseline.md](./06-slo-and-baseline.md) 与 [04-capacity-and-perf.md](./04-capacity-and-perf.md)） |
 | 查询 | 行情/K线查询 | ≥ 1 万 QPS（缓存命中率 > 90%） |
-| AI 选股 | 全市场宽表筛选 | 10~50ms（`stock_snapshot_latest` + `stock_daily_indicator`） |
+| AI 选股 | 全市场宽表筛选 | ~3 MB 内存快照亚毫秒级；CK 宽表回源 10~50ms（`stock_snapshot_latest` + `stock_daily_indicator`） |
 | 数据 | 时序存储规模 | 百亿~千亿行（CK 分片 + S3 冷归档演进设计） |
 | 可用性 | 整体 SLO | 99.9%，核心链路 MTTR < 5min |
 | 扩展 | 水平扩展线性度 | Flink / WS 网关 / 查询服务扩容加速比 ≥ 0.7 |
@@ -84,4 +84,4 @@ ClickHouse 26.8 (时序/选股/90d 告警归档)  +  Redis 8.2 (热快照/租约
 | 新加入的工程师 | [README.md](../../README.md) → [01-overview.md](./01-overview.md) → [02-system-architecture.md](./02-system-architecture.md) → [03-data-and-contracts.md](./03-data-and-contracts.md) |
 | 前端 / 接入开发 | [web/README.md](../../web/README.md) → [03-data-and-contracts.md](./03-data-and-contracts.md) → [05-security-and-api.md](./05-security-and-api.md) |
 | 运维 / SRE | [ops/README.md](../ops/README.md) → [deploy/k8s/README.md](../../deploy/k8s/README.md) → [06-slo-and-baseline.md](./06-slo-and-baseline.md) |
-| 架构评审 | [04-capacity-and-perf.md](./04-capacity-and-perf.md) → [07-adr.md](./07-adr.md) |
+| 架构评审 | [04-capacity-and-perf.md](./04-capacity-and-perf.md) → [07-adr.md](./07-adr.md) → [08-adr-v1-perf-scoring.md](./08-adr-v1-perf-scoring.md) |

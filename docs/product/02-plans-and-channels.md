@@ -1,6 +1,6 @@
 # 商业化与通知渠道设计（通知渠道层 / 商业化层 / 开放平台层）
 
-> 状态：设计稿（2026-09-07），实施分期见 §10；冻结契约（docs/architecture/03-data-and-contracts.md §1/§2 proto/Topic/告警 ID 语义）零变更，
+> 状态：`v1.0.0` 设计与规范（实施分期见 §10）；冻结契约（[03-data-and-contracts.md](../architecture/03-data-and-contracts.md) §1/§2 proto/Topic/告警 ID 语义）零变更，
 > 本设计全部落在"加表、加字段、加适配器、加鉴权模式"，不触碰冻结项。
 > 业务规则来源：产品运营设计（套餐配额/渠道偏好/降级/熔断/开放平台），本文负责映射到 hq-push-gate 架构。
 
@@ -8,11 +8,11 @@
 
 ## 1. 定位与三层分解
 
-| 层 | 内容 | 依赖 | 实施分期 |
+| 层 | 内容 | 依赖 | 实施状态 |
 |---|---|---|---|
-| **L1 通知渠道层** | 邮件（阿里云 DirectMail）/短信适配器、服务商回调、退订闭环、渠道偏好降级、成本熔断 | notify 状态机（已有）+ Redis 熔断键位（docs/architecture/03-data-and-contracts.md §5 预留） | 阶段 A（阶段 后，**告警可靠性短板，最高优先**） |
-| **L2 商业化层** | 套餐（free/vip1~3）、H5/API 共享配额、短信权限门控 | biz-service + user_vip 表（新增）+ alert_rule（已有） | 阶段 B（阶段） |
-| **L3 开放平台层** | accessKey 鉴权、WebHook 投递（签名/重试）、开发者 WS、事件报文 | ws-gateway（已有，加鉴权模式）+ notify（加 webhook 通道）+ api_developer_config（新增） | 阶段 C（阶段 后半） |
+| **L1 通知渠道层** | 邮件（SMTP / 阿里云 DirectMail）/短信适配器、服务商回调、退订闭环、渠道偏好降级、成本熔断 | notify 状态机 + Redis 熔断键位（[03-data-and-contracts.md](../architecture/03-data-and-contracts.md) §5） | 第一期（已落地） |
+| **L2 商业化层** | 套餐（free/vip1~3）、H5/API 配额、短信权限门控 | biz-service + `user_vip` 表 + `alert_rule` | 第二期（已落地） |
+| **L3 开放平台层** | AK/SK 签名鉴权、WebHook 投递（v2 签名/重试）、开发者 WS（60s ticket）、事件报文 | ws-gateway + notify webhook 通道 + `api_developer_config` | 第三期（已落地） |
 
 **核心判断**：核心告警链路（Flink 规则匹配 → alert_event → ws_push → 补拉）已实现且强于外部方案
 （对方"WS 断线不补发靠客户兜底"，本系统为 Kafka 持久化 + 72h 补拉，商业化时这是分级服务能力）。
@@ -26,11 +26,11 @@
 |---|---|---|
 | "行情扫描触发告警投 MQ" | Flink TickRuleJob → alert_event（已有） | 不动（Kafka 流总线，无 RocketMQ） |
 | "订阅表 user_stock_subscribe" | **不建新表**：`alert_rule` 就是其超集（PRICE_ABOVE/BELOW/PCT_CHANGE + condition JSON + symbol + cooldown） | 配额 = `count(alert_rule where user_id and status=1)`；条件 JSON 内加 `direction` 字段表达"只涨报/只跌报"（RuleMsg.condition 是 string 装 JSON，**不改 proto，无需 ADR**） |
-| "WS 推送告警给开发者" | 复用 ws-gateway（64 槽位/订阅/心跳/drain 全现成），**60s 一次性 ticket 鉴权**（docs/architecture/05-security-and-api.md §5.2，禁 `?accessKey=` 防 AK 进日志） | 与用户 JWT 并列（tk_ 票据或 JWT） |
+| "WS 推送告警给开发者" | 复用 ws-gateway（64 槽位/订阅/心跳/drain 全现成），**60s 一次性 ticket 鉴权**（[05-security-and-api.md](../architecture/05-security-and-api.md) §5.2，禁 `?accessKey=` 防 AK 进日志） | 与用户 JWT 并列（tk_ 票据或 JWT） |
 | "MQ 消费做渠道决策" | notify 消费 alert_event（已有）→ **新增投递决策器**（渠道偏好/熔断/降级）→ 通道适配器 | notify 状态机/重试/死信全部复用 |
 | "history 补偿接口" | `GET /alerts?cursor=`（已有，72h 窗口） | 开发者文档直接引用 |
 | "防抖冷却" | alert_rule.cooldown_sec（已有，Flink 内实现） | 默认 60s，套餐可上调 |
-| "全局限流键" | docs/architecture/03-data-and-contracts.md §5 预留的 `rl:{scope}:{id}` | 熔断计数直接用此键位 |
+| "全局限流键" | [03-data-and-contracts.md](../architecture/03-data-and-contracts.md) §5 预留的 `rl:{scope}:{id}` | 熔断计数直接用此键位 |
 | 用户体系 | user 表（已有）+ user_vip（新增，1:1 扩展） | 不改 user 表结构 |
 
 ---
@@ -183,7 +183,7 @@ type Channel interface {
 
 | 回调 | 路径（APISIX 公网 HTTPS，免 JWT 但带签名校验） | 处理 |
 |---|---|---|
-| EventBridge 邮件事件 | `POST /internal/hooks/dmail`（APISIX 路由单独放行+IP 白名单） | 验签 → 同步落 notify_send_log（回执量级低，**不进 MQ，全阶段 无需新 Topic/ADR**；>100/s 再评估新 Topic 届时走 ADR） |
+| EventBridge 邮件事件 | `POST /internal/hooks/dmail`（APISIX 路由单独放行+IP 白名单） | 验签 → 同步落 notify_send_log（回执量级低，**不进 MQ，无需新 Topic/ADR**；>100/s 再评估新 Topic 届时走 ADR） |
 | 短信回执 | `POST /internal/hooks/sms` | 验签 → 落库 |
 
 原则：hook 入口只做**验签 + 参数校验 + 落库**，重业务（退订展开等）异步 goroutine；
@@ -210,8 +210,8 @@ type Channel interface {
 ### 6.1 接入模型
 
 - 开发者在 user 体系注册 → 分配 `access_key` + `app_secret`（api_developer_config）；
-- 订阅/查询 REST：**AK/SK 签名鉴权**（`/open/v1/*`，docs/architecture/05-security-and-api.md §5——`X-Signature=HMAC-SHA256(...)` + timestamp ±300s + nonce 防重放；**不使用裸 `Bearer accessKey`**，v1.0 已实装）；
-- 事件推送二选一：**WS 长连接**（复用 ws-gateway，**60s 一次性 ticket**，禁止 `?accessKey=` 直连防 AK 进日志，docs/architecture/05-security-and-api.md §5.2）或 **WebHook**（notify webhookAdapter，v2 签名）。
+- 订阅/查询 REST：**AK/SK 签名鉴权**（`/open/v1/*`，[05-security-and-api.md](../architecture/05-security-and-api.md) §5——`X-Signature=HMAC-SHA256(...)` + timestamp ±300s + nonce 防重放；**不使用裸 `Bearer accessKey`**）；
+- 事件推送二选一：**WS 长连接**（复用 ws-gateway，**60s 一次性 ticket**，禁止 `?accessKey=` 直连防 AK 进日志，[05-security-and-api.md](../architecture/05-security-and-api.md) §5.2）或 **WebHook**（notify webhookAdapter，v2 签名）。
 
 ### 6.2 开发者 WS（复用 ws-gateway）
 
@@ -231,7 +231,7 @@ type Channel interface {
 
 ### 6.3 WebHook 投递（webhookAdapter）
 
-- POST hook_url，头：`X-Hook-Sign: sha256=HMAC(app_secret, ts.nonce.SHA256(body))`（**v2 防重放**，v1.0 实装，docs/architecture/05-security-and-api.md §5.3）、`X-Hook-Timestamp`、`X-Hook-Nonce`、`X-Hook-Version: 2`、`X-Event-Type`、`X-Request-Id`；
+- POST hook_url，头：`X-Hook-Sign: sha256=HMAC(app_secret, ts.nonce.SHA256(body))`（**v2 防重放**，[05-security-and-api.md](../architecture/05-security-and-api.md) §5.3）、`X-Hook-Timestamp`、`X-Hook-Nonce`、`X-Hook-Version: 2`、`X-Event-Type`、`X-Request-Id`；
 - 2xx 成功；非 2xx 重试 3 次（2s/5s/10s，复用 notify_retry）；耗尽落库供查询，**不阻塞主流程**；
 - 断线/失败不补推，开发者用 `GET /alerts?cursor=` 补偿（已有接口，文档引用）。
 
@@ -241,12 +241,12 @@ type Channel interface {
 
 | 接口 | 说明 | 鉴权 |
 |---|---|---|
-| `POST /api/v1/alarm/subscribe` | 创建订阅（糖衣，映射 alert_rule，§3.3） | JWT（AK/SK 面在 /open/v1，docs/architecture/05-security-and-api.md §1.1） |
+| `POST /api/v1/alarm/subscribe` | 创建订阅（糖衣，映射 `alert_rule`，§3.3） | JWT（AK/SK 面在 `/open/v1`，[05-security-and-api.md](../architecture/05-security-and-api.md) §1.1） |
 | `DELETE /api/v1/alarm/subscribe` | 按 subscribeKey 停用订阅（SubscribeController `@RequestParam subscribeKey`） | 同上 |
-| `GET /api/v1/alarm/subscriptions` | 订阅列表（= 生效 alert_rule 投影） | 同上 |
-| `GET /api/v1/alarm/history` | 历史告警（= 既有 /alerts?cursor= 的别名投影） | 同上 |
-| `GET /api/v1/developer/config` / `PUT` | 开发者 push_mode/hook_url 配置 | accessKey |
-| `POST /internal/hooks/dmail`、`/internal/hooks/sms` | 服务商回调（APISIX 单独路由+白名单） | 验签 |
+| `GET /api/v1/alarm/subscriptions` | 订阅列表（= 生效 `alert_rule` 投影） | 同上 |
+| `GET /api/v1/alarm/history` | 未单独建别名路由；客户端统一使用 `GET /api/v1/alerts?cursor=` 补拉与分页查询 | JWT |
+| `GET /api/v1/developer/config` / `PUT` | 开发者 `push_mode`/`hook_url` 配置（开放面 `GET /open/v1/developer/config` 使用 AK/SK） | JWT |
+| `POST /internal/hooks/dmail`、`/internal/hooks/sms` | 服务商回调（APISIX 单独路由+限流） | 验签 |
 
 冻结项核对：不新增/删除 Topic、不改 proto 字段、告警 ID 语义不变；新增 REST 路径与表均不属冻结范围。
 
@@ -254,9 +254,9 @@ type Channel interface {
 
 ## 8. 数据模型变更（迁移实况与草案）
 
-> **历史存档说明（ADR-044，2026-12-18）**：本节 §8.1~§8.3 的 SQL 代码块是 PostgreSQL 18 时代迁移草案/实况存档，
-> 其中的 `BIGINT` / `AUTO_INCREMENT` / `IDENTITY` 主键描述已过时；现行权威 DDL 为 `migrations/postgres/0001_init.sql`，
-> 全部业务主键与引用列已统一为 `UUID DEFAULT uuidv7()`（标准带横线字符串）。
+> **历史存档说明（ADR-043/044/051）**：本节 §8.1~§8.3 的 SQL 代码块是**早期关系型库迁移草案历史存档**，
+> 其中的 `BIGINT` / `AUTO_INCREMENT` / `DATETIME` 主键与类型描述已过时；现行权威 DDL 已统一收敛至 `migrations/postgres/0001_init.sql`，
+> 全部业务主键与引用列均已统一为 `UUID DEFAULT uuidv7()`（标准带横线字符串）。
 
 ### 8.1 V3（已合并至 `migrations/postgres/0001_init.sql`，原 V3 商业化与渠道表）
 
@@ -306,7 +306,7 @@ ALTER TABLE alert_record MODIFY id BIGINT NOT NULL AUTO_INCREMENT;
 
 > 注（v1.0.0 现状）：Webhook / 飞书 / 钉钉 / 企业微信多端点已统一收口至单表 `user_webhook_endpoint`，支持按规则与策略雷达多对多绑定。
 
-### 8.2 V4 已实施（Branch 12 开放层，已整合至 `migrations/postgres/0001_init.sql`）
+### 8.2 开放层表草案（已整合至 `migrations/postgres/0001_init.sql`）
 
 ```sql
 CREATE TABLE api_developer_config (
@@ -319,15 +319,15 @@ CREATE TABLE api_developer_config (
 );
 ```
 
-### 8.3 v1.0~v1.0 变更实况（V5~V8b，2026-09-07 补载）
+### 8.3 后续演进表摘要（已全部整合至 `migrations/postgres/0001_init.sql`）
 
-- **V5 `llm_provider` / `llm_model`**（v1.0）：LLM 多提供商渠道表，`api_key_enc` 为 `v1:` AES-GCM 密文（docs/architecture/05-security-and-api.md §7.2），model_type=chat|embedding|image；
-- **V6 `notify_channel`**（v1.0）：通知渠道密文表（mail/sms），`config_enc` 承载 SMTP/短信 AK 配置，30s TTL 热加载；
-- **V7 `open_usage_log`**（v1.0）：开放面计量（access_key/path/status/latency），计费数据底座；
-- **V8 `admin_audit_log`**（v1.0）：管理操作审计（grant 套餐/rotate secret 等）；
-- **V8b `user.phone`**（v1.0）：用户手机号列（短信收件人），`uk_phone` 唯一索引。
-- **V9 清理索引**（2026-09-10）：`outbox_event(status, published_at)` / `notify_send_log(created_at)`，支撑数据生命周期清理 Job（docs/architecture/03-data-and-contracts.md 保留策略章节）。
-- 迁移应用统一走 `scripts/migrate/apply.sh`（schema_migrations 幂等；版本演进记录 §2.5）。
+- **`llm_provider` / `llm_model`**：LLM 多提供商渠道表，`api_key_enc` 为 `v1:` AES-256-GCM 密文（[05-security-and-api.md](../architecture/05-security-and-api.md) §7.2），`model_type=chat|embedding|image`；
+- **`notify_channel`**：通知渠道密文表（mail/sms），`config_enc` 承载 SMTP/短信 AK 配置，30s TTL 热加载；
+- **`open_usage_log`**：开放面计量（access_key/path/status/latency），计费数据底座；
+- **`admin_audit_log`**：管理操作审计（grant 套餐/rotate secret/用户治理等）；
+- **`user.phone`**：用户手机号列（短信收件人），`uk_phone` 唯一索引；
+- **清理索引**：`outbox_event(status, published_at)` / `notify_send_log(created_at)`，支撑数据生命周期清理 Job（[03-data-and-contracts.md](../architecture/03-data-and-contracts.md) 保留策略章节）。
+- 迁移应用统一走 `scripts/migrate/apply.sh`（`schema_migrations` 幂等 + SHA-256 checksum 校验）。
 
 ---
 
@@ -347,9 +347,9 @@ CREATE TABLE api_developer_config (
 
 | 阶段 | 内容 | 验收口径 |
 |---|---|---|
-| **A 渠道层（阶段 后，Branch 9 `feature/notify-channel`）** | DirectMail 适配器 + EventBridge 回调 + 退订闭环 + 熔断 + notify_send_log；SMS/IM/webhook 接线由 v1.0 补齐 | 真实邮件告警端到端送达；退订删除订阅；熔断触发降级可观测 |
-| **B 商业层（阶段，Branch 11）** | user_vip + 配额校验 + 短信适配器 + 渠道偏好降级 + PCT_CHANGE direction 支持 | 免费/付费档位配额拦截正确；优先短信降级路径实测 |
-| **C 开放层（阶段 后半，Branch 12）** | accessKey + 开发者 WS 复用 + WebHook 投递 + 签名 + 事件报文 | 开发者从订阅到收到 WS/WebHook 告警端到端；签名校验拒绝伪造 |
+| **第一期（渠道层，已落地）** | SMTP / DirectMail 适配器 + EventBridge 回调 + 退订闭环 + 熔断 + `notify_send_log` + SMS/IM/webhook 接线 | 邮件/IM/短信告警端到端送达；退订停用订阅；熔断降级可观测 |
+| **第二期（商业层，已落地）** | `user_vip` + 配额校验 + 短信权限门控 + 渠道偏好降级 + `PCT_CHANGE` `direction` 支持 | 免费/付费档位配额拦截正确；优先短信降级路径实测 |
+| **第三期（开放层，已落地）** | AK/SK 签名 + 开发者 WS（60s ticket）+ WebHook v2 签名投递 + 事件报文 | 开发者从订阅到收到 WS/WebHook 告警端到端；签名校验拒绝伪造 |
 
 ---
 
@@ -376,7 +376,7 @@ CREATE TABLE api_developer_config (
 > （负值输入由解析/校验层归一化为 `direction:"down"`）；查询侧边界语义与 Flink 触发语义对齐
 > （up: pct≥t / down: pct≤-t / both: \|pct\|≥t）；`limit:true` 时 direction 仅允许 up/down。
 
-### 11.1 T0 批：tick 实时可算（Branch 13，1~2 周）
+### 11.1 T0 批：tick 实时可算（已落地）
 
 | # | 类型（用户语义） | 枚举映射 | condition schema | 触发语义 | 防抖 |
 |---|---|---|---|---|---|
@@ -397,7 +397,7 @@ CREATE TABLE api_developer_config (
 - #9/#10 涨停价 = pre_close × (1+板块幅度)，四舍五入到 0.01；`limit:true` 时 threshold 由 Flink 推导，用户只给 direction。
 - 全部基于 tick 双字段（last/pre_close），无外部依赖。
 
-### 11.2 T1 批：日线/分钟线宽表后（Branch 14，依赖 stock_daily 宽表）
+### 11.2 T1 批：日线/分钟线宽表后（依赖 `stock_daily` / `stock_daily_indicator` 宽表）
 
 > 已收口至 `scripts/daily/compute_daily_indicators.py`（收盘聚合与日频指标宽表计算）与 `services/ai-query`（20 类参数化条件）。
 
@@ -461,11 +461,11 @@ CREATE TABLE api_developer_config (
 
 ### 11.6 分期与工作量
 
-| 批次 | 分支 | 类型 | 依赖 | 工作量 |
-|---|---|---|---|---|
-| T0 | Branch 13 | #1-#11（11 种） | 无（现有 tick 流） | Flink 匹配扩展 + direction/limit/once + 窗口状态，1~2 周 |
-| T1 | Branch 14 | #12-#23（12 种） | stock_daily 宽表 + 指标预计算任务 + Redis 基线 | 2~3 周 |
-| T2 | 远期 | #24-#28 | 基本面/事件数据源立项 | 单独立项 |
+| 批次 | 类型 | 依赖 | 说明 |
+|---|---|---|---|
+| T0（已落地） | #1-#11（11 种） | 无（现有 tick 流） | 实时计算引擎匹配（`go` / `flink`）+ `direction`/`limit`/`once` + 滑窗状态 |
+| T1（已落地于查询侧） | #12-#23（12 种） | `stock_daily` + `stock_daily_indicator` 宽表 | 由 `scripts/daily/compute_daily_indicators.py` 与 `services/ai-query` 承载 |
+| T2（远期规划） | #24-#28 | 基本面/事件数据源立项 | 单独立项评估 |
 
 ### 11.7 双引擎评估架构（设计决策）
 
@@ -473,17 +473,17 @@ CREATE TABLE api_developer_config (
 
 | 引擎 | 规则 | 数据 | 触发 |
 |---|---|---|---|
-| **实时引擎**（现有 Flink TickRuleJob 扩展） | T0 批 11 种（tick 双字段可算） | tick_raw 流 | 逐 tick |
-| **日频引擎**（收盘批量评估作业，Branch 14 新增） | T1 批 12 种（MA/量比/新高/连涨等） | stock_daily 宽表 + INDICATOR 规则表 | 每交易日收盘后一次 |
+| **实时引擎**（`market-worker` `go` 引擎 / Flink `TickRuleJob`） | T0 批 11 种（tick 双字段可算） | `tick_raw` 流 | 逐 tick |
+| **日频引擎**（收盘批量评估作业） | T1 批 12 种（MA/量比/新高/连涨等） | `stock_daily` 宽表 + `INDICATOR` 规则表 | 每交易日收盘后一次 |
 
 决策理由：
-1. T1 的基线（均量/MA/前高）需要历史窗口——Flink 实时路径逐 tick 读 Redis 基线在 10 万 tick/s 下不可行；
-2. 日频规则的语义本来就是"收盘确认"，批量评估零状态、可重放、实现成本为 Flink 路径的零头；
-3. 批量评估直接产出冻结契约的 alert_event 进 Kafka，渠道层（notify）/WS 通知全链路复用，零改动。
+1. T1 的基线（均量/MA/前高）需要历史窗口——实时路径逐 tick 读 Redis 基线在 10 万 tick/s 下不可行；
+2. 日频规则的语义本来就是"收盘确认"，批量评估零状态、可重放、实现成本远低于流式路径；
+3. 批量评估直接产出冻结契约的 `alert_event` 进 Kafka，渠道层（notify）/WS 通知全链路复用，零改动。
 
-落点：批量评估作业 全阶段 以脚本形态（scripts/daily/，与对账脚本同模式）；阶段+ 转 K8s CronJob。
+落点：日频指标与评分作业已落位于 `scripts/daily/`，生产环境通过 `deploy/k8s/30-jobs/` CronJob 定时调度。
 
-**stock_daily 宽表**（CK，Branch 14）：`ReplacingMergeTree(ingest_version) ORDER BY (market, symbol, date)`，
+**`stock_daily` 宽表**（CK）：`ReplacingMergeTree(ingest_version) ORDER BY (market, symbol, date)`，
 列：date、OHLC、pre_close、pct_chg、volume、amount、amplitude、vol_ma5、vol_ratio、high_20d、low_20d、consec_up_days、consec_down_days。
 来源：kline_local 1m 收盘聚合 + 东财日线对账修正；派生列（量比/连涨天数）由日批任务回填。
 

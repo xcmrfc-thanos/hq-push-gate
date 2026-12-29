@@ -44,7 +44,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 
 ## 3. K8s 与 CI 接入
 
-- 镜像：`docker build -f scripts/migrate/Dockerfile -t ghcr.io/hqpush/db-migrate:1.0.0 .`（含 `migrations/`）。
+- 镜像：`docker build -f scripts/migrate/Dockerfile -t ghcr.io/<owner>/db-migrate:v1.0.0-<short-sha> .`（含 `migrations/`；生产禁止覆盖式标签）。
 - K8s Job：`deploy/k8s/30-jobs/migrate-job.yaml`（ns-infra，`backoffLimit: 0`，Secret `migrate-secrets.pg-password` 注入）。
   发版顺序：`kubectl -n ns-infra delete job migrate-pg --ignore-not-found && kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml` → 等待 complete → 再滚动业务 Deployment；失败时禁止继续发版。
   Job 名称固定，重跑前需删除旧 Job（或流水线用 `kubectl create job --from=cronjob/...` 生成唯一名）。
@@ -71,7 +71,7 @@ PostgreSQL 常见锁风险与约定：
 - checksum 篡改：修改已应用 `0001_init.sql` 后 `--status`/apply 均报 `CHECKSUM MISMATCH` 并返回 1，apply 不继续执行后续迁移；
 - drift：插入仓库不存在的 `0099_ghost.sql` 记录后 `--verify` 报 `DRIFT` 返回 1；
 - 并发安全：事务内 advisory lock + 事务内重查；`--no-transaction` 会话级锁已用临时迁移验证可登记；
-- ClickHouse 流程沿用原有 HTTP 单语句执行 + checksum 校验（未在本地起 CK 容器冒烟，需在预发验证）。
+- ClickHouse 迁移沿用 HTTP 单语句执行 + checksum 校验，上线前须在预发环境完成一次 ClickHouse 迁移冒烟验证。
 
 ## 6. 迁移编写约束
 - `scripts/migrate/verify_migrations.py` 会在 `migrations/postgres` 出现 `BEGIN/COMMIT` 或 `CONCURRENTLY` 时直接失败。

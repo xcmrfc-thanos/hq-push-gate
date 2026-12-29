@@ -110,7 +110,7 @@ scripts/restore/restore.sh pitr --target-time 2026-12-19T02:00:00Z --name pg-hq-
 - 异常与改进项：
 ```
 
-## 5. 指标与告警要求（obs 协作项）
+## 5. 指标与告警规则
 
 `deploy/observability/prometheus/rules/platform-and-capacity.yml` 已纳入以下告警规则：
 

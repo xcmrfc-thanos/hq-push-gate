@@ -1,12 +1,16 @@
 # ws-gateway 连接容量、keepalive 与 nofile/sysctl 运维说明
 
-说明单实例连接上限、服务端 ping/keepalive、SIGTERM readiness drain，以及部署侧 nofile/sysctl 要求（部署清单不在本仓库 runtime 变更范围，需 ci/infra 按本文落实）。
+说明单实例连接上限、服务端 ping/keepalive、SIGTERM readiness drain，以及部署侧 `nofile`/`sysctl` 配置要求。
 
-## 1. 运行时能力（本次代码已落地）
+## 1. 运行时能力
 
 | 配置（前缀 `WS_GATEWAY_`） | 默认 | 说明 |
 |---|---|---|
 | `MAX_CONNS` | `200000` | 单实例最大连接数（`<=0` 不限制）。超限在握手前返回 HTTP 503 + `Retry-After: 5`，并计数 `ws_connections_rejected_total`；名额在握手/在线期间占用、失败鉴权自动归还（`active` 原子计数，避免并发超卖） |
+| `MAX_CONNS_PER_USER` | `10` | 单用户最大在线连接数（`<=0` 不限；`.env.example` 示例设为 `5`）；超限返回 HTTP `429` |
+| `MAX_SUBS` | `200` | 单连接订阅标的上限（冻结契约） |
+| `FRAME_RATE` | `20` | 单连接上行帧速率上限（帧/秒） |
+| `ENTITLE_RECHECK` | `5m` | 在线连接套餐权益复核周期（见 ADR-040） |
 | `PING_INTERVAL` | `30s` | 写循环周期发送 RFC6455 Ping（payload `ka`），发送成功计数 `ws_pings_sent_total`；`<=0` 关闭服务端 ping |
 | `READ_TIMEOUT` | `90s` | 连接读超时；PongHandler 收到 pong 后顺延，超时无 pong/上行帧则关闭连接释放资源；客户端 `ping` 帧同样续期 |
 | `DRAIN_GRACE` | `10s` | SIGTERM 后 drain 宽限等待 |
@@ -22,9 +26,9 @@
 
 > 建议 K8s `terminationGracePeriodSeconds` ≥ `DRAIN_GRACE` + 5s，并保留现有 `preStop` 让 Endpoints 摘除先于 drain。
 
-## 2. 部署侧需要配置（ci/infra 落地）
+## 2. 部署侧配置要求
 
-当前仓库 runtime 不改 `deploy/k8s` 与 Compose，以下需在部署清单/节点初始化中补齐（可交给 infra/ci 任务）：
+以下内核与文件句柄参数需在生产部署清单或节点初始化脚本中落实：
 
 ### 2.1 文件描述符（nofile）
 

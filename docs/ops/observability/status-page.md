@@ -42,9 +42,13 @@ kubectl -n ns-web patch configmap maintenance-mode --type merge \
   -p '{"data":{"maintenance":"false","message":"所有系统运行正常。"}}'
 ```
 
-### 单机开发（standalone APISIX）
-1. 启动状态页：`docker build -f deploy/status-page/Dockerfile -t hqpush/status-page:1.0.0 . && docker run --rm -p 23040:8080 hqpush/status-page:1.0.0`
-   （如需改公告，挂载覆盖 `/srv/flags` 或修改镜像内默认文件；`compose` 未内置该服务，属可选开发依赖）；
+### 单机开发（Compose / standalone APISIX）
+1. 启动状态页（优先使用内置 `status` profile）：
+   ```bash
+   docker compose -f deploy/docker-compose.yml --profile status up -d status-page
+   # 映射 127.0.0.1:23040 -> 8080；也可手工构建：
+   # docker build -f deploy/status-page/Dockerfile -t hqpush/status-page:1.0.0 . && docker run --rm -p 23040:8080 hqpush/status-page:1.0.0
+   ```
 2. 维护时把 `deploy/apisix/maintenance-route.example.yaml` 的路由合并进 `deploy/apisix/apisix.yaml` 的 `routes` 并重启 apisix 容器；结束时移除该路由并重启。
 
 ## 3. 验证
@@ -71,6 +75,5 @@ python3 -c "import yaml; list(yaml.safe_load_all(open('deploy/k8s/50-edge/status
 - 维护期间 Prometheus 对业务端点的拨测告警应先静默（Alertmanager silence），避免告警风暴；恢复后确认无遗留 silence。
 
 ## 5. 待外部环境落实
-- 公网域名/入口与 `status-page` 镜像 CI 构建（`ghcr.io/hqpush/status-page:1.0.0` 目前为占位）；
-- 若需多地域状态页/历史事件记录，需接入外部状态页服务或持久化存储（当前为静态公告 + 配置开关）；
-- `deploy/docker-compose.yml` 未内置 status-page 服务（obs 负责 compose，可按需添加非必需 profile）。
+- 公网域名/入口与 TLS 证书接线（`status-page` 镜像已纳入 `.github/workflows/release.yml` 11 镜像发布矩阵）；
+- 若需多地域状态页/历史事件记录，需接入外部状态页服务或持久化存储（当前为静态公告 + 配置开关）。

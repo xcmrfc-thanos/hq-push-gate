@@ -245,7 +245,7 @@
       <text x="1210" y="456" text-anchor="middle" font-size="14.5" font-weight="700" fill="#FEF3C7">biz-service</text>
       <text x="1210" y="476" text-anchor="middle" font-size="10.5" font-weight="600" fill="#FBBF24">Java 21 · SpringBoot 4.1</text>
       <line x1="1128" y1="488" x2="1292" y2="488" stroke="#3D3018"/>
-      <text x="1210" y="509" text-anchor="middle" font-size="10.5" fill="#FDE68A">规则 / 策略雷达(4组件)</text>
+      <text x="1210" y="509" text-anchor="middle" font-size="10.5" fill="#FDE68A">规则 / 策略雷达 / rule-core</text>
       <text x="1210" y="528" text-anchor="middle" font-size="10.5" fill="#E2E8F0">PG 18 + Outbox + OTel</text>
       <text x="1210" y="547" text-anchor="middle" font-size="10.5" fill="#E2E8F0">商业化 / 隐私 / OpenAPI</text>
 
@@ -324,13 +324,13 @@
     <g stroke-width="1.8" fill="none">
       <line x1="420" y1="730" x2="420" y2="812" stroke="#38BDF8" marker-end="url(#arrC)"/>
       <line x1="680" y1="812" x2="680" y2="732" stroke="#F472B6" marker-end="url(#arrK)"/>
-      <line x1="1010" y1="730" x2="1010" y2="812" stroke="#38BDF8" marker-end="url(#arrC)"/>
+      <line x1="1170" y1="730" x2="1170" y2="812" stroke="#38BDF8" marker-end="url(#arrC)"/>
       <line x1="1364" y1="812" x2="1364" y2="732" stroke="#A78BFA" marker-end="url(#arrP)"/>
     </g>
     <g font-size="10" font-weight="600">
       <text x="428" y="778" fill="#7DD3FC">tick_raw · rule_bcast</text>
       <text x="688" y="778" fill="#F9A8D4">alert_event · snapshot_kline</text>
-      <text x="1018" y="778" fill="#7DD3FC">tick_raw · kline</text>
+      <text x="1178" y="778" fill="#7DD3FC">tick_raw · kline</text>
       <text x="1372" y="778" fill="#C4B5FD">rule_bcast(compact)</text>
     </g>
 
@@ -456,7 +456,7 @@
       <!-- Kafka <-> Flink / Ingest / Outbox -->
       <circle r="3.5" fill="#38BDF8"><animateMotion dur="1.8s" begin="0s" repeatCount="indefinite" path="M 420 730 V 812"/></circle>
       <circle r="3.5" fill="#F472B6"><animateMotion dur="1.8s" begin="-0.9s" repeatCount="indefinite" path="M 680 812 V 732"/></circle>
-      <circle r="3.2" fill="#38BDF8"><animateMotion dur="1.8s" begin="-0.45s" repeatCount="indefinite" path="M 1010 730 V 812"/></circle>
+      <circle r="3.2" fill="#38BDF8"><animateMotion dur="1.8s" begin="-0.45s" repeatCount="indefinite" path="M 1170 730 V 812"/></circle>
       <circle r="3.2" fill="#A78BFA"><animateMotion dur="1.8s" begin="-1.35s" repeatCount="indefinite" path="M 1364 812 V 732"/></circle>
       <!-- Compute -> Storage (bottom) -->
       <circle r="3.5" fill="#6EE7B7"><animateMotion dur="3.6s" begin="0s" repeatCount="indefinite" path="M 1180 928 V 956 Q 1180 964 1172 964 H 468 Q 460 964 460 972 V 1014"/></circle>

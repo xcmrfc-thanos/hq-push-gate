@@ -8,7 +8,7 @@
 |---|---|---|
 | 模拟 tick 源 | `scripts/load/run-tick-source.sh`（`make load-tick-source`） | 调 `scripts/bench/tick-source` 向 `hq-gateway /ingest/ticks` 批量灌 tick；支持 `--rate` / `--duration` / `--gateway-url` / `--symbols` / `--batch-size` |
 | WS 压测客户端 | `scripts/load/run-ws-bench.sh`（`make load-ws-bench`） | 调 `scripts/bench/ws-bench` 建立并发 WS 连接并订阅/ACK；支持 `--addr` / `--users` / `--symbols` / `--duration` / `--secret` / `--channels` |
-| 造用户/规则 | admin API（`HQ_BENCH_ENABLED=true`） | `POST /api/v1/admin/bench/users`、`POST /api/v1/admin/bench/rules`、`POST /api/v1/admin/scripts/bench/tick-source`（见 README 压测节） |
+| 造用户/规则 | admin API（`HQ_BENCH_ENABLED=true`） | `POST /api/v1/admin/bench/users`、`POST /api/v1/admin/bench/rules`、`POST /api/v1/admin/bench/tick-source` |
 | 故障注入 | `deploy/k8s/chaos/` + `docs/ops/runbooks/chaos.md` | Pod kill / 网络延迟 / 网络分区 |
 
 ### 1.1 快速命令
@@ -20,7 +20,7 @@
 curl -X POST -H "X-Internal-Token: dev-internal-token" -H "Content-Type: application/json" \
   -d '{"count":50}' http://127.0.0.1:23026/api/v1/admin/bench/users
 curl -X POST -H "X-Internal-Token: dev-internal-token" -H "Content-Type: application/json" \
-  -d '{"userId":1,"count":500}' http://127.0.0.1:23026/api/v1/admin/bench/rules
+  -d '{"userId":"<user-uuid>","count":500}' http://127.0.0.1:23026/api/v1/admin/bench/rules
 
 # S1/S2：tick 阶梯压测（每档 60s，示例 1000 → 5000 → 10000）
 scripts/load/run-tick-source.sh --rate 1000  --duration 60 --output artifacts/load/s1-1k.log
@@ -31,8 +31,8 @@ scripts/load/run-tick-source.sh --rate 10000 --duration 60 --output artifacts/lo
 scripts/load/run-ws-bench.sh --users 300 --symbols 5 --duration 40s \
   --secret dev-jwt-secret --output artifacts/load/s3-300.log
 
-# K8s dev-desktop 全链路（hq-gateway 开 sim 源）
-kubectl -n ns-realtime port-forward svc/ws-gateway 23024:23024 &
+# K8s dev-desktop 全链路（hq-gateway 开 sim 源；ws-gateway 位于 ns-push）
+kubectl -n ns-push port-forward svc/ws-gateway 23024:23024 &
 scripts/load/run-ws-bench.sh --addr ws://127.0.0.1:23024/ws --users 1000 --duration 60s
 ```
 
@@ -79,7 +79,7 @@ simulator:
 
 ## 4. 结果归档模板
 
-> 每次实验复制本节到外部压测归档或 MR/PR 摘要；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（遵循仓库工程规范，禁止提交大体积压测结果）。
+> 每次实验复制本节到外部压测归档或 MR/PR 摘要；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（禁止提交大体积压测原始产物至 Git 仓库）。
 
 ```markdown
 ### <experiment_id> — <场景标题>

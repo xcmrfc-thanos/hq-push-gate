@@ -11,7 +11,7 @@
 | ClickHouse `26.8` | ✅ | ✅（内存限额 `512MB` + `deploy/clickhouse/lite-config.xml` 低内存配置） |
 | Kafka `4.4.0` + Flink `2.3.1` | ✅（~3GB+ 内存） | ❌ 关闭（策略雷达直接扫描 CK + PG） |
 | APISIX `3.21` / 监控栈 | 按 profile 开启 | ❌ 关闭 |
-| 需启动的业务进程 | 7 个后端服务 + Web | **仅需 3 个**：`ai-query` + `biz-service`（`-Xmx384m`）+ 静态前端 |
+| 需启动的业务进程 | 6 个核心后端服务（4 Go + `biz-service` + `ai-query`）+ 可选 Flink + Web | **仅需 3 个**：`ai-query` + `biz-service`（`-Xmx384m`）+ 静态前端 |
 | 三件套容器上限 | 4GB ~ 8GB+ | **768 MB**（含业务进程约 1.3~1.6 GB，2C4G 云主机可稳跑） |
 
 > **Lite 模式无 Kafka / `market-worker`**：实时 Tick / 1m K 线写入链路已关闭，选股宽表由下方「元数据同步 + 日频指标计算」离线命令（或交易日 Crontab）驱动。
@@ -21,6 +21,9 @@
 ## 2. 一键启动步骤
 
 ```bash
+# 0. 初始化本地环境变量（生产须替换为随机密钥）
+cp .env.example .env && set -a && source .env && set +a
+
 # 1. 启动三件套基础设施（PG 18 + Redis 8.2 + ClickHouse 26.8；端口仅绑定 127.0.0.1）
 make up-lite
 
@@ -43,8 +46,8 @@ HQ_CLICKHOUSE_URL=http://127.0.0.1:23004 HQ_CLICKHOUSE_PASSWORD=hqpush \
 # 6. 启动 AI 选股引擎（端口 23041；OTLP 导出可选）
 (cd services/ai-query && HQ_PG_HOST=127.0.0.1 HQ_PG_PASSWORD=hqpush python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041)
 
-# 7. 启动前端工作台（PC: 23031 / H5: 23032）
-make web-dev-pc
+# 7. 安装依赖并启动前端工作台（PC: 23031 / H5: 23032）
+make web-install && make web-dev-pc
 
 # 8. 可选：同步公告与计算 4 维客观评分，并运行 Lite 端到端冒烟
 HQ_PG_HOST=127.0.0.1 HQ_PG_PORT=23001 HQ_PG_PASSWORD=hqpush python3 scripts/daily/sync_announcements.py --days 7

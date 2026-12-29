@@ -1,6 +1,8 @@
 # web/ 前端独立 Monorepo（pc-web、h5、admin）
 
-React 19 + Vite + TypeScript，npm workspaces。采用 `app → features → shared` 分层、TanStack Query 管理服务端状态、`ky` 统一请求层、Biome + Vitest 门禁。UI 库采用 AntD 6 / AntD Mobile 5。
+> 返回 [仓库总览](../README.md) ｜ [文档导航](../docs/README.md) ｜ 契约见 [03-data-and-contracts.md](../docs/architecture/03-data-and-contracts.md)
+
+React 19 + Vite 8 + TypeScript 7（npm workspaces），Biome 2 + Vitest 5 门禁。采用 `app → features → shared` 分层、TanStack Query v5 管理服务端状态、`ky` 统一请求层、AntD 6 / AntD Mobile 5 + klinecharts 10。
 
 | 应用 | 技术栈 | 页面 | 部署 |
 |---|---|---|---|
@@ -46,7 +48,7 @@ apps/*/src
 ```bash
 cd web
 npm ci                    # 安装前端 workspace 依赖
-npm run dev:pc            # 23031（dev 代理：/api/v1/ai→ai-query:23041，/api→biz:23026，/ws→ws-gateway:23024）
+npm run dev:pc            # 23031（dev 代理：/api/v1/ai→ai-query:23041，/api→biz:23026，/ws→ws-gateway:23024；注：/api/v1/rum 与 /api/v1/scores 代理路径需按服务端 23021/23041 对齐）
 npm run dev:h5            # 23032（同上）
 npm run dev:admin         # 5175（/notify /ai /biz 直连内网服务，不经 APISIX）
 npm run check             # Biome lint + format

@@ -109,8 +109,8 @@
 
     <!-- Connector pill labels (cleanly positioned off lines) -->
     <g font-size="10.5" font-weight="600" text-anchor="middle">
-      <rect x="1142" y="106" width="84" height="19" rx="9.5" fill="#1F1228" stroke="#F472B6" stroke-opacity="0.45"/>
-      <text x="1184" y="119" fill="#F9A8D4">alert_event</text>
+      <rect x="1132" y="106" width="104" height="19" rx="9.5" fill="#1F1228" stroke="#F472B6" stroke-opacity="0.45"/>
+      <text x="1184" y="119" fill="#F9A8D4">ws_push (alert)</text>
 
       <rect x="968" y="182" width="118" height="19" rx="9.5" fill="#181533" stroke="#A78BFA" stroke-opacity="0.45"/>
       <text x="1027" y="195" fill="#DDD6FE">ws_push 64槽路由</text>

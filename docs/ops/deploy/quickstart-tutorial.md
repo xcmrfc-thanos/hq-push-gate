@@ -113,8 +113,17 @@ Lite 模式仅需启动 `biz-service`、`ai-query` 与前端工作台（新开�
 # 终端 2：启动 ai-query 选股与评分引擎（:23041）
 (cd services/ai-query && python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041)
 
-# 终端 3：启动 PC 前端（:23031；H5 用 make web-dev-h5，Admin 用 make web-dev-admin）
-make web-dev-pc
+# 终端 3：首次安装依赖并启动 PC 前端（:23031；H5 用 make web-dev-h5，Admin 用 make web-dev-admin）
+make web-install && make web-dev-pc
+```
+
+如需运行**全量实时行情与预警链路**（§3.2 底座启动后），额外打开终端启动 4 个 Go 服务（`market-worker` 默认 `MARKET_WORKER_COMPUTE_MODE=go`）：
+
+```bash
+make run-hq-gateway      # :23021（含 POST /api/v1/rum）
+make run-market-worker   # :23022（推送 + CK 入库 + 可插拔 go|flink 计算引擎）
+make run-notify          # :23023（内置 Outbox 中继 + 多端点 Hooks）
+make run-ws-gateway      # :23024（64 分片 Hub + ws-ticket）
 ```
 
 ## 6. 手工跑通日频数据与 4 维客观评分流水线

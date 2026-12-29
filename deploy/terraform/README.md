@@ -1,5 +1,7 @@
 # Terraform 基础设施骨架（AWS：VPC / Route53 / RDS PostgreSQL 18 / S3）
 
+> 返回 [运维文档索引](../../docs/ops/README.md) ｜ [K8s 生产拓扑](../k8s/README.md) ｜ [仓库 README](../../README.md)
+>
 > 状态：骨架与可复用模块已提供；尚未在真实云账号执行 `terraform init/plan/apply`（需在具备 Terraform ≥1.6 与 AWS 凭据的受控环境运行）。仓库不包含任何云凭据、真实域名、真实邮箱或 state 文件。
 
 ## 目录
