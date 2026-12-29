@@ -27,7 +27,7 @@
     "@hq/api-client": "*",
     "@hq/shared": "*",
     "@tanstack/react-query": "^5.90.16",
-    "zustand": "^5.0.4"
+    "zustand": "^5.1.1"
   },
   "peerDependencies": {
     "react": "^19.1.0",
