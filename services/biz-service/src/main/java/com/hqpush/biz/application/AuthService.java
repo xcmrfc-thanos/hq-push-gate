@@ -1,17 +1,20 @@
 package com.hqpush.biz.application;
 
+import com.hqpush.biz.application.exception.BadRequestException;
+import com.hqpush.biz.application.exception.ConflictException;
+import com.hqpush.biz.application.exception.UnauthorizedException;
 import com.hqpush.biz.domain.User;
-import com.hqpush.biz.domain.UserMapper;
+import com.hqpush.biz.infrastructure.client.CaptchaVerifier;
+import com.hqpush.biz.infrastructure.persistence.UserMapper;
+import com.hqpush.biz.infrastructure.redis.RateLimiter;
+import com.hqpush.biz.infrastructure.security.BCryptHash;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import java.util.Map;
 
 /**
- * 注册/登录/刷新/登出（POST /auth/register、/auth/login、/auth/refresh、/auth/logout）。
- *
- * 密码策略：BCrypt(cost=12) 新注册；旧 SHA-256 格式在登录成功后自动迁移（rehash）。
- * Token 吊销：logout 同时撤销 access jti 黑名单 + refresh 白名单（见 TokenService）。
+ * 用户注册、登录、会话刷新与登出用例（纯 BCrypt 口令校验 + 未知账号恒时校验防枚举）。
  */
 @Service
 public class AuthService {
@@ -31,23 +34,17 @@ public class AuthService {
         this.captcha = captcha;
     }
 
-    /** 兼容旧调用（无 captcha 参数；仅测试/内部使用，captcha provider=none 时等价）。 */
-    public Map<String, Object> register(String username, String password) {
-        return register(username, password, null, null);
-    }
-
     public Map<String, Object> register(String username, String password, String captchaToken, String clientIp) {
         captcha.verify(captchaToken, clientIp);
         rateLimiter.checkAuthAccount(username);
         if (username == null || !username.matches("^[A-Za-z0-9_.-]{3,64}$")
                 || password == null || password.length() < 6) {
-            throw new RuleService.BadRequestException("invalid username or password");
+            throw new BadRequestException("invalid username or password");
         }
         if (users.findByUsername(username) != null) {
-            throw new RuleService.BadRequestException("username exists");
+            throw new ConflictException("username exists");
         }
         User u = new User();
-        // id 由 PostgreSQL uuidv7() 默认值回填
         u.setUsername(username);
         u.setPasswordHash(BCryptHash.of(password));
         try {
@@ -58,24 +55,18 @@ public class AuthService {
         return session(u.getId());
     }
 
-    /** 兼容旧调用（无 captcha 参数）。 */
-    public Map<String, Object> login(String username, String password) {
-        return login(username, password, null, null);
-    }
-
     public Map<String, Object> login(String username, String password, String captchaToken, String clientIp) {
         captcha.verify(captchaToken, clientIp);
         rateLimiter.checkAuthAccount(username);
-        // 账号锁定：窗口内连续失败达阈值后直接拒绝（即使口令正确也需等待解锁）
         loginAttempts.checkLocked(username);
         User u = users.findByUsername(username);
-        if (u == null || u.getStatus() != 1 || !BCryptHash.verify(password, u.getPasswordHash())) {
+        // 恒定时间防护：未知或禁用账号同样执行完整 BCrypt 校验，消除用户名枚举计时侧信道
+        String targetHash = (u != null && u.getPasswordHash() != null)
+                ? u.getPasswordHash() : BCryptHash.DUMMY_HASH;
+        boolean passwordOk = BCryptHash.verify(password, targetHash);
+        if (u == null || u.getStatus() != 1 || !passwordOk) {
             loginAttempts.recordFailure(username);
             throw new UnauthorizedException("bad credentials");
-        }
-        // 存量哈希自动升级：旧 SHA-256 格式登录成功后 rehash 为 BCrypt
-        if (BCryptHash.needsRehash(u.getPasswordHash())) {
-            users.updatePasswordHash(u.getId(), BCryptHash.of(password));
         }
         loginAttempts.clear(username);
         return session(u.getId());
@@ -95,32 +86,17 @@ public class AuthService {
         }
     }
 
-    /**
-     * 登出：同时吊销传入的 access token（jti 黑名单）和该 uid 的 refresh token（白名单 DEL）。
-     * accessToken 可选：前端若已过期可传 null，仅删 refresh 白名单。
-     */
     public void logout(String uid, String accessToken) {
-        if (accessToken != null) {
+        if (accessToken != null && !accessToken.isBlank()) {
             tokens.revokeAccess(accessToken);
         }
         tokens.revokeRefresh(uid);
     }
 
     private Map<String, Object> session(String uid) {
-        // issueRefresh 内部写 Redis 白名单，无需外部再写
         return Map.of(
                 "user_id", uid,
                 "access_token", tokens.issueAccess(uid),
-                "refresh_token", tokens.issueRefresh(uid)
-        );
-    }
-
-    public static class UnauthorizedException extends RuntimeException {
-        public UnauthorizedException(String msg) { super(msg); }
-    }
-
-    /** 注册并发唯一键冲突（HTTP 409）。 */
-    public static class ConflictException extends RuntimeException {
-        public ConflictException(String msg) { super(msg); }
+                "refresh_token", tokens.issueRefresh(uid));
     }
 }

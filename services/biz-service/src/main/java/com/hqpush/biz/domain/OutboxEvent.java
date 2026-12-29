@@ -1,15 +1,21 @@
 package com.hqpush.biz.domain;
 
-/** outbox_event 行（业务事务与 Kafka rule_bcast 的可靠桥接）。 */
+/**
+ * 事务发件箱事件实体（对应 {@code outbox_event} 表，用于可靠桥接业务事务与下游消费）。
+ */
 public class OutboxEvent {
+
     private String id;
+    private String aggregateType;
     private String aggregateId;
-    private String eventType;   // RULE_UPSERT / RULE_DELETE
+    private String eventType;
     private String eventKey;
-    private String payload;     // 与 RuleMsg 公共契约对应的业务载荷
+    private String payload;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
+    public String getAggregateType() { return aggregateType; }
+    public void setAggregateType(String aggregateType) { this.aggregateType = aggregateType; }
     public String getAggregateId() { return aggregateId; }
     public void setAggregateId(String aggregateId) { this.aggregateId = aggregateId; }
     public String getEventType() { return eventType; }

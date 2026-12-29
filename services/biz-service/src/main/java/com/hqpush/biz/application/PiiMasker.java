@@ -1,9 +1,9 @@
 package com.hqpush.biz.application;
 
 /**
- * 日志/审计脱敏工具（docs/11 §7.2、docs/13 §四 合规与隐私）。
- * 手机号保留前 3 后 4（138****8000）；邮箱保留本地首字符 + 域名（a***@example.com）。
- * 任何日志/错误信息不得直接打印完整手机号或邮箱。
+ * 个人敏感信息脱敏工具（用于日志、审计与管理端列表展示）。
+ *
+ * <p>手机号保留前 3 位与后 4 位（{@code 138****8000}），邮箱保留本地首字符与完整域名（{@code a***@example.com}）。</p>
  */
 public final class PiiMasker {
 
@@ -47,7 +47,7 @@ public final class PiiMasker {
         return local.charAt(0) + "***@" + domain;
     }
 
-    /** 自动识别邮箱/手机号/其他联系方式并脱敏。 */
+    /** 自动识别邮箱或手机号并执行脱敏。 */
     public static String mask(String value) {
         if (value == null || value.isBlank()) {
             return "";

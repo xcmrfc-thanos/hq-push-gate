@@ -1,109 +1,87 @@
 package com.hqpush.biz.application;
 
+import com.hqpush.biz.infrastructure.redis.DistributedLockTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Duration;
+import java.util.function.IntSupplier;
 
 /**
- * 数据保留定时任务：每小时清理超过保留期的 alert_record（默认 72h，与 notify 投递保留窗口一致）。
- * 多副本经 Redis 分布式锁单实例执行；分批删除直到不足一批或达到 max-batches。
+ * 数据生命周期定时清理调度器：基于 {@link DistributedLockTemplate} 单副本分批清理历史流水表。
  */
 @Component
 public class RetentionScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(RetentionScheduler.class);
-    private static final String LOCK_KEY = "lock:retention:alert_record";
+    private static final String ALERT_RECORD_LOCK = "lock:retention:alert_record";
+    private static final String RADAR_LOG_LOCK = "lock:retention:radar_trigger_log";
+    private static final String OPEN_USAGE_LOCK = "lock:retention:open_usage_log";
 
     private final RetentionService retention;
-    private final RedisSchedulerLock schedulerLock;
+    private final DistributedLockTemplate lockTemplate;
     private final boolean enabled;
-    private final int retentionHours;
+    private final int alertRecordHours;
+    private final int radarLogDays;
+    private final int openUsageDays;
     private final int batchLimit;
     private final int maxBatches;
-    private final int radarLogDays;
-    private static final String RADAR_LOG_LOCK_KEY = "lock:retention:radar_trigger_log";
 
-    public RetentionScheduler(RetentionService retention, RedisSchedulerLock schedulerLock,
-                              boolean enabled, int retentionHours, int batchLimit, int maxBatches) {
-        this(retention, schedulerLock, enabled, retentionHours, batchLimit, maxBatches, 30);
-    }
-
-    @Autowired
-    public RetentionScheduler(RetentionService retention, RedisSchedulerLock schedulerLock,
+    public RetentionScheduler(RetentionService retention,
+                              DistributedLockTemplate lockTemplate,
                               @Value("${hq.retention.enabled:true}") boolean enabled,
-                              @Value("${hq.retention.alert-record-hours:72}") int retentionHours,
+                              @Value("${hq.retention.alert-record-hours:72}") int alertRecordHours,
                               @Value("${hq.retention.batch-limit:1000}") int batchLimit,
                               @Value("${hq.retention.max-batches:20}") int maxBatches,
-                              @Value("${hq.retention.radar-log-days:30}") int radarLogDays) {
+                              @Value("${hq.retention.radar-log-days:30}") int radarLogDays,
+                              @Value("${hq.retention.open-usage-days:30}") int openUsageDays) {
         this.retention = retention;
-        this.schedulerLock = schedulerLock;
+        this.lockTemplate = lockTemplate;
         this.enabled = enabled;
-        this.retentionHours = retentionHours;
-        this.batchLimit = batchLimit;
-        this.maxBatches = maxBatches;
+        this.alertRecordHours = Math.max(1, alertRecordHours);
+        this.batchLimit = Math.max(1, batchLimit);
+        this.maxBatches = Math.max(1, maxBatches);
         this.radarLogDays = Math.max(1, radarLogDays);
+        this.openUsageDays = Math.max(1, openUsageDays);
     }
 
-    @Scheduled(cron = "0 23 * * * *") // 每小时第 23 分钟，避开整点高峰
+    @Scheduled(cron = "0 23 * * * *")
     public void cleanupAlertRecords() {
-        if (!enabled) {
-            return;
-        }
-        try {
-            if (!schedulerLock.tryAcquire(LOCK_KEY, Duration.ofMinutes(10))) {
-                return;
-            }
-            try {
-                int total = 0;
-                for (int i = 0; i < Math.max(1, maxBatches); i++) {
-                    int n = retention.cleanupAlertRecords(retentionHours, batchLimit);
-                    total += n;
-                    if (n < Math.max(1, batchLimit)) {
-                        break;
-                    }
-                }
-                if (total > 0) {
-                    log.info("alert_record cleanup deleted {} rows older than {}h", total, retentionHours);
-                }
-            } finally {
-                schedulerLock.release(LOCK_KEY);
-            }
-        } catch (Exception e) {
-            log.error("alert_record cleanup failed", e);
-        }
+        runBatched(ALERT_RECORD_LOCK, "alert_record", alertRecordHours + "h",
+                () -> retention.cleanupAlertRecords(alertRecordHours, batchLimit));
     }
 
-    @Scheduled(cron = "0 27 * * * *") // 每小时第 27 分钟，清理 radar_trigger_log（默认 30 天）
+    @Scheduled(cron = "0 27 * * * *")
     public void cleanupRadarTriggerLogs() {
+        runBatched(RADAR_LOG_LOCK, "radar_trigger_log", radarLogDays + "d",
+                () -> retention.cleanupRadarTriggerLogs(radarLogDays, batchLimit));
+    }
+
+    @Scheduled(cron = "0 31 * * * *")
+    public void cleanupOpenUsageLogs() {
+        runBatched(OPEN_USAGE_LOCK, "open_usage_log", openUsageDays + "d",
+                () -> retention.cleanupOpenUsageLogs(openUsageDays, batchLimit));
+    }
+
+    private void runBatched(String lockKey, String table, String windowLabel, IntSupplier batchRunner) {
         if (!enabled) {
             return;
         }
-        try {
-            if (!schedulerLock.tryAcquire(RADAR_LOG_LOCK_KEY, Duration.ofMinutes(10))) {
-                return;
-            }
-            try {
-                int total = 0;
-                for (int i = 0; i < Math.max(1, maxBatches); i++) {
-                    int n = retention.cleanupRadarTriggerLogs(radarLogDays, batchLimit);
-                    total += n;
-                    if (n < Math.max(1, batchLimit)) {
-                        break;
-                    }
+        lockTemplate.executeScheduled(lockKey, Duration.ofMinutes(10), "retention." + table, () -> {
+            int total = 0;
+            for (int i = 0; i < maxBatches; i++) {
+                int n = batchRunner.getAsInt();
+                total += n;
+                if (n < batchLimit) {
+                    break;
                 }
-                if (total > 0) {
-                    log.info("radar_trigger_log cleanup deleted {} rows older than {}d", total, radarLogDays);
-                }
-            } finally {
-                schedulerLock.release(RADAR_LOG_LOCK_KEY);
             }
-        } catch (Exception e) {
-            log.error("radar_trigger_log cleanup failed", e);
-        }
+            if (total > 0) {
+                log.info("{} cleanup deleted {} rows older than {}", table, total, windowLabel);
+            }
+        });
     }
 }

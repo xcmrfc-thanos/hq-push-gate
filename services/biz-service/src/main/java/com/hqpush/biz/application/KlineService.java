@@ -8,18 +8,19 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 历史K线查询（GET /quote/kline，docs/04 §6：缓存→CK/Doris）。
- * 读模型：1m/5m 为基期（Flink 实时聚合 / Baostock 深历史回填，docs/09 §5.1 Branch 4）；
- * 15/30/60/1440 由 1m 查询时滚动聚合。CK HTTP 接口 + {name:Type} 参数占位（全参数绑定）；
- * 查询去重不依赖 FINAL（docs/07 §8）。
+ * 历史 K 线查询服务（Redis 短 TTL 缓存 + ClickHouse HTTP 参数化查询，15m 以上周期由 1m 滚动聚合）。
  */
 @Service
 public class KlineService {
@@ -35,7 +36,8 @@ public class KlineService {
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
 
-    public KlineService(@Qualifier("ckRestClient") RestClient ck, StringRedisTemplate redis,
+    public KlineService(@Qualifier("ckRestClient") RestClient ck,
+                        StringRedisTemplate redis,
                         ObjectMapper mapper) {
         this.ck = ck;
         this.redis = redis;
@@ -50,7 +52,6 @@ public class KlineService {
         return limit != null && limit >= 1 && limit <= MAX_LIMIT;
     }
 
-    /** 单根K线：t=begin_ts(ms)，o/h/l/c，v=量（股/份），a=额。 */
     public List<Map<String, Object>> klines(String market, String symbol, int period,
                                             Long start, Long end, int limit) throws Exception {
         if (!isValidPeriod(period)) {
@@ -59,81 +60,72 @@ public class KlineService {
         if (!isValidLimit(limit)) {
             throw new IllegalArgumentException("invalid limit");
         }
-
-        // 显式区间直查；最新 N 根（start/end 均为空）才走短 TTL 缓存，避免翻页结果互相污染
-        final boolean latestMode = (start == null && end == null);
-        final String cacheKey = "kline:hist:%s:%s:%d:%d".formatted(market, symbol, period, limit);
+        boolean latestMode = (start == null && end == null);
+        String cacheKey = "kline:hist:%s:%s:%d:%d".formatted(market, symbol, period, limit);
         if (latestMode && redis != null) {
-            try {
-                String cached = redis.opsForValue().get(cacheKey);
-                if (cached != null) {
-                    try {
-                        return mapper.readValue(cached, mapper.getTypeFactory()
-                                .constructCollectionType(List.class, LinkedHashMap.class));
-                    } catch (Exception ignored) {
-                        // 缓存损坏：忽略并回源 CK
-                    }
-                }
-            } catch (DataAccessException ignored) {
-                // Redis 抖动降级直查 ClickHouse，不因缓存故障返回 500
+            List<Map<String, Object>> cached = readCache(cacheKey);
+            if (cached != null) {
+                return cached;
             }
         }
-
         List<Map<String, Object>> bars = period <= 5
                 ? queryBase(market, symbol, period, start, end, limit)
                 : queryRollup(market, symbol, period, start, end, limit);
-
         if (latestMode && !bars.isEmpty() && redis != null) {
-            try {
-                redis.opsForValue().set(cacheKey, mapper.writeValueAsString(bars),
-                        Duration.ofSeconds(CACHE_TTL_SECONDS));
-            } catch (DataAccessException ignored) {
-                // 缓存写失败不影响查询结果
-            }
+            writeCache(cacheKey, bars);
         }
         return bars;
     }
 
-    /** CK 查询：SQL 文本静态、业务值经 {name:Type} 占位下发，结果为 FORMAT JSON。 */
+    private List<Map<String, Object>> readCache(String cacheKey) {
+        try {
+            String cached = redis.opsForValue().get(cacheKey);
+            if (cached != null) {
+                return mapper.readValue(cached, mapper.getTypeFactory()
+                        .constructCollectionType(List.class, LinkedHashMap.class));
+            }
+        } catch (Exception ignored) {
+            // 缓存异常或损坏时降级回源 ClickHouse
+        }
+        return null;
+    }
+
+    private void writeCache(String cacheKey, List<Map<String, Object>> bars) {
+        try {
+            redis.opsForValue().set(cacheKey, mapper.writeValueAsString(bars),
+                    Duration.ofSeconds(CACHE_TTL_SECONDS));
+        } catch (DataAccessException | com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            // 缓存写失败不影响主查询
+        }
+    }
+
     private JsonNode ckQuery(String sql, Map<String, Object> params) {
         StringBuilder qs = new StringBuilder("query=").append(encode(sql));
-        params.forEach((k, v) -> qs.append("&param_").append(k)
-                .append("=").append(encode(String.valueOf(v))));
-        String body = ck.get()
-                .uri(java.net.URI.create("/?" + qs))
-                .retrieve().body(String.class);
+        params.forEach((k, v) -> qs.append("&param_").append(k).append("=").append(encode(String.valueOf(v))));
+        String body = ck.get().uri(URI.create("/?" + qs)).retrieve().body(String.class);
         try {
             return mapper.readTree(body == null ? "[]" : body).path("data");
         } catch (Exception e) {
-            throw new IllegalStateException("bad ck response", e);
+            throw new IllegalStateException("bad clickhouse response", e);
         }
     }
 
-    private String encode(String s) {
-        return java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.UTF_8);
+    private static String encode(String s) {
+        return URLEncoder.encode(s, StandardCharsets.UTF_8);
     }
 
-    /** 根据 period * limit 估算初始回溯窗口：下限 14 天（覆盖节假日），上限 90 天，不足再扩展。 */
     static long initialLookbackMs(int period, int limit) {
         long span = (long) period * limit * 60_000L * 3L;
-        if (span < MIN_LOOKBACK_MS) {
-            return MIN_LOOKBACK_MS;
-        }
-        if (span > MAX_LOOKBACK_MS) {
-            return MAX_LOOKBACK_MS;
-        }
-        return span;
+        return Math.min(Math.max(span, MIN_LOOKBACK_MS), MAX_LOOKBACK_MS);
     }
 
-    /** 基期直查：ReplacingMergeTree 同 event_id 多版本按 ingest_version 取最新（docs/07 §8）。 */
     private List<Map<String, Object>> queryBase(String market, String symbol, int period,
                                                 Long start, Long end, int limit) {
         if (start == null && end == null) {
             long now = System.currentTimeMillis();
             long hi = now + 1;
             long lookback = initialLookbackMs(period, limit);
-            List<Map<String, Object>> bars = queryBaseRange(
-                    market, symbol, period, now - lookback, hi, limit, true);
+            List<Map<String, Object>> bars = queryBaseRange(market, symbol, period, now - lookback, hi, limit, true);
             if (bars.size() >= limit) {
                 return bars;
             }
@@ -145,9 +137,8 @@ public class KlineService {
             }
             return queryBaseRange(market, symbol, period, 0, hi, limit, true);
         }
-        boolean desc = start == null;
         return queryBaseRange(market, symbol, period,
-                start == null ? 0L : start, end == null ? Long.MAX_VALUE : end, limit, desc);
+                start == null ? 0L : start, end == null ? Long.MAX_VALUE : end, limit, start == null);
     }
 
     private List<Map<String, Object>> queryBaseRange(String market, String symbol, int period,
@@ -163,31 +154,17 @@ public class KlineService {
                 ORDER BY begin_ts %s LIMIT {lim:UInt32} FORMAT JSON
                 """.formatted(desc ? "DESC" : "ASC");
         JsonNode rows = ckQuery(sql, Map.of(
-                "mkt", market, "sym", symbol, "per", period,
-                "lo", lo, "hi", hi,
-                "lim", limit));
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (JsonNode r : rows) {
-            out.add(bar(r.path("begin_ts").asLong(), r.path("open").asDouble(),
-                    r.path("high").asDouble(), r.path("low").asDouble(),
-                    r.path("close").asDouble(), r.path("volume").asDouble(),
-                    r.path("amount").asDouble()));
-        }
-        if (desc) {
-            java.util.Collections.reverse(out);
-        }
-        return out;
+                "mkt", market, "sym", symbol, "per", period, "lo", lo, "hi", hi, "lim", limit));
+        return toBars(rows, "begin_ts", desc);
     }
 
-    /** 高周期由 1m 滚动聚合（argMin/argMax 定首尾，min/max 定极值），桶长为参数。 */
     private List<Map<String, Object>> queryRollup(String market, String symbol, int period,
                                                   Long start, Long end, int limit) {
         if (start == null && end == null) {
             long now = System.currentTimeMillis();
             long hi = now + 1;
             long lookback = initialLookbackMs(period, limit);
-            List<Map<String, Object>> bars = queryRollupRange(
-                    market, symbol, period, now - lookback, hi, limit, true);
+            List<Map<String, Object>> bars = queryRollupRange(market, symbol, period, now - lookback, hi, limit, true);
             if (bars.size() >= limit) {
                 return bars;
             }
@@ -199,9 +176,8 @@ public class KlineService {
             }
             return queryRollupRange(market, symbol, period, 0, hi, limit, true);
         }
-        boolean desc = start == null;
         return queryRollupRange(market, symbol, period,
-                start == null ? 0L : start, end == null ? Long.MAX_VALUE : end, limit, desc);
+                start == null ? 0L : start, end == null ? Long.MAX_VALUE : end, limit, start == null);
     }
 
     private List<Map<String, Object>> queryRollupRange(String market, String symbol, int period,
@@ -227,31 +203,26 @@ public class KlineService {
                 ORDER BY bucket_ms %s LIMIT {lim:UInt32} FORMAT JSON
                 """.formatted(desc ? "DESC" : "ASC");
         JsonNode rows = ckQuery(sql, Map.of(
-                "bkt", bucketMs, "mkt", market, "sym", symbol,
-                "lo", lo, "hi", hi,
-                "lim", limit));
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (JsonNode r : rows) {
-            out.add(bar(r.path("bucket_ms").asLong(), r.path("open").asDouble(),
-                    r.path("high").asDouble(), r.path("low").asDouble(),
-                    r.path("close").asDouble(), r.path("volume").asDouble(),
-                    r.path("amount").asDouble()));
-        }
-        if (desc) {
-            java.util.Collections.reverse(out);
-        }
-        return out;
+                "bkt", bucketMs, "mkt", market, "sym", symbol, "lo", lo, "hi", hi, "lim", limit));
+        return toBars(rows, "bucket_ms", desc);
     }
 
-    private Map<String, Object> bar(long t, double o, double h, double l, double c, double v, double a) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("t", t);
-        m.put("o", o);
-        m.put("h", h);
-        m.put("l", l);
-        m.put("c", c);
-        m.put("v", v);
-        m.put("a", a);
-        return m;
+    private static List<Map<String, Object>> toBars(JsonNode rows, String tsField, boolean desc) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (JsonNode r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("t", r.path(tsField).asLong());
+            m.put("o", r.path("open").asDouble());
+            m.put("h", r.path("high").asDouble());
+            m.put("l", r.path("low").asDouble());
+            m.put("c", r.path("close").asDouble());
+            m.put("v", r.path("volume").asDouble());
+            m.put("a", r.path("amount").asDouble());
+            out.add(m);
+        }
+        if (desc) {
+            Collections.reverse(out);
+        }
+        return out;
     }
 }

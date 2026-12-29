@@ -6,7 +6,9 @@ import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
 
-/** 数据生命周期清理（docs/13 §四：alert_record 过期只标状态不删除）。 */
+/**
+ * 历史流水数据保留清理服务（分批有序删除 {@code alert_record}、{@code radar_trigger_log} 与 {@code open_usage_log}）。
+ */
 @Service
 public class RetentionService {
 
@@ -21,22 +23,19 @@ public class RetentionService {
         this.jdbc = jdbc;
     }
 
-    /**
-     * 分批删除超过保留期的 alert_record（按 trigger_at 索引，单批 LIMIT 控制锁窗口）。
-     * notify 的 ExpireStale 只标 EXPIRED；本任务负责物理清理，避免表无限增长。
-     */
+    /** 分批清理超过保留小时数的 {@code alert_record}（按 {@code trigger_at} 排序避免长锁与乱序扫描）。 */
     public int cleanupAlertRecords(int retentionHours, int batchLimit) {
         int hours = Math.max(1, retentionHours);
         int limit = Math.max(1, batchLimit);
         return jdbc.update(
                 "DELETE FROM alert_record WHERE id IN ("
-                        + "SELECT id FROM alert_record WHERE trigger_at < NOW() - make_interval(hours => ?) LIMIT ?)",
+                        + "SELECT id FROM alert_record "
+                        + "WHERE trigger_at < NOW() - make_interval(hours => ?) "
+                        + "ORDER BY trigger_at LIMIT ?)",
                 hours, limit);
     }
 
-    /**
-     * 分批清理超过保留期的 radar_trigger_log（V4 idx_radar_log_cleanup 索引，默认 30 天）。
-     */
+    /** 分批清理超过保留天数的 {@code radar_trigger_log}（按 {@code triggered_at} 排序）。 */
     public int cleanupRadarTriggerLogs(int retentionDays, int batchLimit) {
         int days = Math.max(1, retentionDays);
         int limit = Math.max(1, batchLimit);
@@ -45,6 +44,18 @@ public class RetentionService {
                         + "SELECT id FROM radar_trigger_log "
                         + "WHERE triggered_at < NOW() - make_interval(days => ?) "
                         + "ORDER BY triggered_at LIMIT ?)",
+                days, limit);
+    }
+
+    /** 分批清理超过保留天数的 {@code open_usage_log}（按 {@code created_at} 排序）。 */
+    public int cleanupOpenUsageLogs(int retentionDays, int batchLimit) {
+        int days = Math.max(1, retentionDays);
+        int limit = Math.max(1, batchLimit);
+        return jdbc.update(
+                "DELETE FROM open_usage_log WHERE id IN ("
+                        + "SELECT id FROM open_usage_log "
+                        + "WHERE created_at < NOW() - make_interval(days => ?) "
+                        + "ORDER BY created_at LIMIT ?)",
                 days, limit);
     }
 }

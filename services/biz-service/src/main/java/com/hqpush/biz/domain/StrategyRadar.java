@@ -2,7 +2,9 @@ package com.hqpush.biz.domain;
 
 import java.util.Date;
 
-/** 策略雷达实体（strategy_radar，V12；docs/14 P2-3 动态选股池 Hook）。 */
+/**
+ * 策略雷达实体（对应 {@code strategy_radar} 表，承载动态选股池 Hook 与调度状态）。
+ */
 public class StrategyRadar {
 
     private String id;
@@ -15,10 +17,11 @@ public class StrategyRadar {
     private int intervalSec;
     private String channelPrefer;
     private String endpointIdsJson;
-    private int tradingHoursOnly;
+    private boolean tradingHoursOnly;
     private int cooldownSec;
     private int status;
     private Date lastRunAt;
+    private Date nextRunAt;
     private int lastHitCount;
     private String lastHitsJson;
     private Date createdAt;
@@ -44,14 +47,16 @@ public class StrategyRadar {
     public void setChannelPrefer(String channelPrefer) { this.channelPrefer = channelPrefer; }
     public String getEndpointIdsJson() { return endpointIdsJson; }
     public void setEndpointIdsJson(String endpointIdsJson) { this.endpointIdsJson = endpointIdsJson; }
-    public int getTradingHoursOnly() { return tradingHoursOnly; }
-    public void setTradingHoursOnly(int tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
+    public boolean isTradingHoursOnly() { return tradingHoursOnly; }
+    public void setTradingHoursOnly(boolean tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
     public int getCooldownSec() { return cooldownSec; }
     public void setCooldownSec(int cooldownSec) { this.cooldownSec = cooldownSec; }
     public int getStatus() { return status; }
     public void setStatus(int status) { this.status = status; }
     public Date getLastRunAt() { return lastRunAt; }
     public void setLastRunAt(Date lastRunAt) { this.lastRunAt = lastRunAt; }
+    public Date getNextRunAt() { return nextRunAt; }
+    public void setNextRunAt(Date nextRunAt) { this.nextRunAt = nextRunAt; }
     public int getLastHitCount() { return lastHitCount; }
     public void setLastHitCount(int lastHitCount) { this.lastHitCount = lastHitCount; }
     public String getLastHitsJson() { return lastHitsJson; }

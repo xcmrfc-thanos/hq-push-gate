@@ -1,13 +1,18 @@
 package com.hqpush.biz.domain;
 
-/** 开发者接入配置（api_developer_config，V4；app_secret 为 v1: 密文或旧明文）。 */
+/**
+ * 开发者开放平台接入配置实体（对应 {@code api_developer_config} 表）。
+ *
+ * <p>{@code appSecret} 仅存储 AES-256-GCM {@code v1:} 密文；Webhook 多端点配置已收口至
+ * {@link WebhookEndpoint}。</p>
+ */
 public class DeveloperConfig {
+
     private String userId;
     private String accessKey;
     private String appSecret;
     private String pushMode = "ws";
-    private String hookUrl;
-    private int pushSubscribeChanged;
+    private boolean pushSubscribeChanged;
 
     public String getUserId() { return userId; }
     public void setUserId(String userId) { this.userId = userId; }
@@ -17,8 +22,8 @@ public class DeveloperConfig {
     public void setAppSecret(String appSecret) { this.appSecret = appSecret; }
     public String getPushMode() { return pushMode; }
     public void setPushMode(String pushMode) { this.pushMode = pushMode; }
-    public String getHookUrl() { return hookUrl; }
-    public void setHookUrl(String hookUrl) { this.hookUrl = hookUrl; }
-    public int getPushSubscribeChanged() { return pushSubscribeChanged; }
-    public void setPushSubscribeChanged(int v) { this.pushSubscribeChanged = v; }
+    public boolean isPushSubscribeChanged() { return pushSubscribeChanged; }
+    public void setPushSubscribeChanged(boolean pushSubscribeChanged) {
+        this.pushSubscribeChanged = pushSubscribeChanged;
+    }
 }

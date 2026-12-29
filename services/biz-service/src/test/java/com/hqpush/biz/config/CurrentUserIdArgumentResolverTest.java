@@ -1,8 +1,8 @@
 package com.hqpush.biz.config;
 
-import com.hqpush.biz.application.AuthService;
 import com.hqpush.biz.application.TokenService;
-import com.hqpush.biz.interfaces.AuthController;
+import com.hqpush.biz.application.exception.DependencyUnavailableException;
+import com.hqpush.biz.application.exception.UnauthorizedException;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -14,18 +14,14 @@ import java.lang.reflect.Method;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+/** CurrentUserId 参数解析单测：零 interfaces 反向依赖，校验 Bearer JWT 与依赖异常语义。 */
 class CurrentUserIdArgumentResolverTest {
 
     @SuppressWarnings("unused")
     static class Handler {
-        void withUser(@CurrentUserId String userId) {
-        }
-
-        void withoutAnnotation(String userId) {
-        }
-
-        void wrongType(@CurrentUserId Integer userId) {
-        }
+        void withUser(@CurrentUserId String userId) {}
+        void withoutAnnotation(String userId) {}
+        void wrongType(@CurrentUserId Integer userId) {}
     }
 
     private MethodParameter param(String method, Class<?> type) throws Exception {
@@ -35,8 +31,7 @@ class CurrentUserIdArgumentResolverTest {
 
     @Test
     void supportsOnlyAnnotatedStringParameter() throws Exception {
-        TokenService tokens = mock(TokenService.class);
-        CurrentUserIdArgumentResolver resolver = new CurrentUserIdArgumentResolver(tokens);
+        CurrentUserIdArgumentResolver resolver = new CurrentUserIdArgumentResolver(mock(TokenService.class));
         assertTrue(resolver.supportsParameter(param("withUser", String.class)));
         assertFalse(resolver.supportsParameter(param("withoutAnnotation", String.class)));
         assertFalse(resolver.supportsParameter(param("wrongType", Integer.class)));
@@ -50,9 +45,8 @@ class CurrentUserIdArgumentResolverTest {
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("Authorization", "Bearer access-token");
 
-        Object uid = resolver.resolveArgument(param("withUser", String.class), null,
-                new ServletWebRequest(req), null);
-        assertEquals("uid-1", uid);
+        assertEquals("uid-1", resolver.resolveArgument(param("withUser", String.class), null,
+                new ServletWebRequest(req), null));
         verify(tokens).verify("access-token", "access");
     }
 
@@ -61,47 +55,35 @@ class CurrentUserIdArgumentResolverTest {
         TokenService tokens = mock(TokenService.class);
         CurrentUserIdArgumentResolver resolver = new CurrentUserIdArgumentResolver(tokens);
 
-        MockHttpServletRequest missing = new MockHttpServletRequest();
-        assertThrows(AuthService.UnauthorizedException.class,
-                () -> resolver.resolveArgument(param("withUser", String.class), null,
-                        new ServletWebRequest(missing), null));
-
-        MockHttpServletRequest basic = new MockHttpServletRequest();
-        basic.addHeader("Authorization", "Basic abc");
-        assertThrows(AuthService.UnauthorizedException.class,
-                () -> resolver.resolveArgument(param("withUser", String.class), null,
-                        new ServletWebRequest(basic), null));
-
-        MockHttpServletRequest blank = new MockHttpServletRequest();
-        blank.addHeader("Authorization", "Bearer ");
-        assertThrows(AuthService.UnauthorizedException.class,
-                () -> resolver.resolveArgument(param("withUser", String.class), null,
-                        new ServletWebRequest(blank), null));
+        for (String header : new String[]{null, "Basic abc", "Bearer "}) {
+            MockHttpServletRequest req = new MockHttpServletRequest();
+            if (header != null) {
+                req.addHeader("Authorization", header);
+            }
+            assertThrows(UnauthorizedException.class,
+                    () -> resolver.resolveArgument(param("withUser", String.class), null,
+                            new ServletWebRequest(req), null));
+        }
         verifyNoInteractions(tokens);
     }
 
     @Test
-    void invalidTokenBecomesUnauthorized() throws Exception {
+    void invalidTokenBecomesUnauthorizedAndRedisFailureBecomesDependencyUnavailable() throws Exception {
         TokenService tokens = mock(TokenService.class);
         when(tokens.verify("bad", "access")).thenThrow(new IllegalArgumentException("bad token"));
+        when(tokens.verify("down", "access")).thenThrow(new DataAccessResourceFailureException("redis down"));
         CurrentUserIdArgumentResolver resolver = new CurrentUserIdArgumentResolver(tokens);
-        MockHttpServletRequest req = new MockHttpServletRequest();
-        req.addHeader("Authorization", "Bearer bad");
-        assertThrows(AuthService.UnauthorizedException.class,
-                () -> resolver.resolveArgument(param("withUser", String.class), null,
-                        new ServletWebRequest(req), null));
-    }
 
-    @Test
-    void redisFailureBecomesDependencyUnavailable() throws Exception {
-        TokenService tokens = mock(TokenService.class);
-        when(tokens.verify("access-token", "access"))
-                .thenThrow(new DataAccessResourceFailureException("redis down"));
-        CurrentUserIdArgumentResolver resolver = new CurrentUserIdArgumentResolver(tokens);
-        MockHttpServletRequest req = new MockHttpServletRequest();
-        req.addHeader("Authorization", "Bearer access-token");
-        assertThrows(AuthController.DependencyUnavailableException.class,
+        MockHttpServletRequest reqBad = new MockHttpServletRequest();
+        reqBad.addHeader("Authorization", "Bearer bad");
+        assertThrows(UnauthorizedException.class,
                 () -> resolver.resolveArgument(param("withUser", String.class), null,
-                        new ServletWebRequest(req), null));
+                        new ServletWebRequest(reqBad), null));
+
+        MockHttpServletRequest reqDown = new MockHttpServletRequest();
+        reqDown.addHeader("Authorization", "Bearer down");
+        assertThrows(DependencyUnavailableException.class,
+                () -> resolver.resolveArgument(param("withUser", String.class), null,
+                        new ServletWebRequest(reqDown), null));
     }
 }

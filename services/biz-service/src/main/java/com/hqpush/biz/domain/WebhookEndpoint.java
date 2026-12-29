@@ -2,24 +2,25 @@ package com.hqpush.biz.domain;
 
 import java.util.Date;
 
-/** 多端点 Hook 配置实体（user_webhook_endpoint，V13；docs/14 P3-1）。 */
+/**
+ * 多端点 Webhook/IM 通知配置实体（对应 {@code user_webhook_endpoint} 表）。
+ */
 public class WebhookEndpoint {
 
     private String id;
     private String userId;
     private String name;
-    private String endpointType; // webhook|feishu|dd|wecom
+    private String endpointType;
     private String url;
-    private String secret;       // SecretBox v1 密文
+    private String secret;
     private String templateBody;
-    private int tradingHoursOnly;
-    // V6：静默时段 / 聚合窗口 / 健康度（OK 默认值兼容未迁移库读取）
+    private boolean tradingHoursOnly;
     private String quietHoursJson;
     private int batchWindowSec;
     private String healthStatus;
     private int consecutiveFailures;
     private Date lastErrorAt;
-    private int enabled;
+    private boolean enabled;
     private Date createdAt;
     private Date updatedAt;
 
@@ -37,8 +38,8 @@ public class WebhookEndpoint {
     public void setSecret(String secret) { this.secret = secret; }
     public String getTemplateBody() { return templateBody; }
     public void setTemplateBody(String templateBody) { this.templateBody = templateBody; }
-    public int getTradingHoursOnly() { return tradingHoursOnly; }
-    public void setTradingHoursOnly(int tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
+    public boolean isTradingHoursOnly() { return tradingHoursOnly; }
+    public void setTradingHoursOnly(boolean tradingHoursOnly) { this.tradingHoursOnly = tradingHoursOnly; }
     public String getQuietHoursJson() { return quietHoursJson; }
     public void setQuietHoursJson(String quietHoursJson) { this.quietHoursJson = quietHoursJson; }
     public int getBatchWindowSec() { return batchWindowSec; }
@@ -49,8 +50,8 @@ public class WebhookEndpoint {
     public void setConsecutiveFailures(int consecutiveFailures) { this.consecutiveFailures = consecutiveFailures; }
     public Date getLastErrorAt() { return lastErrorAt; }
     public void setLastErrorAt(Date lastErrorAt) { this.lastErrorAt = lastErrorAt; }
-    public int getEnabled() { return enabled; }
-    public void setEnabled(int enabled) { this.enabled = enabled; }
+    public boolean isEnabled() { return enabled; }
+    public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public Date getCreatedAt() { return createdAt; }
     public void setCreatedAt(Date createdAt) { this.createdAt = createdAt; }
     public Date getUpdatedAt() { return updatedAt; }

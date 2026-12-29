@@ -11,13 +11,22 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * biz-service 结构化 JSON 日志编码器（docs/13 §三 日志缺口）：
- * 每行一条 JSON：@timestamp / level / logger / thread / message / trace_id（MDC，TraceFilter 写入）/ exception。
- * 不改变业务行为；PII 由调用方按 PiiMasker 脱敏后再记录。
+ * 结构化 JSON 日志编码器（参见 {@code docs/ops/observability/logging-json.md}）。
+ *
+ * <p>每行输出一条 JSON 记录，自动提取 MDC 中的 {@code trace_id}/{@code span_id} 字段。</p>
  */
 public class JsonLogEncoder extends EncoderBase<ILoggingEvent> {
 
-    static final ObjectMapper OM = new ObjectMapper();
+    private final ObjectMapper objectMapper;
+
+    /** Logback 通过反射无参构造时使用。 */
+    public JsonLogEncoder() {
+        this(Jackson2Config.sharedObjectMapper());
+    }
+
+    public JsonLogEncoder(ObjectMapper objectMapper) {
+        this.objectMapper = objectMapper;
+    }
 
     @Override
     public byte[] encode(ILoggingEvent event) {
@@ -51,7 +60,7 @@ public class JsonLogEncoder extends EncoderBase<ILoggingEvent> {
             line.put("exception", ThrowableProxyUtil.asString(event.getThrowableProxy()));
         }
         try {
-            return (OM.writeValueAsString(line) + "\n").getBytes(StandardCharsets.UTF_8);
+            return (objectMapper.writeValueAsString(line) + "\n").getBytes(StandardCharsets.UTF_8);
         } catch (Exception e) {
             String fallback = "{\"@timestamp\":\"" + line.get("@timestamp") + "\",\"level\":\"" + line.get("level")
                     + "\",\"logger\":\"" + line.get("logger") + "\",\"message\":\"log encoding failed\"}\n";

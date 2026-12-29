@@ -1,15 +1,14 @@
 package com.hqpush.biz.application;
 
+import com.hqpush.biz.application.exception.ForbiddenException;
+import com.hqpush.biz.application.exception.UnauthorizedException;
 import com.hqpush.biz.domain.User;
-import com.hqpush.biz.domain.UserMapper;
+import com.hqpush.biz.infrastructure.persistence.UserMapper;
+import com.hqpush.biz.infrastructure.security.InternalTokenService;
 import org.springframework.stereotype.Component;
 
 /**
- * 运维管理面统一鉴权（/api/v1/admin/*，docs/11 §4/§7.3）。
- * 支持两条路径：
- * 1. Authorization: Bearer &lt;access token&gt; + user.role=ADMIN（多管理员各自账号，操作人=username，可审计）；
- * 2. 共享内部口令 X-Internal-Token（apps/admin 与内网运维保留，操作人=internal-token）。
- * 非 ADMIN 用户一律 403；缺失/无效凭据 401。
+ * 运维管理面统一鉴权守卫（支持管理员 Bearer JWT 与内网共享 {@code X-Internal-Token} 双路径）。
  */
 @Component
 public class AdminGuard {
@@ -32,7 +31,7 @@ public class AdminGuard {
 
     public Principal requireAdmin(String authorization, String internalTokenHeader) {
         if (internalTokenHeader != null && !internalTokenHeader.isBlank()) {
-            if (tokenMatches(internalTokenHeader)) {
+            if (internalTokens.matches(internalTokenHeader)) {
                 return new Principal(INTERNAL_OPERATOR, null, ROLE_ADMIN, true);
             }
             if (authorization == null || authorization.isBlank()) {
@@ -57,28 +56,5 @@ public class AdminGuard {
         }
         String operator = (u.getUsername() == null || u.getUsername().isBlank()) ? uid : u.getUsername();
         return new Principal(operator, u.getId(), ROLE_ADMIN, false);
-    }
-
-    private boolean tokenMatches(String candidate) {
-        return internalTokens.matches(candidate);
-    }
-
-    public static class UnauthorizedException extends RuntimeException {
-        private final int code;
-
-        public UnauthorizedException(int code, String msg) {
-            super(msg);
-            this.code = code;
-        }
-
-        public int code() {
-            return code;
-        }
-    }
-
-    public static class ForbiddenException extends RuntimeException {
-        public ForbiddenException(String msg) {
-            super(msg);
-        }
     }
 }

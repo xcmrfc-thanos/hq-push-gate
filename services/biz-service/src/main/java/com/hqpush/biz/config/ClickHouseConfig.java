@@ -1,13 +1,14 @@
 package com.hqpush.biz.config;
 
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
-/** ClickHouse HTTP 只读客户端（/quote/kline，docs/04 §4）；开发凭据与 compose 对齐。 */
+/**
+ * ClickHouse 只读客户端与 hq-gateway 内部控制客户端装配配置。
+ */
 @Configuration
 public class ClickHouseConfig {
 
@@ -26,10 +27,8 @@ public class ClickHouseConfig {
                 .build();
     }
 
-    /** hq-gateway 内部端点客户端（模拟源调压代理）。 */
     @Bean
-    public RestClient gatewayRestClient(
-            @Value("${hq.gateway.url}") String baseUrl) {
+    public RestClient gatewayRestClient(@Value("${hq.gateway.url}") String baseUrl) {
         SimpleClientHttpRequestFactory rf = new SimpleClientHttpRequestFactory();
         rf.setConnectTimeout(3_000);
         rf.setReadTimeout(8_000);

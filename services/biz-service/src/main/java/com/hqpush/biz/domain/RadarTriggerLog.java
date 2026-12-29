@@ -2,7 +2,9 @@ package com.hqpush.biz.domain;
 
 import java.util.Date;
 
-/** 策略雷达触发与 Hook 投递日志（radar_trigger_log，V12；docs/14 P2-3）。 */
+/**
+ * 策略雷达触发与 Hook 投递日志实体（对应 {@code radar_trigger_log} 表）。
+ */
 public class RadarTriggerLog {
 
     private String id;
@@ -14,7 +16,7 @@ public class RadarTriggerLog {
     private String channel;
     private String endpointId;
     private String endpointName;
-    private int delivered;
+    private boolean delivered;
     private Integer statusCode;
     private Long latencyMs;
     private String errorMsg;
@@ -38,8 +40,8 @@ public class RadarTriggerLog {
     public void setEndpointId(String endpointId) { this.endpointId = endpointId; }
     public String getEndpointName() { return endpointName; }
     public void setEndpointName(String endpointName) { this.endpointName = endpointName; }
-    public int getDelivered() { return delivered; }
-    public void setDelivered(int delivered) { this.delivered = delivered; }
+    public boolean isDelivered() { return delivered; }
+    public void setDelivered(boolean delivered) { this.delivered = delivered; }
     public Integer getStatusCode() { return statusCode; }
     public void setStatusCode(Integer statusCode) { this.statusCode = statusCode; }
     public Long getLatencyMs() { return latencyMs; }

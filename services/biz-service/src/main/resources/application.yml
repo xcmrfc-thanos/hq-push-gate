@@ -7,10 +7,10 @@ spring:
   task:
     scheduling:
       pool:
-        size: 4 # 独立调度线程池：radar 扫描/Commerce/Retention 互不阻塞
+        size: 4 # 独立调度线程池：雷达扫描、商业化降级与数据清理互不阻塞
   datasource:
-    # 127.0.0.1 明确 IPv4：本机 ::1 可能被代理进程占用，localhost 双栈解析不稳定
-    url: jdbc:postgresql://${HQ_PG_HOST:127.0.0.1}:${HQ_PG_PORT:23001}/${HQ_PG_DB:hqpush}?stringtype=unspecified # uuid 列以字符串参数绑定（MyBatis StringTypeHandler）
+    # 127.0.0.1 明确 IPv4，避免本机双栈解析波动
+    url: jdbc:postgresql://${HQ_PG_HOST:127.0.0.1}:${HQ_PG_PORT:23001}/${HQ_PG_DB:hqpush}?stringtype=unspecified
     username: ${HQ_PG_USER:hqpush}
     password: ${HQ_PG_PASSWORD:hqpush}
   data:
@@ -24,6 +24,7 @@ mybatis:
 
 hq:
   profile: ${HQ_PROFILE:dev}
+  master-keys: ${HQ_MASTER_KEYS:}
   auth:
     lockout:
       max-failures: ${HQ_AUTH_LOCKOUT_MAX_FAILURES:5}
@@ -40,9 +41,9 @@ hq:
     timeout-ms: ${HQ_CAPTCHA_TIMEOUT_MS:3000}
   jwt:
     secret: ${HQ_JWT_SECRET:dev-jwt-secret}
-    key-id: ${HQ_JWT_KEY_ID:k1} # 当前签发 kid（HQ_JWT_KEYS 非空时忽略）
-    keys: ${HQ_JWT_KEYS:} # kid=secret[,kid=oldsecret...]，首个为签发钥；与 HQ_JWT_SECRET 二选一
-    previous-secret: ${HQ_JWT_SECRET_PREVIOUS:} # 灰度期仍接受的旧钥（无 kid 存量 token 兼容）
+    key-id: ${HQ_JWT_KEY_ID:k1}
+    keys: ${HQ_JWT_KEYS:}
+    previous-secret: ${HQ_JWT_SECRET_PREVIOUS:}
     previous-key-id: ${HQ_JWT_PREVIOUS_KEY_ID:k0}
     consumer-key: ${HQ_JWT_CONSUMER_KEY:hqweb-key}
   notify:
@@ -61,19 +62,24 @@ hq:
     poll-ms: ${HQ_RADAR_POLL_MS:30000}
   internal:
     token: ${HQ_INTERNAL_TOKEN:dev-internal-token}
-    previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:} # 双令牌轮换灰度期旧口令（可选）
+    previous-token: ${HQ_INTERNAL_TOKEN_PREVIOUS:}
   bench:
-    enabled: ${HQ_BENCH_ENABLED:false} # /admin/bench/* 总开关（压测机开启）
+    enabled: ${HQ_BENCH_ENABLED:false}
   privacy:
-    notify-required: ${HQ_PRIVACY_NOTIFY_REQUIRED:} # 空=prod 必选 notify 清理成功，dev 可降级；true/false 显式覆盖
+    notify-required: ${HQ_PRIVACY_NOTIFY_REQUIRED:}
   retention:
     enabled: ${HQ_RETENTION_ENABLED:true}
-    alert-record-hours: ${HQ_ALERT_RECORD_RETENTION_HOURS:72} # alert_record 物理清理保留期（与 notify 72h 窗口一致）
-    radar-log-days: ${HQ_RADAR_LOG_RETENTION_DAYS:30} # radar_trigger_log 清理保留期（V4 idx_radar_log_cleanup）
+    alert-record-hours: ${HQ_ALERT_RECORD_RETENTION_HOURS:72}
+    radar-log-days: ${HQ_RADAR_LOG_RETENTION_DAYS:30}
+    open-usage-days: ${HQ_OPEN_USAGE_RETENTION_DAYS:30}
     batch-limit: ${HQ_RETENTION_BATCH_LIMIT:1000}
     max-batches: ${HQ_RETENTION_MAX_BATCHES:20}
 
 management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
   endpoints:
     web:
       exposure:

@@ -1,23 +1,32 @@
 package com.hqpush.biz.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.util.List;
 
-/** 预警规则实体（alert_rule）。 */
+/**
+ * 预警规则实体（对应 PostgreSQL {@code alert_rule} 表）。
+ *
+ * <p>HTTP JSON 仅暴露规范字段 {@code endpointIds}；数据库 JSONB 字符串字段 {@code endpointIdsJson}
+ * 通过 {@link JsonIgnore} 隐藏，由应用层负责双向规范化。</p>
+ */
 public class AlertRule {
+
     private String id;
     private String userId;
     private String market;
     private String symbol;
     private String ruleType;
-    private String condition;   // 与 RuleMsg.condition 一致的结构化 JSON
+    private String condition;
     private int cooldownSec;
     private int status;
     private long version;
-    private String channelPrefer; // sms|email|dd|feishu|wecom|webhook|NULL（NULL=继承套餐默认，docs/10 §3.3）
-    private String source;        // h5|api
-    private String subscribeKey;  // subscribe API 订阅标识
-    private String endpointIdsJson; // alert_rule.endpoint_ids_json（JSONB 数组字符串）
-    private List<String> endpointIds; // 请求/响应便捷字段（非 DB 列，由 RuleService 规范化写入 endpointIdsJson）
+    private String channelPrefer;
+    private String source;
+    private String subscribeKey;
+    @JsonIgnore
+    private String endpointIdsJson;
+    private List<String> endpointIds;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -43,8 +52,13 @@ public class AlertRule {
     public void setSource(String source) { this.source = source; }
     public String getSubscribeKey() { return subscribeKey; }
     public void setSubscribeKey(String subscribeKey) { this.subscribeKey = subscribeKey; }
+
+    @JsonIgnore
     public String getEndpointIdsJson() { return endpointIdsJson; }
+
+    @JsonIgnore
     public void setEndpointIdsJson(String endpointIdsJson) { this.endpointIdsJson = endpointIdsJson; }
+
     public List<String> getEndpointIds() { return endpointIds; }
     public void setEndpointIds(List<String> endpointIds) { this.endpointIds = endpointIds; }
 }

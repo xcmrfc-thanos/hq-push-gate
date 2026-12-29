@@ -2,8 +2,11 @@ package com.hqpush.biz.domain;
 
 import java.util.Date;
 
-/** 用户套餐实体（user_vip，docs/10 §8；无记录时按 free 默认值）。 */
+/**
+ * 用户套餐与配额实体（对应 {@code user_vip} 表；无记录时由应用层按 free 档位兜底）。
+ */
 public class UserVip {
+
     private String userId;
     private String planType = "free";
     private Date expireTime;

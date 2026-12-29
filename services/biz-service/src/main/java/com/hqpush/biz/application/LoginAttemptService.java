@@ -1,17 +1,17 @@
 package com.hqpush.biz.application;
 
+import com.hqpush.biz.application.exception.RateLimitExceededException;
+import com.hqpush.biz.infrastructure.redis.RedisAtomicCounter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 登录失败锁定（docs/13 §四 认证与权限缺口）：
- * Redis 计数器 {@code auth:fail:{username}} 统计窗口内失败次数，达到阈值后写
- * {@code auth:lock:{username}}（TTL=lock-seconds）；成功登录清除计数与锁定。
- * 多实例共享状态；Redis 故障时记录告警并放行（可用性优先，JWT 校验本身不依赖本服务）。
+ * 登录失败锁定服务：基于 Redis 滑动计数统计连续失败次数，达阈值后写入定时锁定标记。
  */
 @Service
 public class LoginAttemptService {
@@ -34,31 +34,31 @@ public class LoginAttemptService {
         this.lockDuration = Duration.ofSeconds(Math.max(1, lockSeconds));
     }
 
-    /** 校验当前账号是否处于锁定期；锁定则抛 AccountLockedException（带剩余秒数）。 */
+    /** 校验账号是否处于锁定期；锁定则抛出带剩余退避秒数的 {@link RateLimitExceededException}。 */
     public void checkLocked(String username) {
         String key = lockKey(username);
         Boolean locked;
         try {
             locked = redis.hasKey(key);
         } catch (Exception e) {
-            return; // Redis 不可用时放行（避免整站无法登录），由监控告警兜底
+            return;
         }
         if (!Boolean.TRUE.equals(locked)) {
             return;
         }
         long retryAfter = lockDuration.getSeconds();
         try {
-            Long ttl = redis.getExpire(key, java.util.concurrent.TimeUnit.SECONDS);
+            Long ttl = redis.getExpire(key, TimeUnit.SECONDS);
             if (ttl != null && ttl > 0) {
                 retryAfter = ttl;
             }
         } catch (Exception ignored) {
             // 保留默认锁定时长
         }
-        throw new AccountLockedException(retryAfter);
+        throw new RateLimitExceededException("account locked due to repeated failed logins", retryAfter);
     }
 
-    /** 记录一次失败；达到阈值后写入锁定标记并清空失败计数。 */
+    /** 记录一次登录失败；达到阈值后写入锁定标记并清理失败计数。 */
     public void recordFailure(String username) {
         String key = failKey(username);
         try {
@@ -68,11 +68,11 @@ public class LoginAttemptService {
                 redis.delete(key);
             }
         } catch (Exception ignored) {
-            // Redis 不可用时放行（可用性优先）
+            // Redis 故障时可用性优先
         }
     }
 
-    /** 登录成功后清除失败计数与锁定标记。 */
+    /** 登录成功后清理失败计数与锁定标记。 */
     public void clear(String username) {
         try {
             redis.delete(failKey(username));
@@ -96,18 +96,5 @@ public class LoginAttemptService {
 
     private static String normalize(String username) {
         return username == null ? "" : username.trim().toLowerCase(Locale.ROOT);
-    }
-
-    public static class AccountLockedException extends RuntimeException {
-        private final long retryAfterSeconds;
-
-        public AccountLockedException(long retryAfterSeconds) {
-            super("account locked due to repeated failed logins");
-            this.retryAfterSeconds = Math.max(1, retryAfterSeconds);
-        }
-
-        public long retryAfterSeconds() {
-            return retryAfterSeconds;
-        }
     }
 }

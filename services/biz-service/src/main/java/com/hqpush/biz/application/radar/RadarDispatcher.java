@@ -1,20 +1,33 @@
 package com.hqpush.biz.application.radar;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.hqpush.biz.application.WebhookEndpointService;
 import com.hqpush.biz.domain.RadarTriggerLog;
 import com.hqpush.biz.domain.StrategyRadar;
-import com.hqpush.biz.domain.StrategyRadarMapper;
 import com.hqpush.biz.domain.WebhookEndpoint;
+import com.hqpush.biz.infrastructure.client.AlertProxyService;
+import com.hqpush.biz.infrastructure.persistence.StrategyRadarMapper;
+import com.hqpush.rulecore.calendar.MarketCalendar;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 雷达多端点派发与触发日志落库：按绑定端点/默认渠道发送 radar_enter/radar_exit 并逐次写日志。
+ * 策略雷达多端点派发与触发日志落库组件。
+ *
+ * <p>派发前校验端点健康度（{@code healthStatus}）、静默时段（{@code quietHoursJson}）及市场交易时段，
+ * 出站载荷携带 {@code endpoint_id} 供 notify 记录与熔断统计。</p>
  */
+@Component
 public class RadarDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(RadarDispatcher.class);
@@ -34,22 +47,36 @@ public class RadarDispatcher {
     private final StrategyRadarMapper mapper;
     private final WebhookEndpointService endpointService;
     private final HookPusher hookPusher;
+    private final RadarJson radarJson;
+    private final Clock clock;
 
-    public RadarDispatcher(StrategyRadarMapper mapper, WebhookEndpointService endpointService,
-                           HookPusher hookPusher) {
+    @Autowired
+    public RadarDispatcher(StrategyRadarMapper mapper,
+                           WebhookEndpointService endpointService,
+                           AlertProxyService alertProxy,
+                           RadarJson radarJson) {
+        this(mapper, endpointService, alertProxy::pushRadarHook, radarJson, Clock.systemUTC());
+    }
+
+    public RadarDispatcher(StrategyRadarMapper mapper,
+                           WebhookEndpointService endpointService,
+                           HookPusher hookPusher,
+                           RadarJson radarJson,
+                           Clock clock) {
         this.mapper = mapper;
         this.endpointService = endpointService;
         this.hookPusher = hookPusher;
+        this.radarJson = radarJson;
+        this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
     public DispatchSummary dispatchGroup(StrategyRadar radar, List<Map<String, Object>> symbols,
                                          String eventType, boolean forceNotify) {
         List<WebhookEndpoint> targets = resolveEndpoints(radar);
-        List<String> boundIds = RadarJson.parseStringList(radar.getEndpointIdsJson());
+        List<String> boundIds = radarJson.parseStringList(radar.getEndpointIdsJson());
         if (!boundIds.isEmpty() && targets.isEmpty()) {
             String error = "bound endpoints disabled or deleted";
-            log.warn("radar {} explicit bound endpoints disabled or deleted (count={})",
-                    radar.getId(), boundIds.size());
+            log.warn("radar {} bound endpoints disabled or deleted count={}", radar.getId(), boundIds.size());
             insertLog(radar, symbols, eventType, radar.getChannelPrefer(), null,
                     false, null, null, error);
             return new DispatchSummary(true, false, null, null, error);
@@ -60,9 +87,9 @@ public class RadarDispatcher {
         Long latencyMs = null;
         String errorMsg = null;
         if (!targets.isEmpty()) {
+            Instant now = clock.instant();
             for (WebhookEndpoint ep : targets) {
-                if (!forceNotify && ep.getTradingHoursOnly() == 1
-                        && !MarketCalendar.isTradingHours(radar.getMarket())) {
+                if (!forceNotify && shouldSkipEndpoint(radar, ep, now)) {
                     continue;
                 }
                 pushed = true;
@@ -88,7 +115,7 @@ public class RadarDispatcher {
 
     public DeliveryResult dispatchOne(StrategyRadar radar, List<Map<String, Object>> symbols,
                                       WebhookEndpoint ep, String fallbackChannel, String eventType) {
-        long triggerTs = System.currentTimeMillis();
+        long triggerTs = clock.millis();
         String ch = ep != null ? ep.getEndpointType() : fallbackChannel;
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("user_id", radar.getUserId());
@@ -100,6 +127,7 @@ public class RadarDispatcher {
         payload.put("symbols", symbols);
         payload.put("trigger_ts", triggerTs);
         if (ep != null) {
+            payload.put("endpoint_id", ep.getId());
             payload.put("endpoint_type", ep.getEndpointType());
             payload.put("target_url", ep.getUrl());
             payload.put("target_secret", endpointService.decryptSecret(ep.getSecret()));
@@ -134,6 +162,56 @@ public class RadarDispatcher {
         return new DeliveryResult(delivered, statusCode, latencyMs, errorMsg);
     }
 
+    /** 判定定时派发是否应跳过端点：熔断非健康状态、静默时段或非交易时段。 */
+    boolean shouldSkipEndpoint(StrategyRadar radar, WebhookEndpoint ep, Instant now) {
+        if (ep.getHealthStatus() != null && !ep.getHealthStatus().isBlank()
+                && !"healthy".equalsIgnoreCase(ep.getHealthStatus())) {
+            log.info("skip unhealthy endpoint id={} health={} radar={}",
+                    ep.getId(), ep.getHealthStatus(), radar.getId());
+            return true;
+        }
+        if (ep.isTradingHoursOnly() && !MarketCalendar.isTradingHours(radar.getMarket(), now)) {
+            return true;
+        }
+        if (isInQuietHours(ep.getQuietHoursJson(), now)) {
+            log.info("skip endpoint in quiet hours id={} radar={}", ep.getId(), radar.getId());
+            return true;
+        }
+        return false;
+    }
+
+    /** 校验指定时刻是否落入端点静默时段（支持跨午夜区间，如 {@code 22:00..08:00}）。 */
+    public boolean isInQuietHours(String quietHoursJson, Instant now) {
+        if (quietHoursJson == null || quietHoursJson.isBlank()) {
+            return false;
+        }
+        try {
+            JsonNode node = radarJson.readTree(quietHoursJson);
+            if (node == null || !node.isObject()) {
+                return false;
+            }
+            String startStr = node.path("start").asText("");
+            String endStr = node.path("end").asText("");
+            String tzStr = node.path("tz").asText("Asia/Shanghai");
+            if (startStr.isBlank() || endStr.isBlank()) {
+                return false;
+            }
+            LocalTime start = LocalTime.parse(startStr);
+            LocalTime end = LocalTime.parse(endStr);
+            if (start.equals(end)) {
+                return false;
+            }
+            ZoneId zone = ZoneId.of(tzStr.isBlank() ? "Asia/Shanghai" : tzStr);
+            LocalTime current = now.atZone(zone).toLocalTime();
+            if (start.isBefore(end)) {
+                return !current.isBefore(start) && current.isBefore(end);
+            }
+            return !current.isBefore(start) || current.isBefore(end);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void insertLog(StrategyRadar radar, List<Map<String, Object>> symbols, String eventType,
                            String channel, WebhookEndpoint ep, boolean delivered,
                            Integer statusCode, Long latencyMs, String errorMsg) {
@@ -141,14 +219,14 @@ public class RadarDispatcher {
         entry.setRadarId(radar.getId());
         entry.setUserId(radar.getUserId());
         entry.setEventType(eventType);
-        entry.setSymbolsJson(RadarJson.toJson(symbols));
+        entry.setSymbolsJson(radarJson.toJson(symbols));
         entry.setHitCount(symbols.size());
         entry.setChannel(channel);
         if (ep != null) {
             entry.setEndpointId(ep.getId());
             entry.setEndpointName(ep.getName());
         }
-        entry.setDelivered(delivered ? 1 : 0);
+        entry.setDelivered(delivered);
         entry.setStatusCode(statusCode);
         entry.setLatencyMs(latencyMs);
         entry.setErrorMsg(errorMsg);
@@ -160,7 +238,7 @@ public class RadarDispatcher {
                 || radar.getEndpointIdsJson().isBlank()) {
             return List.of();
         }
-        List<String> ids = RadarJson.parseStringList(radar.getEndpointIdsJson());
+        List<String> ids = radarJson.parseStringList(radar.getEndpointIdsJson());
         if (ids.isEmpty()) {
             return List.of();
         }

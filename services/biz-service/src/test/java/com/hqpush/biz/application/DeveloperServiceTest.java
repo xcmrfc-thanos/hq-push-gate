@@ -1,50 +1,48 @@
 package com.hqpush.biz.application;
 
-import com.hqpush.biz.domain.DeveloperMapper;
-import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-
+import com.hqpush.biz.application.exception.BadRequestException;
+import com.hqpush.biz.application.exception.ConflictException;
+import com.hqpush.biz.application.exception.SecretStorageUnavailableException;
 import com.hqpush.biz.domain.DeveloperConfig;
-import java.util.List;
+import com.hqpush.biz.infrastructure.persistence.DeveloperMapper;
+import com.hqpush.biz.infrastructure.security.SecretBox;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-/** 开发者 app_secret：prod 下 HQ_MASTER_KEYS 未配置时 fail-closed，不落明文。 */
+/** DeveloperService 单测：pushMode 校验、DuplicateKeyException->409 与 SecretBox fail-closed。 */
 class DeveloperServiceTest {
 
+    private static final String TEST_KEY = "k1=" + "01".repeat(32);
+
     @Test
-    void prodRefusesToStorePlaintextWhenMasterKeysMissing() {
-        DeveloperMapper devs = Mockito.mock(DeveloperMapper.class);
+    void createValidatesPushModeEncryptsSecretAndMapsDuplicateKeyTo409() {
+        DeveloperMapper devs = mock(DeveloperMapper.class);
+        DeveloperService svc = new DeveloperService(devs, new SecretBox(TEST_KEY));
+
+        assertThrows(BadRequestException.class, () -> svc.create("uid-1", "ftp"));
+
         when(devs.findByUser("uid-1")).thenReturn(null);
-        DeveloperService svc = new DeveloperService(devs, "prod");
-        String prev = System.getenv("HQ_MASTER_KEYS");
-        assertNull(System.getenv("HQ_MASTER_KEY")); // 测试环境不应注入主密钥
-        var ex = assertThrows(SecretStorageUnavailableException.class, () -> svc.create("uid-1", "ws", null));
-        assertTrue(ex.getMessage().contains("HQ_MASTER_KEYS"));
+        DeveloperService.Issued issued = svc.create("uid-1", "webhook");
+        assertTrue(issued.cfg().getAccessKey().startsWith("ak_"));
+        assertTrue(issued.cfg().getAppSecret().startsWith("v1:k1:"));
+        assertTrue(issued.plainSecret().startsWith("sk_"));
+        assertEquals("webhook", issued.cfg().getPushMode());
+
+        when(devs.findByUser("uid-race")).thenReturn(null);
+        doThrow(new DuplicateKeyException("dup")).when(devs).insert(any(DeveloperConfig.class));
+        assertThrows(ConflictException.class, () -> svc.create("uid-race", "ws"));
+    }
+
+    @Test
+    void failsClosedWhenMasterKeysMissing() {
+        DeveloperMapper devs = mock(DeveloperMapper.class);
+        when(devs.findByUser("uid-1")).thenReturn(null);
+        DeveloperService svc = new DeveloperService(devs, new SecretBox(""));
+        assertThrows(SecretStorageUnavailableException.class, () -> svc.create("uid-1", "ws"));
         verify(devs, never()).insert(any());
-    }
-
-    @Test
-    void backfillPlaintextSecretsFailsClosedWhenMasterKeysMissing() {
-        if (System.getenv("HQ_MASTER_KEYS") != null && !System.getenv("HQ_MASTER_KEYS").isBlank()) {
-            return;
-        }
-        DeveloperMapper devs = Mockito.mock(DeveloperMapper.class);
-        DeveloperConfig c = new DeveloperConfig();
-        c.setUserId("uid-1");
-        c.setAppSecret("sk_plaintext_legacy");
-        when(devs.findPlaintextSecrets()).thenReturn(List.of(c));
-        DeveloperService svc = new DeveloperService(devs, "prod");
-        assertThrows(SecretStorageUnavailableException.class, svc::backfillPlaintextSecrets);
-        verify(devs, never()).updateSecretIfPlaintext(anyString(), anyString());
-    }
-
-    @Test
-    void backfillNoopWhenNoPlaintextRows() {
-        DeveloperMapper devs = Mockito.mock(DeveloperMapper.class);
-        when(devs.findPlaintextSecrets()).thenReturn(List.of());
-        DeveloperService svc = new DeveloperService(devs, "dev");
-        assertEquals(0, svc.backfillPlaintextSecrets());
     }
 }
