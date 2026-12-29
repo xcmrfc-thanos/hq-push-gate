@@ -2,13 +2,13 @@
 
 > 项目：hq-push-gate 智析平台 | 版本：V2.1 冻结基线（含 2026-09-07 FC 修订，与 09 V2.3 对齐）
 >
-> 本文档是 `docs/00~06` 的统一约束。若其他文档与本文冲突，以本文为准；冻结项变更必须新增 ADR。
+> 本文档是 `docs/architecture/` 架构基线的统一约束。若其他文档与本文冲突，以本文为准；冻结项变更必须新增 ADR。
 >
 > **修订记录（2026-09-07，文档集自检 FC 决策，经变更控制流程）**：
-> 1. **FC-1 U2 Flink 拓扑**：§4.2 表 U2 行"Flink 1 JM+2 TM"修订为 **"Flink 2 JM HA + 2~4 TM"**（与 docs/09 V2.3 一致；checkpoint/savepoint 语义不变，ADR-028 仍有效）。
-> 2. **FC-2 U1 PostgreSQL 高可用**：§4.2 "U1 主从或托管高可用"修订为 **"U1 单实例 + 每日备份（scripts/backup/backup.sh），U2 起主从"**——3 台虚机预算装不下主从；RPO/RTO 以 ADR-027 为目标，U2 主从后达标（OLTP 已按 ADR-043 切换为 PostgreSQL 18）。
-> 3. **FC-3 变更控制口径**：明确——**冻结项（协议/Topic/JWT 边界/验收线/技术栈）变更必新增 ADR；新增数据库表、新端点、新增适配器按 docs/12 §2.6 登记即可，不强制 ADR**。B16~B20 已补录 ADR-032~040（docs/03）。
-> 4. **交付基线**：~~B16~B20 在 `feature/llm-gateway` 分支，合入主干 后本文档引用即生效~~ **已于 2026-09-08 全量合入主干（B16~B22），本文全部引用即时生效**（2026-09-11 更新）。
+> 1. **FC-1 阶段 Flink 拓扑**：§4.2 表 阶段 行"Flink 1 JM+2 TM"修订为 **"Flink 2 JM HA + 2~4 TM"**（与 技术选型基线 V2.3 一致；checkpoint/savepoint 语义不变，ADR-028 仍有效）。
+> 2. **FC-2 阶段 PostgreSQL 高可用**：§4.2 "阶段 主从或托管高可用"修订为 **"阶段 单实例 + 每日备份（scripts/backup/backup.sh），阶段 起主从"**——3 台虚机预算装不下主从；RPO/RTO 以 ADR-027 为目标，阶段 主从后达标（OLTP 已按 ADR-043 切换为 PostgreSQL 18）。
+> 3. **FC-3 变更控制口径**：明确——**冻结项（协议/Topic/JWT 边界/验收线/技术栈）变更必新增 ADR；新增数据库表、新端点、新增适配器按 版本演进记录 §2.6 登记即可，不强制 ADR**。v1.0~v1.0 已补录 ADR-032~040（docs/architecture/07-adr.md）。
+> 4. **交付基线**：~~v1.0~v1.0 在 `feature/llm-gateway` 分支，合入主干 后本文档引用即生效~~ **已于 2026-09-08 全量合入主干（v1.0~v1.0），本文全部引用即时生效**（2026-09-11 更新）。
 
 ## 1. 冻结目标
 
@@ -53,18 +53,18 @@ AI 筛选、补数、公式沙箱和非 WebSocket 渠道均不进入实时预警
 
 | 阶段 | 注册用户 | 峰值在线连接 | 推荐部署 | 主要目标 | 升级触发 |
 |---|---:|---:|---|---|---|
-| U0 启动期 | 0~1,000 | 0~100 | Compose 或 1~2 台虚机；PostgreSQL 18/Redis 8/ClickHouse 单副本；Doris、Debezium、AI 可关闭 | 功能闭环、接口契约、行情落库、数据备份、基础监控 | 在线连接持续超过 100、单机 CPU/内存超过 70%、出现明显消息积压 |
-| U1 内测期 | 1,000~5,000 | 100~300 | 3 台左右；APISIX 1、业务 2、WS 2；**PostgreSQL 单实例 + 每日备份（FC-2 修订）**；ClickHouse 单节点；Kafka/CK/Redis 可缩容混部；Doris/Debezium 可选 | 稳定运行、基础重启恢复、WS 重连和告警补拉 | 在线连接超过 300、tick 超过 3 万/s、Redis 内存超过 60% |
-| U2 小规模生产期 | 5,000~10,000 | 300~1,000 | 4~6 台；Kafka 3 broker、Flink 2 JM HA + 2~4 TM（FC-1 修订，docs/09 V2.3 一致）、WS 2~3、Redis 主从、PostgreSQL 主从、ClickHouse 基础副本；Doris 单节点可选；启用 Debezium 对账 | 基础 HA、限流、滚动发布、告警服务端不丢 | 在线连接超过 1,000、峰值告警超过 500/s、任一核心组件持续反压 |
-| U3 增长期 | 10,000~100,000 | 1,000~10,000 | benchmark-small 规格；实时、推送、查询资源池隔离；WS 按连接数扩容 | 10 万 tick/s、10 万连接基线、故障演练、可观测性 | 在线连接超过 10,000、Kafka lag 持续增长、WS 单实例超过 15 万或出口超过 60% |
+| 阶段 启动期 | 0~1,000 | 0~100 | Compose 或 1~2 台虚机；PostgreSQL 18/Redis 8/ClickHouse 单副本；Doris、Debezium、AI 可关闭 | 功能闭环、接口契约、行情落库、数据备份、基础监控 | 在线连接持续超过 100、单机 CPU/内存超过 70%、出现明显消息积压 |
+| 阶段 内测期 | 1,000~5,000 | 100~300 | 3 台左右；APISIX 1、业务 2、WS 2；**PostgreSQL 单实例 + 每日备份（FC-2 修订）**；ClickHouse 单节点；Kafka/CK/Redis 可缩容混部；Doris/Debezium 可选 | 稳定运行、基础重启恢复、WS 重连和告警补拉 | 在线连接超过 300、tick 超过 3 万/s、Redis 内存超过 60% |
+| 阶段 小规模生产期 | 5,000~10,000 | 300~1,000 | 4~6 台；Kafka 3 broker、Flink 2 JM HA + 2~4 TM（FC-1 修订，技术选型基线 V2.3 一致）、WS 2~3、Redis 主从、PostgreSQL 主从、ClickHouse 基础副本；Doris 单节点可选；启用 Debezium 对账 | 基础 HA、限流、滚动发布、告警服务端不丢 | 在线连接超过 1,000、峰值告警超过 500/s、任一核心组件持续反压 |
+| 阶段 增长期 | 10,000~100,000 | 1,000~10,000 | benchmark-small 规格；实时、推送、查询资源池隔离；WS 按连接数扩容 | 10 万 tick/s、10 万连接基线、故障演练、可观测性 | 在线连接超过 10,000、Kafka lag 持续增长、WS 单实例超过 15 万或出口超过 60% |
 | U4 大规模期 | 100,000~1,000,000 | 10,000~100,000 | 独立 K8s 资源池；WS/Redis/压力源独立扩展；存储分片和归档 | 多 AZ、重连风暴、分级推送、水平扩展线性度 | 在线连接超过 100,000、单集群出口超过 70%、Redis 分片热点或规则状态恢复超时 |
 | U5 超大规模验证期 | 1,000,000+ | 100,000+ | benchmark-large；6 个工作 WS 实例+2 个冗余实例起步，按槽位扩容 | 百万连接、连接层容量曲线、2 小时长稳和混沌验证 | 由实测结果和新增 ADR 决定，不按用户数自动扩展架构 |
 
 ### 4.1 阶段通用原则
 
-1. U0~U2 可以减少副本、分区和节点，但不改变公共消息字段、Topic 名称、告警幂等、ACK/cursor 和服务职责。
-2. U0~U1 不要求完整 HA；必须保留备份、健康检查、日志、指标和一键恢复流程。
-3. U2 开始启用核心组件故障演练；U3 才进入 benchmark-small 的正式吞吐和连接验收。
+1. 全阶段 可以减少副本、分区和节点，但不改变公共消息字段、Topic 名称、告警幂等、ACK/cursor 和服务职责。
+2. 全阶段 不要求完整 HA；必须保留备份、健康检查、日志、指标和一键恢复流程。
+3. 阶段 开始启用核心组件故障演练；阶段 才进入 benchmark-small 的正式吞吐和连接验收。
 4. U4~U5 的扩容优先作用于 ws-gateway、Redis、Kafka 分区和出口带宽，不把连接压力转嫁给 PostgreSQL、Doris 或 ClickHouse。
 5. 任何阶段若告警可靠性、数据一致性或安全边界不满足，不得通过增加节点掩盖问题，必须先修复对应链路。
 
@@ -78,9 +78,9 @@ PostgreSQL 初期不做水平分库分表。用户、规则、策略雷达、分
 
 具体规则：
 
-1. U0：单 PostgreSQL 18 实例，使用索引、备份和版本化迁移（SHA-256 校验）；不启用 Debezium。
-2. U1：单实例 + 每日备份（scripts/backup/backup.sh），U2 起主从（FC-2 修订）；仍不分库分表。
-3. U2~U3：`alert_record` 按 `trigger_at` 做月度或季度分区，并将超过 72 小时的投递状态归档；规则和用户表继续保持单库，便于事务和规则版本管理。
+1. 阶段：单 PostgreSQL 18 实例，使用索引、备份和版本化迁移（SHA-256 校验）；不启用 Debezium。
+2. 阶段：单实例 + 每日备份（scripts/backup/backup.sh），阶段 起主从（FC-2 修订）；仍不分库分表。
+3. 全阶段：`alert_record` 按 `trigger_at` 做月度或季度分区，并将超过 72 小时的投递状态归档；规则和用户表继续保持单库，便于事务和规则版本管理。
 4. U4 以后：先按职责垂直拆分用户/规则库和告警投递库；只有单表数据量、写入 QPS、锁竞争或备份恢复时间达到阈值时，才新增 ADR 设计水平分片。
 
 水平分片不得以 `user_id` 之外的随机键作为默认方案。若未来确需分片，用户和规则按 `user_id` 路由，告警投递按 `user_id` 与时间归档组合路由，并通过应用层生成全局 `delivery_id`；不能依赖跨分片自增主键、跨库 JOIN 或分布式事务。
@@ -96,7 +96,7 @@ PostgreSQL 初期不做水平分库分表。用户、规则、策略雷达、分
 
 ### 5.2 固定推送 Topic
 
-> ws_push payload 含 QuoteBatch/AlertDelivery/**Kline**（proto oneof 既有；B21 起 Kline 闭合 bar 进入实时流，推 OneMsg 语义不变）。
+> ws_push payload 含 QuoteBatch/AlertDelivery/**Kline**（proto oneof 既有；v1.0 起 Kline 闭合 bar 进入实时流，推 OneMsg 语义不变）。
 
 `ws_push` 固定为 64 个逻辑槽位，分区键为 `gateway_slot`，消息同时携带 `gateway_id`。Redis 保存 `gateway_slot -> gateway_id` 的带版本租约；quote-push 和 notify 依据租约写入目标分区，ws-gateway 手动消费自己持有的分区。扩缩容只调整槽位租约和 drain 状态，不创建或删除 Topic；槽位数量不足时先扩充固定 Topic 的预留分区并通过 ADR 变更。
 
@@ -159,8 +159,8 @@ ClickHouse tick 和 K 线表必须包含 `event_id` 或等价的 `source_seq`，
 
 | 冻结领域 | 权威出处 |
 |---|---|
-| 运行时版本基线（全栈统一 Java 21 LTS、Spring Boot 4.1.4、Flink 2.3.1、Go 1.27.4、Python 3.13） | [03-架构决策记录-ADR.md](./03-架构决策记录-ADR.md)（ADR-048 取代 ADR-031） |
-| 行情通道权益门控与差频（free 10s / vip 3s、kline 周期白名单） | ADR-040/041 + docs/10 §3.4 |
+| 运行时版本基线（全栈统一 Java 21 LTS、Spring Boot 4.1.4、Flink 2.3.1、Go 1.27.4、Python 3.13） | [03-架构决策记录-ADR.md](./07-adr.md)（ADR-048 取代 ADR-031） |
+| 行情通道权益门控与差频（free 10s / vip 3s、kline 周期白名单） | ADR-040/041 + docs/product/02-plans-and-channels.md §3.4 |
 | 宿主机端口段（23001+） | README「端口规划」节 |
-| 错误码与报文信封 | docs/11 §2/§3 |
+| 错误码与报文信封 | docs/architecture/05-security-and-api.md §2/§3 |
 | U 阶段定义与升级阈值 | 本文 §4（本文即权威） |

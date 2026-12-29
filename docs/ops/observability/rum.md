@@ -1,6 +1,6 @@
 # 前端 RUM（真实用户监控）采集与接入
 
-> 目标：补齐 docs/13「前端监控（RUM）」缺项——采集页面加载、首屏/绘制耗时、JS 报错、
+> 目标：采集页面加载、首屏/绘制耗时、JS 报错、
 > 未处理 Promise rejection 与 API 失败，落 Prometheus 指标并配置告警。
 
 ## 1. 组成
@@ -12,7 +12,7 @@
 | 前端埋点（H5） | `apps/h5/src/rum.ts` + `main.tsx` | 同上，`app=h5` |
 | Compose | `deploy/docker-compose.yml` 的 `rum-collector`（`--profile obs`） | 端口 `23043`，Prometheus job `rum-collector` 抓取 |
 | K8s | `deploy/k8s/40-stateful/observability-rum-collector.yaml` | `ns-infra` Deployment ×2 + Service + PDB + ConfigMap |
-| 告警 | `observability/prometheus/rules.yml` 的 `hq-rum` 组 | API 失败占比、JS 报错速率、FCP P75 |
+| 告警 | `deploy/observability/prometheus/rules/edge-and-availability.yml` 的 `hq-rum` 组 | API 失败占比、JS 报错速率、FCP P75 |
 | 指标缺口/路由 | 见 §6 | APISIX 匿名路由 `/api/v1/rum` 由 infra/integrator 接线 |
 
 ## 2. 前端启用方式
@@ -99,7 +99,7 @@ histogram_quantile(0.75, sum by (le, app) (rate(rum_first_screen_seconds_bucket{
 sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
 ```
 
-`hq-rum` 告警（`observability/prometheus/rules.yml`）：
+`hq-rum` 告警（`deploy/observability/prometheus/rules/edge-and-availability.yml`）：
 
 - `RumApiFailureRateHigh`（warning，10m）：API 失败事件 / 总事件 > 10%；
 - `RumJsErrorSurge`（warning，5m）：JS 错误速率 > 0.5/s；
@@ -108,7 +108,7 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
 
 ## 5. Prometheus 抓取与部署
 
-- Compose：`observability/prometheus.yml` 已加 job `rum-collector`，目标 `host.docker.internal:23043`；
+- Compose：`deploy/observability/prometheus.yml` 已加 job `rum-collector`，目标 `host.docker.internal:23043`；
   `rum-collector` 服务在 `--profile obs` 中映射 `23043:23043`。
 - K8s：Pod 注解 `prometheus.io/scrape=true`、`prometheus.io/port=23043`、`prometheus.io/path=/metrics`；
   Prometheus Operator 可用 ServiceMonitor 选择 `ns-infra/rum-collector` Service 的 `http` 端口。

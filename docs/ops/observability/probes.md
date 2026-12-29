@@ -1,7 +1,7 @@
 # 外部拨测（blackbox-exporter）与多地域探针
 
 > 目标：从用户视角/多地域验证公网登录页、登录 API、行情 API 与 WS 入口可达性，
-> 弥补进程内 `/healthz` 只能反映单实例存活的盲区（docs/13「外部拨测」）。
+> 弥补进程内 `/healthz` 只能反映单实例存活的盲区。
 
 ## 1. 组件与拓扑
 
@@ -14,14 +14,14 @@
 
 | 组件 | Compose（`--profile edge,obs`） | K8s（`ns-infra`） | 配置 |
 |---|---|---|---|
-| blackbox-exporter | `23039 -> 9115` | `deployment/blackbox-exporter`，Service `:9115` | `observability/blackbox/blackbox.yml`、`deploy/k8s/40-stateful/observability-blackbox.yaml` |
-| Prometheus job | `blackbox-http`（file_sd） | 外部/Operator 按相同 relabel 配置抓取 Service `blackbox-exporter:9115` | `observability/prometheus.yml` |
-| 探测目标 | `observability/blackbox/targets.yml` | ConfigMap `blackbox-targets`（集群内 DNS 冒烟） | `observability/blackbox/targets*.yml*` |
-| 告警规则 | `hq-probes` 组 | 同 `observability/prometheus/rules.yml` | `ProbeFailing` / `ProbeFailingCritical` / `ProbeLatencyHigh` / `ProbeTLSExpiringSoon` |
+| blackbox-exporter | `23039 -> 9115` | `deployment/blackbox-exporter`，Service `:9115` | `deploy/observability/blackbox/blackbox.yml`、`deploy/k8s/40-stateful/observability-blackbox.yaml` |
+| Prometheus job | `blackbox-http`（file_sd） | 外部/Operator 按相同 relabel 配置抓取 Service `blackbox-exporter:9115` | `deploy/observability/prometheus.yml` |
+| 探测目标 | `deploy/observability/blackbox/targets.yml` | ConfigMap `blackbox-targets`（集群内 DNS 冒烟） | `deploy/observability/blackbox/targets*.yml*` |
+| 告警规则 | `hq-probes` 组 | `deploy/observability/prometheus/rules/edge-and-availability.yml` | `ProbeFailing` / `ProbeFailingCritical` / `ProbeLatencyHigh` / `ProbeTLSExpiringSoon` |
 
 ## 2. 探测模块
 
-`observability/blackbox/blackbox.yml` 定义：
+`deploy/observability/blackbox/blackbox.yml` 定义：
 
 | module | 目标 | 期望状态码 | 说明 |
 |---|---|---|---|
@@ -47,21 +47,21 @@ open http://127.0.0.1:23007/targets
 ```
 
 Prometheus 通过 `file_sd_configs` 读取 `/etc/prometheus/probes/targets.yml`（Compose 挂载
-`observability/blackbox/targets.yml`），每项标签 `module/probe/region/env` 决定模块和告警维度。
+`deploy/observability/blackbox/targets.yml`），每项标签 `module/probe/region/env` 决定模块和告警维度。
 relabel 规则把目标 URL 写入 `__param_target`、把 `module` 写入 `__param_module`，并把真正抓取地址
 重写为 `blackbox-exporter:9115`（生产替换为 blackbox Service 地址或各地域 blackbox 地址）。
 
 ## 4. 多地域/生产目标（env 占位符）
 
-仓库默认只提供开发目标 `observability/blackbox/targets.yml`。生产/多地域使用模板
-`observability/blackbox/targets.prod.yml.example`，通过环境变量渲染目标文件：
+仓库默认只提供开发目标 `deploy/observability/blackbox/targets.yml`。生产/多地域使用模板
+`deploy/observability/blackbox/targets.prod.yml.example`，通过环境变量渲染目标文件：
 
 ```bash
 export PROBE_BASE_CN_EAST="https://api.example.com"
 export PROBE_BASE_CN_NORTH="https://api-bj.example.com"
 export PROBE_BASE_SG="https://api-sg.example.com"
 export PROBE_QUOTE_QUERY="market=A_SHARE&symbols=600519"
-envsubst < observability/blackbox/targets.prod.yml.example > /etc/prometheus/probes/targets.yml
+envsubst < deploy/observability/blackbox/targets.prod.yml.example > /etc/prometheus/probes/targets.yml
 ```
 
 模板为每个地域生成 4 条探测（`web-login`、`auth-login`、`quote-api`、`ws-endpoint`），
@@ -123,7 +123,7 @@ curl -fsS "http://127.0.0.1:9115/probe?module=http_2xx&target=http://web.ns-web.
   （已配置 `extra_hosts`）且 APISIX 已启动。
 - 状态码不符：根据 `module` 的 `valid_status_codes` 调整（例如新增登录限流状态码 429）。
 - 429 持续出现：公共探测 IP 触发限流，考虑为探测源设置白名单或降低探测频率（`scrape_interval`/job 覆盖）。
-- K8s 内探测公网域名失败：确认 CoreDNS/NetworkPolicy 允许 `ns-infra` 出网（docs/13 云出口项）。
+- K8s 内探测公网域名失败：确认 CoreDNS/NetworkPolicy 允许 `ns-infra` 出网。
 
 ## 7. 外部依赖/上线前待办
 

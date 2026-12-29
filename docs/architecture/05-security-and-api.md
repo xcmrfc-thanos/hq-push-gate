@@ -1,6 +1,6 @@
-# 11 - 接口与安全规范
+# 接口与安全规范
 
-> 状态：规范稿（2026-09-07）。本文补齐 docs/04 §6/§7 之上的实施层规范：版本控制、报文信封、错误码注册表、鉴权矩阵、防重放与凭据管理。与冻结基线冲突时以 docs/07 为准。现状审计基于 2026-09-07 代码（标注【现状】【修复】项由 Branch 17 落地）。
+> 状态：规范稿（2026-09-07）。本文补齐 docs/architecture/03-data-and-contracts.md §6/§7 之上的实施层规范：版本控制、报文信封、错误码注册表、鉴权矩阵、防重放与凭据管理。与冻结基线冲突时以 docs/architecture/06-slo-and-baseline.md 为准。现状审计基于 2026-09-07 代码（标注【现状】【修复】项由 Branch 17 落地）。
 
 ## 1. 接口面与版本控制
 
@@ -22,7 +22,7 @@
 
 - **不算破坏性变更**（/v1 内直接做）：新增可选请求字段、新增响应字段、新增端点、新增错误码。
 - **算破坏性变更**（必须 /v2）：删除/改名已有字段、改字段类型或语义、改错误码含义、改鉴权方式。
-- WS 帧协议（docs/04 §7）在 `sys` 帧预留 `{"code":"version","data":{"v":1}}` 协商标记，U3 前不启用。
+- WS 帧协议（docs/architecture/03-data-and-contracts.md §7）在 `sys` 帧预留 `{"code":"version","data":{"v":1}}` 协商标记，阶段 前不启用。
 
 ## 2. 报文信封
 
@@ -40,14 +40,14 @@
 
 | 栈 | 载体 | 现状→修复 |
 |---|---|---|
-| Java | `ApiResult.ok(data)` / `ApiResult.err(code,msg)` | ✅ 已做（U1 收尾：10 文件手写 Map.of 全量替换；OpenApi 1 处随 D11-3 收口） |
-| Go | `packages/httpx`：`WriteJSON` / `Err(w, status, code, msg)` | ✅ 已做（U1 收尾：httpx 共享包，37 调用点统一） |
-| Python | 保持 routes 内联 dict；FastAPI 校验错误挂全局 exception_handler 转信封 | 【登记 U2，docs/12 §2.6】 |
+| Java | `ApiResult.ok(data)` / `ApiResult.err(code,msg)` | ✅ 已做（阶段 收尾：10 文件手写 Map.of 全量替换；OpenApi 1 处随 D11-3 收口） |
+| Go | `packages/httpx`：`WriteJSON` / `Err(w, status, code, msg)` | ✅ 已做（阶段 收尾：httpx 共享包，37 调用点统一） |
+| Python | 保持 routes 内联 dict；FastAPI 校验错误挂全局 exception_handler 转信封 | 【登记 阶段，版本演进记录 §2.6】 |
 
 ### 2.3 WS 帧信封（另一套，不混用）
 
-- 服务端→客户端 `{type, data}`；客户端→服务端 `{type, ...}`（docs/04 §7 冻结）。
-- 【登记 U2，docs/12 §2.6】新增错误帧 `{type:"error", data:{code,msg}}` 替换静默丢弃（ws_server.go 非法帧 continue）；`sys.code` 字符串枚举与 REST 数值 code 明确为两个命名空间（文档口径，不改代码）。
+- 服务端→客户端 `{type, data}`；客户端→服务端 `{type, ...}`（docs/architecture/03-data-and-contracts.md §7 冻结）。
+- 【登记 阶段，版本演进记录 §2.6】新增错误帧 `{type:"error", data:{code,msg}}` 替换静默丢弃（ws_server.go 非法帧 continue）；`sys.code` 字符串枚举与 REST 数值 code 明确为两个命名空间（文档口径，不改代码）。
 
 ## 3. 错误码注册表
 
@@ -80,7 +80,7 @@
 | 40901 | 409 | sim 源未运行 | hq-gateway bench |
 | 40902 | 409 | 资源已存在（内部管理面唯一键冲突，如 provider/model 重名） | ai-query internal admin（原误用 40901，2026-09-10 收口） |
 | 42201 | 422 | AI 无法解析为白名单条件 | ai-query（【修复·17】HTTP 200→422） |
-| 42901 | 429 | 触发限流 | APISIX limit-*（rejected_code）；/open/v1 per-AK 分钟滑窗（B18，Retry-After=60）；ai-query LLM 日配额/上游限流（Retry-After=距 CST 午夜秒/60） |
+| 42901 | 429 | 触发限流 | APISIX limit-*（rejected_code）；/open/v1 per-AK 分钟滑窗（v1.0，Retry-After=60）；ai-query LLM 日配额/上游限流（Retry-After=距 CST 午夜秒/60） |
 | 42910 | 429 | 超出套餐订阅配额 | biz-service（【修复·17】替代 QuotaExceeded 误入 50300；Retry-After=3600 保守退避） |
 | 50000 | 500 | 内部错误兜底 | 各服务（【修复·17】Java 兜底 Exception 从 50300 改入；GlobalExceptionHandler 落地随 2026-09-10 批次） |
 | 50300 | 503 | 依赖服务不可用兜底 | Java（Bean 异常类保留；通用兜底已让位 50000） |
@@ -95,7 +95,7 @@
 
 ### 3.2 降级标记
 
-`503xx` 且涉及"读到旧数据"的场景，`data` 中附 `"stale": true`（docs/04:250 冻结口径，目前无场景触发；快照兜底缓存启用时接入）。
+`503xx` 且涉及"读到旧数据"的场景，`data` 中附 `"stale": true`（docs/architecture/03-data-and-contracts.md:250 冻结口径，目前无场景触发；快照兜底缓存启用时接入）。
 
 ### 3.3 429 必带 Retry-After（2026-09-10 契约登记，缺陷 #24 收口）
 
@@ -123,7 +123,7 @@
 
 ## 5. 开放面安全协议（AK/SK + Timestamp + Nonce + Sign）
 
-> Branch 18 实装。设计目标：防篡改、防重放、防密钥入 URL/日志。兼容现有 docs/10 §6.1 的 api_developer_config 表（access_key/app_secret），**不再用裸 `Bearer accessKey`**（该写法仅允许在内网调试，公网禁用）。
+> Branch 18 实装。设计目标：防篡改、防重放、防密钥入 URL/日志。兼容现有 docs/product/02-plans-and-channels.md §6.1 的 api_developer_config 表（access_key/app_secret），**不再用裸 `Bearer accessKey`**（该写法仅允许在内网调试，公网禁用）。
 
 ### 5.1 REST 签名协议
 
@@ -192,7 +192,7 @@ X-Hook-Timestamp / X-Hook-Nonce 头同步携带
 - APISIX：jwt-auth 现有 consumer 配置不动，靠 `key` claim 对齐。
 - 【现状审计】现网三处不一致：TokenService 无 uid/key claim → ws-gateway 拒真实用户（"missing uid"）→ APISIX 拒无 key claim 的 token；**当前端到端只有 bench 自签 token 能走通**。
 - 【bench 例外（Step1 D07-1 口径修正）】ws-bench 直连 ws-gateway 不经 APISIX，自签 token 仅需 `uid/typ`（`sub/key` 非必需）。
-- **token 吊销语义（ADR-040，2026-09-07 成文）**：U1 接受 access 2h 不可吊销（无黑名单）；ws-gateway 每 5min 按 user_id 复核 user_vip 配额/状态（Redis 缓存 user_vip，变更即失效），降级/封号后存量 WS 连接在下一复核周期被摘除——兜底"套餐降级持旧配额"与"封号仍收告警"。
+- **token 吊销语义（ADR-040，2026-09-07 成文）**：阶段 接受 access 2h 不可吊销（无黑名单）；ws-gateway 每 5min 按 user_id 复核 user_vip 配额/状态（Redis 缓存 user_vip，变更即失效），降级/封号后存量 WS 连接在下一复核周期被摘除——兜底"套餐降级持旧配额"与"封号仍收告警"。
 
 ### 7.2 平台主密钥（渠道凭据密文化）
 
@@ -219,7 +219,7 @@ X-Hook-Timestamp / X-Hook-Nonce 头同步携带
 
 | 项 | 批次 |
 |---|---|
-| 本文规范本身（§1~§4 成文） | Branch 17 同步合入 docs/04 §6 引用 |
+| 本文规范本身（§1~§4 成文） | Branch 17 同步合入 docs/architecture/03-data-and-contracts.md §6 引用 |
 | 信封载体（ApiResult/httpx）、错误码修正、HTTP status 正名、JWT 三方对齐、恒时比较统一、quote 服务内鉴权 | **Branch 17** |
 | AK/SK 签名 + ticket + 出站 webhook v2 + developer CRUD | **Branch 18** |
 | 渠道凭据密文化 + 热加载（本文 §7.2 的首批使用方） | **Branch 16** |

@@ -1,6 +1,6 @@
 # HPA 指标与 prometheus-adapter 配置
 
-本文档说明 `deploy/k8s/20-workloads/` 中 HPA 的指标来源、`prometheus-adapter` 前置与验证方法，对应 `docs/13`「实时长连接网关」缺口（HPA 依赖的 prometheus-adapter 不在仓库）。
+本文档说明 `deploy/k8s/20-workloads/` 中 HPA 的指标来源、`prometheus-adapter` 前置与验证方法。
 
 ## 1. 当前 HPA 清单
 
@@ -46,14 +46,14 @@ kubectl -n ns-push describe hpa ws-gateway
 
 `kubectl get hpa` 的 `TARGETS` 应显示类似 `ws_gateway_connections/20k, cpu/70%`；若显示 `<unknown>/20k`，检查：
 
-1. Prometheus 是否已抓取 ws-gateway `/metrics`（`observability/prometheus.yml` 抓取 job 与 Service 标签）；
+1. Prometheus 是否已抓取 ws-gateway `/metrics`（`deploy/observability/prometheus.yml` 抓取 job 与 Service 标签）；
 2. prometheus-adapter 是否加载了 `custom` rules（`kubectl -n monitoring logs deploy/prometheus-adapter`）；
 3. 指标标签中 `namespace`、`pod` 是否存在（`ws_connections{namespace="ns-push",pod=~"ws-gateway-.*"}`）。
 
 ## 4. 未部署 prometheus-adapter 时的行为
 
 - `dev-desktop` overlay 已知限制：仅部署 metrics-server 时 CPU HPA 正常；`Pods` 自定义指标会报 `FailedGetResourceMetric`/`InvalidMetricSourceType`，HPA 不会按连接数扩缩，但 Deployment 正常运行，CPU 指标仍可驱动扩缩（取决于 HPA 对失败指标的处理）。
-- 生产集群必须部署 prometheus-adapter 后再依赖按连接数扩容；部署前可按 `docs/ops/load-test.md` 验证连接数→副本扩容曲线。
+- 生产集群必须部署 prometheus-adapter 后再依赖按连接数扩容；部署前可按 `docs/ops/runbooks/load-test.md` 验证连接数→副本扩容曲线。
 - 若暂时无法部署 adapter，可临时将 `ns-push.yaml` HPA 的 `Pods` 指标移除、仅保留 CPU 指标（需变更评审，不建议作为生产终态）。
 
 ## 5. 本地校验

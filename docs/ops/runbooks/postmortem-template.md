@@ -10,7 +10,7 @@
 |---|---|
 | 事件标题 | （例：quote-push 消费阻塞导致行情推送延迟 12 分钟） |
 | 事件编号 | INC-YYYYMMDD-NN |
-| 严重级别 | P1 / P2 / P3（口径见 `docs/ops/oncall.md` §2） |
+| 严重级别 | SEV-1 / SEV-2 / SEV-3（口径见 `docs/ops/runbooks/oncall.md` §2） |
 | 发生时间 | YYYY-MM-DD HH:MM（Asia/Shanghai，UTC+8） |
 | 发现时间 | |
 | 恢复时间 | |
@@ -84,7 +84,7 @@
 
 | ID | 行动项 | 类型（预防/发现/缓解/恢复/文档） | Owner | 优先级 | 截止日期 | 跟踪链接 | 状态 |
 |---|---|---|---|---|---|---|---|
-| AI-1 | | | | P0/P1/P2 | | | 待办/进行中/完成 |
+| AI-1 | | | | SEV-0/SEV-1/SEV-2 | | | 待办/进行中/完成 |
 | AI-2 | | | | | | | |
 
 要求：
@@ -92,11 +92,11 @@
 - 每个行动项必须具体、可验证、有 Owner 与日期；避免"加强监控"这类不可验证描述。
 - 至少覆盖：**预防**（不再发生）、**发现**（更早发现）、**缓解**（降低影响）三类各一项。
 - 与本次观测/告警相关的行动项优先检查以下清单：
-  - [ ] 新增/修正告警规则（指标名是否与代码一致，见 `docs/ops/observability.md` §3）
-  - [ ] 补充日志字段/标签与 LogQL 检索示例（`docs/ops/loki.md`）
-  - [ ] 补充拨测目标/地域（`docs/ops/probes.md`）
-  - [ ] 补充/修正 RUM 事件与指标（`docs/ops/rum.md`）
-  - [ ] 更新止损/回滚/值班手册（`docs/ops/stop-loss.md`、`docs/ops/oncall.md`）
+  - [ ] 新增/修正告警规则（指标名是否与代码一致，见 `docs/ops/observability/observability.md` §3）
+  - [ ] 补充日志字段/标签与 LogQL 检索示例（`docs/ops/observability/loki.md`）
+  - [ ] 补充拨测目标/地域（`docs/ops/observability/probes.md`）
+  - [ ] 补充/修正 RUM 事件与指标（`docs/ops/observability/rum.md`）
+  - [ ] 更新止损/回滚/值班手册（`docs/ops/runbooks/stop-loss.md`、`docs/ops/runbooks/oncall.md`）
   - [ ] 补充容量/备份/证书自动化与演练
 
 ## 7. 附录
@@ -113,5 +113,5 @@
 
 - 复盘会议纪要：
 - 行动项全部建单并确认 Owner/截止日期：是 / 否（说明：）
-- 文档归档位置：`docs/ops/postmortems/INC-YYYYMMDD-NN.md`（或团队知识库，仓库文档按需归档）
+- 文档归档位置：`内部知识库 `INC-YYYYMMDD-NN``（或团队知识库，仓库文档按需归档）
 - 关闭时间 / 关闭人：

@@ -1,6 +1,6 @@
 # 混沌工程与故障演练（Chaos Mesh）
 
-本文档说明 `deploy/k8s/chaos/` 的 Chaos Mesh 清单、安装前置、实验步骤、观测口径与清理方式，对应 `docs/05` §3/§4（S3b 重连风暴、S6 故障演练）与 `docs/13`「压测与混沌」缺口收口。README 中关于 Chaos Mesh 的 U3 集群执行口径现由本目录清单支撑（本包不修改 README）。
+本文档说明 `deploy/k8s/chaos/` 的 Chaos Mesh 清单、安装前置、实验步骤、观测口径与清理方式，对应 `docs/architecture/04-capacity-and-perf.md` §3/§4（S3b 重连风暴、S6 故障演练）与 安全与生产基线「压测与混沌」缺口收口。README 中关于 Chaos Mesh 的 集群验收 集群执行口径现由本目录清单支撑（本包不修改 README）。
 
 ## 1. 清单
 
@@ -29,7 +29,7 @@ kubectl get crd | grep chaos-mesh
 
 > 若集群运行时为 Docker/CRI-O，请按实际 runtime 调整 `chaosDaemon.runtime` / `socketPath`。
 
-2. 已部署 `deploy/k8s/overlays/{staging,dev-desktop}` 的业务工作负载与 Prometheus/Grafana 采集（`observability/prometheus.yml` 已抓取各服务 `/metrics`）。
+2. 已部署 `deploy/k8s/overlays/{staging,dev-desktop}` 的业务工作负载与 Prometheus/Grafana 采集（`deploy/observability/prometheus.yml` 已抓取各服务 `/metrics`）。
 3. 仅在 **staging / dev-desktop / 专用演练集群** 执行；生产环境必须走变更审批、低峰窗口、提前通知值班并确认回滚路径。
 
 ## 3. 执行步骤
@@ -73,8 +73,8 @@ kubectl -n ns-realtime rollout status deploy/hq-gateway deploy/quote-push --time
 
 - **S3b（重连风暴）**：Pod kill 后客户端在保留窗口内 100% 可补拉、无级联雪崩；记录 MTTR（故障注入到恢复 ready 的时间）。
 - **S6（故障矩阵）**：每项重复 ≥5 次取均值；告警丢失数目标 0；ingest 死信计数记录；客户端恢复时间线归档。
-- **告警**：确认 `ServiceDown`、`hq-kafka` lag、Flink checkpoint/restart 告警在实验窗口内触发并按 `docs/ops/oncall.md` 路由。
-- 结果写入 `docs/ops/load-test.md` 的「结果归档模板」（大体积日志/截图不入库，提交摘要与环境快照）。
+- **告警**：确认 `ServiceDown`、`hq-kafka` lag、Flink checkpoint/restart 告警在实验窗口内触发并按 `docs/ops/runbooks/oncall.md` 路由。
+- 结果写入 `docs/ops/runbooks/load-test.md` 的「结果归档模板」（大体积日志/截图不入库，提交摘要与环境快照）。
 
 ## 5. 排障
 

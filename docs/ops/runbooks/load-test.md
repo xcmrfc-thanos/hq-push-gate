@@ -1,15 +1,15 @@
 # 压测方案与结果归档（S1–S6）
 
-本文档对应 `docs/05-容量规划与性能压测方案.md` 与 `docs/13`「压测与混沌」缺口，提供可执行的压测计划、运行脚本与结果归档模板。工具链使用仓库内建 `bench/tick-source`、`bench/ws-bench` 与 admin bench 造数接口；混沌实验见 `docs/ops/chaos.md`。
+本文档对应 `docs/architecture/04-capacity-and-perf.md` 提供可执行的压测计划、运行脚本与结果归档模板。工具链使用仓库内建 `scripts/bench/tick-source`、`scripts/bench/ws-bench` 与 admin bench 造数接口；混沌实验见 `docs/ops/runbooks/chaos.md`。
 
 ## 1. 工具与脚本
 
 | 能力 | 入口 | 说明 |
 |---|---|---|
-| 模拟 tick 源 | `scripts/load/run-tick-source.sh`（`make load-tick-source`） | 调 `bench/tick-source` 向 `hq-gateway /ingest/ticks` 批量灌 tick；支持 `--rate` / `--duration` / `--gateway-url` / `--symbols` / `--batch-size` |
-| WS 压测客户端 | `scripts/load/run-ws-bench.sh`（`make load-ws-bench`） | 调 `bench/ws-bench` 建立并发 WS 连接并订阅/ACK；支持 `--addr` / `--users` / `--symbols` / `--duration` / `--secret` / `--channels` |
-| 造用户/规则 | admin API（`HQ_BENCH_ENABLED=true`） | `POST /api/v1/admin/bench/users`、`POST /api/v1/admin/bench/rules`、`POST /api/v1/admin/bench/tick-source`（见 README 压测节） |
-| 故障注入 | `deploy/k8s/chaos/` + `docs/ops/chaos.md` | Pod kill / 网络延迟 / 网络分区 |
+| 模拟 tick 源 | `scripts/load/run-tick-source.sh`（`make load-tick-source`） | 调 `scripts/bench/tick-source` 向 `hq-gateway /ingest/ticks` 批量灌 tick；支持 `--rate` / `--duration` / `--gateway-url` / `--symbols` / `--batch-size` |
+| WS 压测客户端 | `scripts/load/run-ws-bench.sh`（`make load-ws-bench`） | 调 `scripts/bench/ws-bench` 建立并发 WS 连接并订阅/ACK；支持 `--addr` / `--users` / `--symbols` / `--duration` / `--secret` / `--channels` |
+| 造用户/规则 | admin API（`HQ_BENCH_ENABLED=true`） | `POST /api/v1/admin/bench/users`、`POST /api/v1/admin/bench/rules`、`POST /api/v1/admin/scripts/bench/tick-source`（见 README 压测节） |
+| 故障注入 | `deploy/k8s/chaos/` + `docs/ops/runbooks/chaos.md` | Pod kill / 网络延迟 / 网络分区 |
 
 ### 1.1 快速命令
 
@@ -36,11 +36,11 @@ kubectl -n ns-realtime port-forward svc/ws-gateway 23024:23024 &
 scripts/load/run-ws-bench.sh --addr ws://127.0.0.1:23024/ws --users 1000 --duration 60s
 ```
 
-> 多 pod / 多源 IP：100 万连接需按 `docs/05` §2/§3 以 8 pods × 12.5w 拆分，每 pod 独立源 IP 规避临时端口上限；仓库内脚本为单进程入口，K8s 侧按 pod 参数化运行。
+> 多 pod / 多源 IP：100 万连接需按 `docs/architecture/04-capacity-and-perf.md` §2/§3 以 8 pods × 12.5w 拆分，每 pod 独立源 IP 规避临时端口上限；仓库内脚本为单进程入口，K8s 侧按 pod 参数化运行。
 
 ## 2. 压测计划矩阵
 
-| 场景 | 变量档位 | 持续/重复 | 观测指标 | 通过线（docs/05 §6） |
+| 场景 | 变量档位 | 持续/重复 | 观测指标 | 通过线（docs/architecture/04-capacity-and-perf.md §6） |
 |---|---|---|---|---|
 | S1 吞吐 | tick 1w / 5w / 10w / 15w/s | 每档 10min（小集群可先 60s 冒烟） | Flink 反压、Kafka lag、ingest 写入速率、CK 写入延迟 | ≥10w tick/s 稳定 30min |
 | S2 端到端延迟 | 负载档 × 规则 10w/50w/100w | ≥3 次 | gen_ts→recv_ts 分解、P50/P95/P99 | P99 < 2s（价格类规则） |
@@ -79,7 +79,7 @@ simulator:
 
 ## 4. 结果归档模板
 
-> 每次实验复制本节到 `docs/ops/load-results/<experiment_id>.md`（或 MR 描述/论文附录）；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（遵循 docs/08 禁止提交大体积压测结果）。
+> 每次实验复制本节到 `外部压测归档或 MR 摘要`（或 MR 描述/论文附录）；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（遵循 仓库工程规范 禁止提交大体积压测结果）。
 
 ```markdown
 ### <experiment_id> — <场景标题>
@@ -119,7 +119,7 @@ simulator:
 ## 5. 采集与复现要求
 
 - 每次实验前记录 `git rev-parse HEAD`、`kubectl kustomize` 渲染结果 hash、节点规格与副本/HPA 配置；
-- 指标以 Prometheus 为准（`observability/prometheus.yml` + Grafana），实验期间固定时间窗并导出快照；
+- 指标以 Prometheus 为准（`deploy/observability/prometheus.yml` + Grafana），实验期间固定时间窗并导出快照；
 - 重复 ≥3 次（S6 ≥5 次），报告均值 ± 标准差与 P50/P95/P99，不单点采信；
 - 压测期间不得同时运行其他重负载任务；多组实验之间清理模拟数据/等待 Kafka lag 归零；
 - 所有压测参数与结果摘要写入 PR 描述/论文附录，原始大文件不入库。

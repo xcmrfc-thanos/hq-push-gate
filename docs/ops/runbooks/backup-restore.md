@@ -1,4 +1,4 @@
-# 备份、PITR 与恢复演练（P0-5）
+# 备份、PITR 与恢复演练
 
 > 目标口径：ADR-027 RPO ≤ 5 分钟（WAL 持续归档 + PITR），RTO ≤ 30 分钟（恢复演练验证）。
 > 覆盖对象：PostgreSQL 18（业务主库）、ClickHouse（行情明细归档）、Flink checkpoint/savepoint（对象存储）。
@@ -12,14 +12,14 @@
 | PG 物理基线 + WAL/PITR | CloudNativePG `ScheduledBackup` + `backup.barmanObjectStore` | 每日 02:30 UTC + 持续 WAL 归档 | `s3://hq-pg-backup/cnpg` | RPO 分钟级；`retentionPolicy: 14d`；见 `deploy/k8s/30-jobs/backup.yaml` 与 `40-stateful/operators-cr.yaml` |
 | PG 自建/非 CNPG | `scripts/backup/backup.sh --mode basebackup`（`pg_basebackup -Fp -Xs`） | 按需/定时 | 本地或 S3 | 需服务端已开启 WAL 归档（`archive_mode=on`/`archive_command`） |
 | ClickHouse | `ALTER TABLE ... FREEZE WITH NAME bk_<stamp>` | 每日/按需 | CK 数据目录 `shadow/bk_<stamp>/` | 可选 `CK_SHADOW_DIR` 打包为 `ck_shadow_bk_<stamp>.tar.gz` 随 S3 上传；生产建议原生 `BACKUP TABLE ... TO Disk('s3_backup', ...)` 或 `clickhouse-backup` |
-| Flink 状态 | 增量 checkpoint + savepoint | 30s / 发版前 | `s3://hq-flink-ckpt/...`（HA 元数据见 `docs/ops/terraform.md`） | 作业恢复与升级依赖，不替代 PG 备份 |
+| Flink 状态 | 增量 checkpoint + savepoint | 30s / 发版前 | `s3://hq-flink-ckpt/...`（HA 元数据见 `docs/ops/deploy/terraform.md`） | 作业恢复与升级依赖，不替代 PG 备份 |
 
 K8s 清单：
 - `deploy/k8s/30-jobs/backup.yaml`
   - `ScheduledBackup/pg-hq-daily-backup`（CloudNativePG）
   - `CronJob/backup-logical`（逻辑全量上传 S3；`SKIP_CK=1`，CK 由集群侧独立方案处理）
   - Secret 骨架：`backup-secrets`（`pg-password`、`ck-password`、`alert-webhook-url`）、`backup-s3-credentials`（`access-key-id`、`secret-access-key`、`region`）
-- 镜像 `ghcr.io/hqpush/db-backup:0.1.0` 构建自 `scripts/backup/Dockerfile`（上下文=仓库根）。
+- 镜像 `ghcr.io/hqpush/db-backup:1.0.0` 构建自 `scripts/backup/Dockerfile`（上下文=仓库根）。
 
 ## 2. `scripts/backup/backup.sh` 用法
 
@@ -45,7 +45,7 @@ scripts/backup/backup.sh --help
 
 保留策略：
 - 本地：`RETENTION_DAYS`（默认 14）清理 `$BACKUP_ROOT/20*_*` 旧目录；
-- 对象存储：`S3_RETENTION_DAYS`（默认同 `RETENTION_DAYS`）按前缀时间戳清理；同时建议在 Terraform S3 模块配置 bucket lifecycle（`infra/terraform/modules/s3` 已带规则）作为兜底；
+- 对象存储：`S3_RETENTION_DAYS`（默认同 `RETENTION_DAYS`）按前缀时间戳清理；同时建议在 Terraform S3 模块配置 bucket lifecycle（`deploy/terraform/modules/s3` 已带规则）作为兜底；
 - `--no-upload` 仅保留本地产物。
 
 失败告警钩子：设置 `BACKUP_FAILURE_WEBHOOK` 或 `ALERT_WEBHOOK_URL` 后，脚本任一命令失败会 POST JSON
@@ -95,7 +95,7 @@ scripts/restore/restore.sh pitr --target-time 2026-12-19T02:00:00Z --name pg-hq-
 3. [ ] 在隔离库/临时集群执行 `restore.sh pg`，校验 `schema_migrations` checksum 与核心表行数；
 4. [ ] 执行一次 PITR 到演练目标时间（可用临时 namespace），记录 **RTO**（从发起恢复到可读写耗时）；
 5. [ ] 校验 CK `system.backup_log` 存在最近 FREEZE 记录，抽查分区 ATTACH 步骤；
-6. [ ] 记录演练结果、失败点与改进项；失败即开 P0 修复项。
+6. [ ] 记录演练结果、失败点与改进项；失败即开高优（SEV-0）修复项。
 
 建议演练目标：RPO ≤ 5min（PITR）、RTO ≤ 30min；每月至少一次完整 PITR 演练，每周验证备份包可恢复。
 
@@ -112,7 +112,7 @@ scripts/restore/restore.sh pitr --target-time 2026-12-19T02:00:00Z --name pg-hq-
 
 ## 5. 指标与告警要求（obs 协作项）
 
-请 `@obs` 在 `observability/prometheus/rules.yml`（及/或 PrometheusRule）纳入以下告警：
+`deploy/observability/prometheus/rules/platform-and-capacity.yml` 已纳入以下告警规则：
 
 ```yaml
 - alert: BackupJobFailed
@@ -152,7 +152,7 @@ scripts/restore/restore.sh pitr --target-time 2026-12-19T02:00:00Z --name pg-hq-
 > 指标名以 CloudNativePG 1.26 导出器为准（上架前用 `curl :9187/metrics | grep cnpg_collector` 核对）；K8s Job 指标依赖 kube-state-metrics（`kube_job_failed` / `kube_cronjob_status_last_successful_time`）。若未部署 kube-state-metrics，至少接入 `BACKUP_FAILURE_WEBHOOK` 到 Alertmanager/IM。
 
 ## 6. 未落地外部依赖（需集群/云环境）
-- S3/RDS 桶与 IAM 凭据实际注入（`infra/terraform` 仅骨架 + Secret 占位，不含真实密钥）；
+- S3/RDS 桶与 IAM 凭据实际注入（`deploy/terraform` 仅骨架 + Secret 占位，不含真实密钥）；
 - 生产集群 CNPG 备份与 PITR 实测（需真实对象存储与多节点集群）；
 - ClickHouse 生产备份方案（原生 BACKUP Disk 或 clickhouse-backup 部署）与恢复演练；
 - Alertmanager 生产 Webhook URL（随环境注入）。

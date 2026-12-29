@@ -2,7 +2,7 @@
 
 > 项目：hq-push-gate 智析平台 | 版本：V2.1 冻结基线
 >
-> 统一设计和验收口径见 [07-设计基线与验收口径](./07-设计基线与验收口径.md)。
+> 统一设计和验收口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
 
 ## 1. Protobuf 消息定义（内部链路）
 
@@ -50,13 +50,13 @@ message RuleMsg {
   Market market       = 4;
   string symbol       = 5;
   RuleType type       = 6;   // PRICE_ABOVE/PRICE_BELOW/PRICE_RANGE/PCT_CHANGE/INDICATOR
-  string condition    = 7;   // 条件 JSON（schema v2 见 ADR-042/docs/10 §11）：{"threshold":12.5} 或
+  string condition    = 7;   // 条件 JSON（schema v2 见 ADR-042/docs/product/02-plans-and-channels.md §11）：{"threshold":12.5} 或
                              //   {"indicator":"VOLUME","op":">","value":1e6}；公共叠加字段 once/session/expire_at；
                              //   PCT_CHANGE 规范形 = 正幅值 + direction(up/down/both)；组合(all/any)仅查询侧
   int32  cooldown_sec = 8;   // 防抖冷却
 }
 
-// 条件 schema v2 要点（ADR-042，权威全量定义 = docs/10 §11 + tests/fixtures/conditions.v2.json）：
+// 条件 schema v2 要点（ADR-042，权威全量定义 = docs/product/02-plans-and-channels.md §11 + proto/fixtures/conditions/valid_rule.json）：
 // 1. 数值一律有界：|threshold| ≤ 1e6(价)/100(pct)/1e12(量)，恒为正幅值（负值输入由解析/校验层归一化）；
 // 2. 查询侧条件含 "type" 字段（ai-query condition.py）；规则侧 type 在 RuleMsg，condition 无 "type"；
 // 3. 规则侧仅扁平条件（biz RuleConditionValidator 拒绝 all/any），畸形条件 400 拒绝不入库；
@@ -114,8 +114,8 @@ message QuoteBatch { repeated Tick ticks = 1; }  // 合并窗口内每 symbol �
 > V2~V8b 变更摘要：V2 symbol_meta 静态属性列；V3 user_vip/notify_send_log/alert_rule 渠道列；
 > V4 api_developer_config（开发者接入）；V5 llm_provider/llm_model（LLM 渠道）；V6 push_dnd_health_and_admin（推送静默时段/聚合窗口/端点健康度与用户推送配额，字段见下方 V6 表字段）；
 > V7 open_usage_log（开放计量）；V8 admin_audit_log（管理审计）+ V8b user.phone；
-> V10 fewshot_sample（B27 few-shot 检索飞轮样本表：question/condition_json/source/status/hit_count）。
-> 迁移应用：`scripts/migrate/apply.sh`（schema_migrations 幂等，支持 --base 旧卷共存，docs/12 §2.5）。
+> V10 fewshot_sample（v1.0 few-shot 检索飞轮样本表：question/condition_json/source/status/hit_count）。
+> 迁移应用：`scripts/migrate/apply.sh`（schema_migrations 幂等，支持 --base 旧卷共存，版本演进记录 §2.5）。
 
 ```sql
 CREATE TABLE market_dict (            -- 市场元数据（Flink 窗口参数来源）
@@ -219,14 +219,14 @@ CREATE TABLE watch_group_item (
 
 辅助索引：`idx_hook_ep_user_health (user_id, health_status)`。兼容未迁移单测库的查询须使用 `COALESCE` 读取新增列。
 
-### 数据保留与清理（数据生命周期治理，docs/12 §1.1 #19）
+### 数据保留与清理（数据生命周期治理，版本演进记录 §1.1 #19）
 
 | 表 | 策略 | 默认保留期 | 载体 |
 |---|---|---|---|
 | outbox_event | 仅删 `status='PUBLISHED'` 且 `published_at` 超期的行；PENDING/FAILED 保留供排查/重放 | 7d（`OUTBOX_PUB_RETENTION`） | outbox-publisher 清理 Job：每小时扫描，单批 1000（`OUTBOX_PUB_CLEANUP_*`） |
 | notify_send_log | 按 `created_at` 批量删除 | 90d（`NOTIFY_SEND_LOG_RETENTION`） | notify 清理 Job：每小时扫描，单批 1000（`NOTIFY_CLEANUP_*`） |
-| alert_record | 不物理删除：超过 72h 补拉保留窗口的行置 `EXPIRED`（补拉按 cursor+窗口判空，旧行不参与投递） | 永久（U2 起按量评估归档） | notify ExpireStale 扫描（docs/07 §6） |
-| tick/kline（CK） | TTL 12 个月 + S3 归档设计（docs/00 §3 数据维度） | 见 §4 DDL | ClickHouse TTL |
+| alert_record | 不物理删除：超过 72h 补拉保留窗口的行置 `EXPIRED`（补拉按 cursor+窗口判空，旧行不参与投递） | 永久（阶段 起按量评估归档） | notify ExpireStale 扫描（docs/architecture/06-slo-and-baseline.md §6） |
+| tick/kline（CK） | TTL 12 个月 + S3 归档设计（docs/architecture/01-overview.md §3 数据维度） | 见 §4 DDL | ClickHouse TTL |
 
 清理索引：V9 迁移为 outbox_event 增加 `(status, published_at)`、为 notify_send_log 增加 `(created_at)`；删除按批 LIMIT 执行以控制单事务锁窗口，指标 `outbox_cleanup_deleted_total` / `notify_send_log_cleanup_total`。
 
@@ -264,7 +264,7 @@ CREATE MATERIALIZED VIEW mv_kline_5m ... ENGINE = ReplicatedSummingMergeTree ...
 SELECT ... FROM kline_local WHERE period_min = 1 ...;
 ```
 
-Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/MySQL PROPERTIES(...) ` 映射 CK 分布式表；自有表 `alert_event_detail`（明细统计）。
+Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/PostgreSQL 18 PROPERTIES(...) ` 映射 CK 分布式表；自有表 `alert_event_detail`（明细统计）。
 
 ## 5. Redis Key 设计
 
@@ -289,29 +289,29 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/MySQL PROPERTIES(...) ` 
 
 ## 6. REST API（/api/v1，JWT）
 
-> 版本注记（2026-09-07 契约登记补全）：本节由 docs/11-接口与安全规范 §1 统一口径——
+> 版本注记（2026-09-07 契约登记补全）：本节由 docs/architecture/05-security-and-api.md-接口与安全规范 §1 统一口径——
 > 公网规范路径一律 `/api/v1/*`（`/ai/query` 仅是 APISIX 短别名，契约文档只登记规范路径）；
-> 开放面为 `/open/v1/*`（AK/SK 签名，docs/11 §5）；内部面 `/internal/*` 不出公网、不版本化。
-> 错误码注册表见 docs/11 §3。
+> 开放面为 `/open/v1/*`（AK/SK 签名，docs/architecture/05-security-and-api.md §5）；内部面 `/internal/*` 不出公网、不版本化。
+> 错误码注册表见 docs/architecture/05-security-and-api.md §3。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | POST | /auth/register, /auth/login, /auth/refresh | 注册/登录/换发 |
-| GET | /auth/ws-token | WS 短 token（演示辅助） |
+| GET | /auth/ws-ticket | WS 短 token（演示辅助） |
 | GET | /quote/snapshot?market=&symbols= | 批量最新快照（≤50 symbol） |
-| GET | /quote/kline?market=&symbol=&period=&start=&end=&limit= | 历史K线（Redis 缓存 → CK 直查，全参数绑定；Doris U2+ 启用后切换） |
+| GET | /quote/kline?market=&symbol=&period=&start=&end=&limit= | 历史K线（Redis 缓存 → CK 直查，全参数绑定；Doris 阶段+ 启用后切换） |
 | GET | /quote/search?keyword= | 标的搜索 |
 | GET/POST | /rules, /rules/{id} (PUT/DELETE) | 预警规则 CRUD（变更触发 bcast） |
 | PATCH | /rules/{id}/status | 启停 |
 | GET | /alerts?cursor=&limit= | 告警补拉（返回未 ACK 且未过期的投递，按 delivery_id 幂等；补拉窗口 72h） |
 | POST | /alerts/ack | ACK 投递（ws-gateway/前端回调） |
-| POST | /alarm/subscribe, DELETE ?subscribeKey=, GET | 订阅糖衣 API（docs/10 §3.2） |
+| POST | /alarm/subscribe, DELETE ?subscribeKey=, GET | 订阅糖衣 API（docs/product/02-plans-and-channels.md §3.2） |
 | GET/POST | /developer/config, POST /config/rotate, PUT /config/push | 开发者接入配置（JWT 用户面；secret 一次下发） |
-| GET | /me/plan | 我的套餐（docs/10 §3） |
+| GET | /me/plan | 我的套餐（docs/product/02-plans-and-channels.md §3） |
 | PUT | /me/bindings/email, /me/bindings/phone, /me/bindings/webhooks | 自助绑定（email/phone/钉钉/飞书 webhook） |
-| POST | /api/v1/ai/query | 自然语言筛选（docs/11 规范路径；`/ai/query` 为 APISIX 别名）；响应含 condition(schema v2)/symbols/condition_version |
-| GET | /api/v1/ai/meta | 白名单元数据（静态只读：类型/字段边界/订阅映射 rule_type，B26 meta 驱动前端契约） |
-| POST | /api/v1/ai/screen | 条件直查（B29 编排器执行口：规范化条件 JSON 跳过 LLM 直接筛 CK，支持 all/any 组合树；非法 422） |
+| POST | /api/v1/ai/query | 自然语言筛选（docs/architecture/05-security-and-api.md 规范路径；`/ai/query` 为 APISIX 别名）；响应含 condition(schema v2)/symbols/condition_version |
+| GET | /api/v1/ai/meta | 白名单元数据（静态只读：类型/字段边界/订阅映射 rule_type，v1.0 meta 驱动前端契约） |
+| POST | /api/v1/ai/screen | 条件直查（v1.0 编排器执行口：规范化条件 JSON 跳过 LLM 直接筛 CK，支持 all/any 组合树；非法 422） |
 | POST | /api/v1/ai/preview-frequency | AI 条件命中频次预览（请求 `{condition, filters?, market?, days?}` → `{code:0, data:{days, avg_daily, max_daily, min_daily, recent:[{date, hits}], note?}}`） |
 | POST | /api/v1/rules/dry-run | 规则 Dry-Run 试跑（→ `{code:0, data:{matched, currentPrice, currentPct, currentVolume, currentAmount, reason}}`） |
 | POST | /api/v1/rules/batch-status | 规则批量启停（请求 `{ids:[...], status:0 或 1}`） |
@@ -329,13 +329,13 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/MySQL PROPERTIES(...) ` 
 `POST /ingest/ticks`（hq-gateway）、`POST /internal/bench/tick-source`（hq-gateway）、
 `GET/POST /internal/alerts(/ack)`、`POST /internal/hooks/dmail|sms`、`GET/PUT /internal/v1/channels(/mail|sms)`、`POST /internal/v1/channels/mail/test`（notify）、
 `GET/POST/PUT /internal/v1/llm/providers(/models)`、`GET /internal/v1/fewshot(/stats)`、
-`PATCH /internal/v1/fewshot/{id}`（ai-query，B27 few-shot 样本标注；补条件过白名单校验）、
-`GET /internal/v1/stats/delivery`（notify，B28 按规则聚合投递/ACK/过期，数据源 alert_record）。
+`PATCH /internal/v1/fewshot/{id}`（ai-query，v1.0 few-shot 样本标注；补条件过白名单校验）、
+`GET /internal/v1/stats/delivery`（notify，v1.0 按规则聚合投递/ACK/过期，数据源 alert_record）。
 
-> ⚠️ 契约已登记但代码未实现（待决策）：`GET/POST /groups, /groups/{id}/items`（分组管理，FR-4.1 P1，无 GroupController）、
-> `GET /api/v1/alarm/history`（docs/10 §7 承诺，未实现）——未实现项以 docs/12 §1.1 登记为准，勿按契约表直接对接。
+> ⚠️ 契约已登记但代码未实现（待决策）：`GET/POST /groups, /groups/{id}/items`（分组管理，FR-4.1 优先级1，无 GroupController）、
+> `GET /api/v1/alarm/history`（docs/product/02-plans-and-channels.md §7 承诺，未实现）——未实现项以 版本演进记录 §1.1 登记为准，勿按契约表直接对接。
 
-统一响应：`{code, msg, data}`；错误码注册表见 docs/11 §3（4xxxx 客户端、5xxxx 服务端、503xx 降级附 stale 标记）。
+统一响应：`{code, msg, data}`；错误码注册表见 docs/architecture/05-security-and-api.md §3（4xxxx 客户端、5xxxx 服务端、503xx 降级附 stale 标记）。
 
 产品跃迁新增接口冻结契约（字段名与 JSON 形态不得私自变更）：
 
@@ -347,10 +347,10 @@ Doris 侧：`CREATE EXTERNAL TABLE tick_ext ENGINE=ODBC/MySQL PROPERTIES(...) ` 
 | `POST /api/v1/hooks/endpoints/preview-template` | `{endpointType, templateBody}` | `{rendered, sample}` |
 | `POST /api/v1/admin/users/{id}/disable` | 无（路径参数 `id`；配套 `/enable`） | 用户治理结果（管理端） |
 
-> 条件 schema v2 共享夹具见 `proto/fixtures/conditions.v2.json`：20 类条件中 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH` 为日频查询专属（仅 `valid_query`）；`AMPLITUDE_ABOVE`/`LIMIT_UP` 为实时可订阅条件（同时进入 `valid_query` 与 `valid_rule` 的 `INDICATOR` 形态）。
+> 条件 schema 共享夹具见 `proto/fixtures/conditions/valid_rule.json`（及同目录 `invalid_rule.json`、`valid_query.json`、`invalid_query.json`）：20 类条件中 `ABOVE_MA`/`VOL_RATIO_ABOVE`/`CONSEC_DOWN`/`MACD_DEATH` 为日频查询专属（仅 `valid_query`）；`AMPLITUDE_ABOVE`/`LIMIT_UP` 为实时可订阅条件（同时进入 `valid_query` 与 `valid_rule` 的 `INDICATOR` 形态）。
 
 > 完整 PostgreSQL/CK DDL 以 `migrations/postgres/` 与 `migrations/clickhouse/` 为权威，
-> 本节 §3/§4 为冻结基线节选；V2~V9 变更摘要见 docs/10 §8 与 docs/12 §1.1。
+> 本节 §3/§4 为冻结基线节选；V2~V9 变更摘要见 docs/product/02-plans-and-channels.md §8 与 版本演进记录 §1.1。
 > **ID 类型（ADR-044）**：`migrations/postgres/V1__init.sql` 已将全部业务主键与引用列（user_id/rule_id/
 > radar_id/endpoint_id/...）统一为 `UUID DEFAULT uuidv7()`（标准带横线小写字符串）；`alert_cursor_seq.id`
 > 与 `cursor_id`/`next_cursor_id` 仍为 BIGINT 单调补拉游标，不随主键变更。
@@ -362,12 +362,12 @@ C→S {"type":"sub","symbols":["A_SHARE:600000","A_SHARE:000001"]}
 C→S {"type":"unsub","symbols":[...]}
 C→S {"type":"ping"}                        # 30s 心跳
 S→C {"type":"pong"}
-S→C {"type":"quote","data":[{symbol,last,pct,vol,ts},...]}   # 批量合并帧（权益差频 free 10s / vip 3s，B22；quote-push 合并窗口默认 200ms）
-S→C {"type":"kline","data":{symbol,period,begin_ts,open,high,low,close,volume,amount}}  # 周期闭合 bar（B21 落地，字段对齐 proto Kline）
-  # channels 订阅（B21 启用预埋字段，修订记录见 ADR-041）：
+S→C {"type":"quote","data":[{symbol,last,pct,vol,ts},...]}   # 批量合并帧（权益差频 free 10s / vip 3s，v1.0；quote-push 合并窗口默认 200ms）
+S→C {"type":"kline","data":{symbol,period,begin_ts,open,high,low,close,volume,amount}}  # 周期闭合 bar（v1.0 落地，字段对齐 proto Kline）
+  # channels 订阅（v1.0 启用预埋字段，修订记录见 ADR-041）：
   # C→S {"type":"sub","symbols":["A_SHARE:600000"],"channels":["kline@1m"]}
   # 命名：<类型>@<period_min>，枚举 quote@3s(默认)/kline@1m/3m/5m/15m/30m/60m/1d（后六项数据源就绪后启用）
-  # 权益（B22，docs/10 §3.4）：free 仅 kline@1m + quote 合并帧 10s；kline@3m+ 与 quote 3s 需 vip（vip1~3）——
+  # 权益（v1.0，docs/product/02-plans-and-channels.md §3.4）：free 仅 kline@1m + quote 合并帧 10s；kline@3m+ 与 quote 3s 需 vip（vip1~3）——
   #   超档 channel 被 ws-gateway 忽略；权益数据走 Redis user_vip:{id}，5min 复核（ADR-040）
   # 兼容：缺省 channels = 纯 quote 行为，老客户端零感知
   # 闭合判定：floor(ts/period_ms) 窗口切换即闭合上一根（数据驱动）；亚分钟 3s/10s 仅实时流不落 CK
@@ -401,7 +401,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 ## 9. 事件契约、幂等/去重与回放原则（ADR-047）
 
 > 本节区分「当前已实现（proto/代码/脚本可查证）」与「待演进（尚未实现，不得按现状对接）」。
-> 分层存储职责、组件选型评估触发条件与非目标见 [ADR-047](./03-架构决策记录-ADR.md) 与 [docs/09 §3.8](../plans/archive/09-最终规划与技术选型.md)。
+> 分层存储职责、组件选型评估触发条件与非目标见 [ADR-047](./07-adr.md)。
 
 ### 9.1 事件标识与字段（当前已实现）
 
@@ -413,7 +413,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 | `Tick` | `timestamp_ms`、`last_price` 等行情字段、`trace_id` | `timestamp_ms` 是行情事件时间；**Tick 契约当前无独立 `event_id` 字段**，CK 幂等键由 ingest-worker 派生为 `market:symbol:ts_ms`；无独立到达时间字段。 |
 | `Kline` | `begin_ts_ms`、OHLCV、`trace_id` | 窗口起点事件时间；`trace_id` 取窗口内最后一条非空 tick；CK `event_id = market:symbol:period_min:begin_ts`；**Kline 契约当前无独立 `event_id` 字段**。 |
 | `WsPushMsg` | `gateway_id`、`gateway_slot`、`trace_id`、`oneof{quotes, alert, kline}` | 固定 64 槽位 `ws_push`（保留 1h）；`quotes` 为合并窗口内每 symbol 最新（可丢旧保新），`alert` 内嵌 `AlertDelivery.delivery_id`，`kline` 为闭合 bar；告警幂等由内嵌 `delivery_id` 承担。 |
-| 链路追踪 | 上述 5 类消息的 `trace_id`；Kafka header `x-trace-id` / W3C `traceparent` | 按 ADR-045 在 `hq-gateway → Kafka → Flink → notify/ingest-worker/quote-push → ws-gateway` 透传，header 优先、proto 字段兜底；日志写入 trace_id。 |
+| 链路追踪 | 上述 5 类消息的 `trace_id`；Kafka header `traceparent` / W3C `traceparent` | 按 ADR-045 在 `hq-gateway → Kafka → Flink → notify/ingest-worker/quote-push → ws-gateway` 透传，header 优先、proto 字段兜底；日志写入 trace_id。 |
 
 ### 9.2 事件时间 vs 到达时间、乱序与迟到
 
@@ -436,11 +436,11 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 | 规则广播 | `(rule_id, version)` | Flink `RuleMatchFunction.processBroadcastElement` 仅接受 `version` 更大的消息，旧/同版本丢弃；版本切换或 DELETE 清理 `lastTrigger`/`onceFired`/`spikeRef*` 状态；outbox-publisher 至少一次重复发布无害。 |
 | 告警落库（alert-inbox） | `alert_record.delivery_id` 唯一 + `ON CONFLICT (delivery_id) DO NOTHING` | 重复 `event_id + user_id` 不重复落库；只有本次真正新插入（`inserted > 0`）才触发邮件/IM/短信外部渠道；重复事件仍可安全重试 WS 路由（`delivery_id` 幂等）。 |
 | 告警投递 / 补拉 / ACK | `delivery_id` + 72h 补拉窗口 + `cursor_id` 单调游标 | `alert_record` 状态 PENDING/SENT/ACKED/EXPIRED；`GET /alerts?cursor=` 按 `cursor_id` 补拉未 ACK 未过期记录，超时置 EXPIRED；`POST /alerts/ack` 幂等推进状态。 |
-| WS 客户端 | 客户端按 `deliveryId` 有界去重集合 | WS 推送与 REST 补拉共用同一 `DeliveryDeduper`（`packages/api-client/src/dedupe.ts`）；每次收到（含重复）都回 ACK，避免上次 ACK 丢失（`packages/api-client/src/ws.ts`）。 |
-| ClickHouse 明细 | `ReplacingMergeTree(ingest_version)` + 派生 `event_id` | 重复消费/重放依靠后写版本覆盖；查询侧按 `PARTITION BY event_id ORDER BY ingest_version DESC` 取 `row_number` 最新（`KlineService`），不依赖 `FINAL`（docs/07 §8）；回填与实时重叠为后写覆盖，不按事件时间排序。 |
+| WS 客户端 | 客户端按 `deliveryId` 有界去重集合 | WS 推送与 REST 补拉共用同一 `DeliveryDeduper`（`web/packages/api-client/src/dedupe.ts`）；每次收到（含重复）都回 ACK，避免上次 ACK 丢失（`web/packages/api-client/src/ws.ts`）。 |
+| ClickHouse 明细 | `ReplacingMergeTree(ingest_version)` + 派生 `event_id` | 重复消费/重放依靠后写版本覆盖；查询侧按 `PARTITION BY event_id ORDER BY ingest_version DESC` 取 `row_number` 最新（`KlineService`），不依赖 `FINAL`（docs/architecture/06-slo-and-baseline.md §8）；回填与实时重叠为后写覆盖，不按事件时间排序。 |
 | Doris 告警归档 | `alert_event_detail` 唯一键 `(event_id, trigger_at)`（V2 动态分区后）+ `REPLACE INTO` | 仅在启用 Doris 归档时（`ingest-worker`，默认关闭）幂等写入。 |
 | Redis 热快照 | 快照按 symbol 最后写入覆盖 | `quote-push` 合并窗口内每 symbol 仅留最新；行情允许丢旧保新，告警不适用该语义（走 `alert-inbox` + `ws_push` + 补拉）。 |
-| 生产端约束 | Kafka `acks=all` + Snappy；outbox 至少一次 | `kafka-go` 当前无幂等生产者（docs/13 已登记）；全链路语义为 **at-least-once + 下游幂等**，**不承诺全局 exactly-once**；`notify` 渠道异步队列满时丢弃渠道通知并计数 `notify_dispatch_queue_full_total`（WS/补拉不受影响）。 |
+| 生产端约束 | Kafka `acks=all` + Snappy；outbox 至少一次 | `kafka-go` 当前无幂等生产者（生产就绪基线 已登记）；全链路语义为 **at-least-once + 下游幂等**，**不承诺全局 exactly-once**；`notify` 渠道异步队列满时丢弃渠道通知并计数 `notify_dispatch_queue_full_total`（WS/补拉不受影响）。 |
 
 ### 9.4 背压、慢消费者与队列指标
 
@@ -454,7 +454,7 @@ S→C {"type":"sys","data":{"code":"drain"}}  # 实例缩容通知，引导重�
 
 **待演进**
 
-- `quote-push` / `ws-gateway` 的队列深度/慢消费者丢弃细分指标、tick 端到端延迟 Histogram 尚未实现（§8 注记）；当前仅能通过 Kafka lag、Flink backpressure、`notify_dispatch_queue_full_total` 与连接拒绝/错误计数间接发现背压，缺口列入 docs/13 架构演进待办。
+- `quote-push` / `ws-gateway` 的队列深度/慢消费者丢弃细分指标、tick 端到端延迟 Histogram 尚未实现（§8 注记）；当前仅能通过 Kafka lag、Flink backpressure、`notify_dispatch_queue_full_total` 与连接拒绝/错误计数间接发现背压，缺口列入 生产就绪基线 架构演进待办。
 
 ### 9.5 快照 + 重放与现有工具
 

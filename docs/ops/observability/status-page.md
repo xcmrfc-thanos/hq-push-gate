@@ -1,13 +1,13 @@
-# 状态页与维护模式（P0-9）
+# 状态页与维护模式
 
 ## 1. 组成
 
 | 组件 | 位置 | 说明 |
 |---|---|---|
 | 静态状态页/维护页 | `deploy/status-page/index.html`、`maintenance.html`、`Caddyfile`、`Dockerfile` | 独立 Caddy 镜像，无外部依赖；页面读取 `flags/maintenance` 与 `flags/message` |
-| 镜像 | `ghcr.io/hqpush/status-page:0.1.0` | 构建：`docker build -f deploy/status-page/Dockerfile -t ghcr.io/hqpush/status-page:0.1.0 .` |
+| 镜像 | `ghcr.io/hqpush/status-page:1.0.0` | 构建：`docker build -f deploy/status-page/Dockerfile -t ghcr.io/hqpush/status-page:1.0.0 .` |
 | K8s 工作负载 | `deploy/k8s/50-edge/status-page.yaml`（ns-web） | 2 副本 Deployment + Service + PDB + ConfigMap `maintenance-mode`（`maintenance`/`message`） |
-| APISIX 路由（K8s） | `deploy/k8s/50-edge/apisix-routes.yaml` 中 `status-page` | `/status` 与 `/status/*` 匿名转发到 `status-page:8080` |
+| APISIX 路由（K8s） | `deploy/k8s/50-edge/routes/ws-hooks-web.yaml` 中 `status-page` | `/status` 与 `/status/*` 匿名转发到 `status-page:8080` |
 | APISIX 路由（单机） | `deploy/apisix/apisix.yaml` 中 `status-page-root` / `status-page` | upstream `host.docker.internal:23040`，本地运行状态页容器映射 23040 |
 | 维护跳转路由 | `deploy/k8s/50-edge/maintenance-route.yaml`（默认不纳入 kustomize） | `redirect` 插件把 `/*` 302 到 `/status/maintenance.html` |
 | 开关脚本 | `deploy/status-page/toggle-maintenance.sh` | 一键切换 ConfigMap 公告 + apply/delete 维护路由 |
@@ -43,7 +43,7 @@ kubectl -n ns-web patch configmap maintenance-mode --type merge \
 ```
 
 ### 单机开发（standalone APISIX）
-1. 启动状态页：`docker build -f deploy/status-page/Dockerfile -t hqpush/status-page:0.1.0 . && docker run --rm -p 23040:8080 hqpush/status-page:0.1.0`
+1. 启动状态页：`docker build -f deploy/status-page/Dockerfile -t hqpush/status-page:1.0.0 . && docker run --rm -p 23040:8080 hqpush/status-page:1.0.0`
    （如需改公告，挂载覆盖 `/srv/flags` 或修改镜像内默认文件；`compose` 未内置该服务，属可选开发依赖）；
 2. 维护时把 `deploy/apisix/maintenance-route.example.yaml` 的路由合并进 `deploy/apisix/apisix.yaml` 的 `routes` 并重启 apisix 容器；结束时移除该路由并重启。
 
@@ -71,6 +71,6 @@ python3 -c "import yaml; list(yaml.safe_load_all(open('deploy/k8s/50-edge/status
 - 维护期间 Prometheus 对业务端点的拨测告警应先静默（Alertmanager silence），避免告警风暴；恢复后确认无遗留 silence。
 
 ## 5. 待外部环境落实
-- 公网域名/入口与 `status-page` 镜像 CI 构建（`ghcr.io/hqpush/status-page:0.1.0` 目前为占位）；
+- 公网域名/入口与 `status-page` 镜像 CI 构建（`ghcr.io/hqpush/status-page:1.0.0` 目前为占位）；
 - 若需多地域状态页/历史事件记录，需接入外部状态页服务或持久化存储（当前为静态公告 + 配置开关）；
 - `deploy/docker-compose.yml` 未内置 status-page 服务（obs 负责 compose，可按需添加非必需 profile）。

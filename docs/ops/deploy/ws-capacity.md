@@ -1,6 +1,6 @@
 # ws-gateway 连接容量、keepalive 与 nofile/sysctl 运维说明
 
-对应 `docs/13` §一「实时长连接网关」缺口：单实例连接上限、服务端 ping/keepalive、SIGTERM readiness drain，以及部署侧 nofile/sysctl 要求（部署清单不在本仓库 runtime 变更范围，需 ci/infra 按本文落实）。
+说明单实例连接上限、服务端 ping/keepalive、SIGTERM readiness drain，以及部署侧 nofile/sysctl 要求（部署清单不在本仓库 runtime 变更范围，需 ci/infra 按本文落实）。
 
 ## 1. 运行时能力（本次代码已落地）
 

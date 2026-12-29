@@ -1,4 +1,4 @@
-# TLS 证书自动签发与到期监控（P0-9）
+# TLS 证书自动签发与到期监控
 
 ## 1. 清单与拓扑
 
@@ -12,7 +12,7 @@
 
 前置条件：
 1. 集群已安装 cert-manager（CRD + controller）与 APISIX Ingress Controller；
-2. DNS A/AAAA 记录（建议由 `infra/terraform/modules/dns` 管理）指向 APISIX `LoadBalancer` 地址；
+2. DNS A/AAAA 记录（建议由 `deploy/terraform/modules/dns` 管理）指向 APISIX `LoadBalancer` 地址；
 3. 公网 80 端口可达 APISIX（HTTP-01 挑战）；若使用 DNS-01 或泛域名证书，需替换 ClusterIssuer 的 solver 为对应 DNS webhook；
 4. 部署时替换占位域名与 ACME 邮箱（通过 overlay/流水线，不提交真实邮箱/私钥）。
 
@@ -34,7 +34,7 @@ kubectl -n ns-push get certificaterequest,order,challenge
 
 回滚：若自动签发不可用，可暂时从密钥管理/流水线创建 Secret `apisix-tls-public`（`tls.crt`/`tls.key` PEM）并删除 Certificate，ApisixTls 仍可加载；恢复后再切回自动签发。
 
-## 3. 到期监控与告警要求（@obs 需纳入 `observability/prometheus/rules.yml`）
+## 3. 到期监控与告警要求（位于 `deploy/observability/prometheus/rules/platform-and-capacity.yml`）
 
 cert-manager 暴露 `certmanager_certificate_expiration_timestamp_seconds`（Unix 秒）、
 `certmanager_certificate_ready_status{condition="True|False"}` 等指标：

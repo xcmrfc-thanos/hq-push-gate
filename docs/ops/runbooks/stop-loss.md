@@ -1,8 +1,8 @@
 # 止损、降级与回滚决策手册
 
 > 原则：**先止血、后定位**。任何止损操作需值班经理或 Tech Lead 批准（全站 critical 可先执行再同步），
-> 记录操作命令、时间与恢复条件。回滚标准流程见 `deploy/k8s/RUNBOOK-发布与回滚.md`，
-> 分级与升级见 `docs/ops/oncall.md`。
+> 记录操作命令、时间与恢复条件。回滚标准流程见 `docs/ops/runbooks/release-rollback.md`，
+> 分级与升级见 `docs/ops/runbooks/oncall.md`。
 
 ## 1. 决策树（按现象）
 
@@ -24,7 +24,7 @@
 
 ## 2. 降级优先级（保什么、弃什么）
 
-冻结基线（`docs/07`）下，故障时资源与流量优先级：
+冻结基线（`docs/architecture/06-slo-and-baseline.md`）下，故障时资源与流量优先级：
 
 1. **告警事件链路**（`alert_event -> notify -> ws_push` 告警优先队列）——最高，不得被行情挤掉；
 2. **行情接入与推送**（`hq-gateway -> tick_raw -> quote-push -> ws-gateway`）——可丢旧保新；
@@ -49,7 +49,7 @@ plugins:
 ## 3. 回滚操作速查
 
 ```bash
-# 无状态服务（K8s；完整列表见 deploy/k8s/RUNBOOK-发布与回滚.md §4.1）
+# 无状态服务（K8s；完整列表见 docs/ops/runbooks/release-rollback.md §4.1）
 kubectl -n ns-query rollout undo deploy/biz-service
 kubectl -n ns-ai rollout undo deploy/ai-query
 kubectl -n ns-push rollout undo deploy/notify deploy/ws-gateway
@@ -84,4 +84,4 @@ docker compose -f deploy/docker-compose.yml --profile obs restart prometheus gra
 - 拨测（多地域登录/API/WS）全部成功；
 - 无新增错误日志/JS 报错速率回落；
 - 已记录操作与时间线，告知值班经理与相关 Owner；
-- 非 trivial 事件启动复盘（`docs/ops/postmortem-template.md`）。
+- 非 trivial 事件启动复盘（`docs/ops/runbooks/postmortem-template.md`）。

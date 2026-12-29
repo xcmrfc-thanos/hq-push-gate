@@ -1,12 +1,15 @@
-# K8s 生产拓扑（M3，docs/06 §3 / docs/07 冻结基线）
+# K8s 生产拓扑（`deploy/k8s/`）
+
+参考 [docs/architecture/06-slo-and-baseline.md](../../docs/architecture/06-slo-and-baseline.md) 与发布回滚手册 [docs/ops/runbooks/release-rollback.md](../../docs/ops/runbooks/release-rollback.md)。
 
 ## 目录与安装顺序
 
-1. `kubectl apply -k 00-platform/` —— 命名空间、ResourceQuota、PriorityClass（realtime 最高）
-2. 前置 Operator（外部安装，见下方清单）
-3. `kubectl apply -k 40-stateful/` —— 有状态组件 CR（PostgreSQL 18 / Redis 8 / Kafka / CK / Flink）
-4. `kubectl apply -k 10-config/ && kubectl apply -k 20-workloads/ && kubectl apply -k 30-jobs/`
-5. 边缘：`50-edge/` APISIX Ingress Controller Helm values（外置安装，values 对齐 docs/07 §2 冻结语义）
+1. `kubectl apply -k deploy/k8s/00-platform/` —— 命名空间、ResourceQuota、LimitRange、NetworkPolicy、PriorityClass（`realtime` 最高）
+2. 前置 Operator（外部安装，见下表）
+3. `kubectl apply -k deploy/k8s/40-stateful/`（含 `configMapGenerator`，渲染请使用 `kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful`）—— CloudNativePG PG 18、`RedisReplication` + `RedisSentinel`、Strimzi Kafka、Altinity ClickHouse、FlinkDeployment、PgBouncer、Grafana、`kafka-exporter:v1.12.0`、Alloy、node-exporter、blackbox、`rum-collector`
+4. `kubectl apply -k deploy/k8s/10-config/ && kubectl apply -k deploy/k8s/20-workloads/ && kubectl apply -k deploy/k8s/30-jobs/`（`30-jobs` 同样需 `--load-restrictor=LoadRestrictionsNone`）
+5. 本地/开发单节点观测后端（可选）：`kubectl apply -k deploy/k8s/40-obs-local/`（仅 `overlays/dev-desktop` 引用；`prod` 对接外部 HA 后端）
+6. 边缘网关：`kubectl apply -k deploy/k8s/50-edge/`（APISIX Ingress Controller Helm values、upstreams、分片 routes、cert-manager 与 status-page）
 
 ## 前置 Operator
 
@@ -14,20 +17,28 @@
 |---|---|---|
 | Kafka | Strimzi | `kubectl create -f https://strimzi.io/install/latest?namespace=ns-infra` |
 | ClickHouse | Altinity | `kubectl apply -f https://github.com/Altinity/clickhouse-operator/raw/main/deploy/operator/install.yaml` |
-| Flink | Flink Kubernetes Operator | helm install flink-kubernetes-operator |
-| Redis | Redis Operator（OT-Container-Kit） | helm install redis-operator |
-| Doris | Doris Operator | U2 启用归档时安装（docs/09） |
-| PostgreSQL 18 | CloudNativePG（或云托管 RDS PG 18） | `kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.26/releases/cnpg-1.26.0.yaml` |
+| Flink | Flink Kubernetes Operator | `helm install flink-kubernetes-operator` |
+| Redis | Redis Operator（OT-Container-Kit） | `helm install redis-operator`（部署 `RedisReplication` + `RedisSentinel`） |
+| PostgreSQL 18 | CloudNativePG（或托管 RDS PG 18） | `kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.26/releases/cnpg-1.26.0.yaml` |
 
-## 镜像
+## 渲染校验命令
 
-业务镜像 `ghcr.io/hqpush/<service>:<tag>` 为占位，由 CI 构建推送后替换
-（Go 服务：`CGO_ENABLED=0 go build` + distroless；biz-service：Spring Boot 分层 jar）。
+```bash
+kubectl kustomize deploy/k8s/00-platform >/dev/null
+kubectl kustomize deploy/k8s/10-config >/dev/null
+kubectl kustomize deploy/k8s/20-workloads >/dev/null
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/30-jobs >/dev/null
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/40-stateful >/dev/null
+kubectl kustomize deploy/k8s/40-obs-local >/dev/null
+kubectl kustomize deploy/k8s/50-edge >/dev/null
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/staging >/dev/null
+kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/prod >/dev/null
+```
 
-## 与开发态（docker-compose）的差异
+## 与开发态（Docker Compose）的差异
 
-- Kafka 地址：`hq-kafka-bootstrap.ns-infra:9092`（Strimzi）；RF=3、min.insync.replicas=2
-- CK：Altinity 2 shard × 2 replica，恢复 Replicated 引擎 + Distributed 表（migrations/clickhouse 生产版）
-- 服务发现走集群内 DNS；宿主机 23001+ 端口规划不适用
-- ws-gateway 缩容：SIGTERM → 应用内 drain（DrainGrace）→ preStop 兜底 sleep，
-  terminationGracePeriodSeconds 60s（docs/06 §3.3）
+- 镜像使用不可变 tag `ghcr.io/<owner>/<service>:v1.0.0-<short-sha>`；Go 基础镜像为 `alpine:3.23`。
+- Kafka 地址：`hq-kafka-bootstrap.ns-infra:9092`（Strimzi）；RF=3、`min.insync.replicas=2`。
+- Redis 地址：`redis-hq-master.ns-infra.svc:6379`（`RedisReplication` + `RedisSentinel`）。
+- CK：Altinity 2 shard × 2 replica，集群内 DNS 访问；宿主机 `23001+` 端口规划仅限本地 Compose。
+- `ws-gateway` 缩容：`SIGTERM` → 应用内排空（`WS_GATEWAY_DRAIN_GRACE`）→ `preStop` 兜底，`terminationGracePeriodSeconds: 60`。

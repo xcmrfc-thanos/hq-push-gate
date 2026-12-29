@@ -2,7 +2,7 @@
 
 > 项目：hq-push-gate 智析平台 | 版本：V3.0（2026-12 现状对齐版，基于 V2.1 冻结基线与 ADR-043~048 同步） | 关注点：高可用（HA）、高性能（HP）、高并发（HC）
 >
-> 环境、协议和验收统一口径见 [07-设计基线与验收口径](./07-设计基线与验收口径.md)。
+> 环境、协议和验收统一口径见 [07-设计基线与验收口径](./06-slo-and-baseline.md)。
 
 ## 1. 架构总览
 
@@ -67,14 +67,14 @@
 
 ## 3. 核心数据流
 
-### 3.1 实时行情与预警主链路（P0）
+### 3.1 实时行情与预警主链路（优先级0）
 
 ```
 行情源/模拟源 ──▶ hq-gateway(解析/清洗/标准化, 5ms)
   ──▶ Kafka tick_raw (10ms)
   ├─▶ Flink: K线聚合/指标/规则匹配 (50~300ms)
   │     ├─ 命中(过冷却检查) ──▶ Kafka alert_event (10ms)
-  │     └─ K线闭合 ──▶ Kafka snapshot_kline ──▶ quote-push 扇出 ──▶ ws_push（Kline payload，B21）
+  │     └─ K线闭合 ──▶ Kafka snapshot_kline ──▶ quote-push 扇出 ──▶ ws_push（Kline payload，v1.0）
   ├─▶ quote-push: 最新价内存聚合, 合并窗口默认 200ms（可调）
   │     ├─ 刷 Redis 热快照
   │     └─ 扇出固定 ws_push（gateway_slot 路由） ──▶ ws-gateway ──▶ 客户端
@@ -128,7 +128,7 @@ K线/行情查询 ──▶ biz-service (QuoteService / KlineService)
 |---|---|---|
 | APISIX | 多节点 + LB/DNS；无状态 | 秒级 |
 | 业务服务/notify/quote-push | K8s 多副本 + PDB + 反亲和 + 探针自愈 | < 30s |
-| hq-gateway | 多实例按**数据源分片**（每实例独占 source/分区集，天然不重不漏——现行方式）；"分区 leader 选举主备热备"为目标态未实现（登记 docs/12 §2.6） | < 10s |
+| hq-gateway | 多实例按**数据源分片**（每实例独占 source/分区集，天然不重不漏——现行方式）；"分区 leader 选举主备热备"为目标态未实现（登记 版本演进记录 §2.6） | < 10s |
 | ws-gateway | 多实例；实例故障客户端自动重连其他实例（LB 分流），重连后 REST 补拉 | 1~3s（客户端侧） |
 | Kafka | RF=3，min.insync.replicas=2，acks=all | broker 切换 < 10s |
 | Flink | HA（K8s JobManager 高可用）+ 增量 checkpoint 30s + RocksDB | TM 故障自动恢复 < 2min；JM 故障 < 1min |
@@ -171,7 +171,7 @@ K线/行情查询 ──▶ biz-service (QuoteService / KlineService)
 |---|---|---|
 | Protobuf 序列化 | 全内部链路 | tick 消息 ~40B，比 JSON 小 60%+，解析 CPU 低 |
 | 批量 + 合并 | hq-gateway 攒批发 Kafka；quote-push 合并窗口默认 200ms（可调）；ws-gateway 批量帧下发 | 摊薄网络/序列化开销 |
-| 多级缓存 | Redis → CK（Doris U2+ 接入；本地 Caffeine 为规划态） | 热点行情经 Redis 快照返回 |
+| 多级缓存 | Redis → CK（Doris 阶段+ 接入；本地 Caffeine 为规划态） | 热点行情经 Redis 快照返回 |
 | 预聚合 | CK 物化视图：1m→5m→日线增量聚合 | 大周期查询不扫明细 |
 | 分区裁剪 | CK/Doris 按 (market, toYYYYMM(timestamp)) 分区 | 历史查询只扫命中分区 |
 | Flink 优化 | RocksDB 增量 checkpoint；事件时间与 watermark；并行度=分区数；规则索引按 symbol 预过滤；外部写入由独立消费者承担 | 吞吐 ≥ 10w tick/s 冗余 |
@@ -233,8 +233,8 @@ K线/行情查询 ──▶ biz-service (QuoteService / KlineService)
 连接分三级（客户端声明 + 服务端按页面可见性动态调整）：
 
 > 实现现状（审计注记）：本表"页面可见性分级"为规划态**未实现**；现行按**套餐权益差频**
-> （B22/ADR-040/ADR-041：free 10s / vip 3s，docs/10 §3.4），分级维度从"客户端可见性"
-> 演进为"套餐档位"，扇出削峰目标不变。下表保留为 U3+ 可见性分级的扩展设计。
+> （v1.0/ADR-040/ADR-041：free 10s / vip 3s，docs/product/02-plans-and-channels.md §3.4），分级维度从"客户端可见性"
+> 演进为"套餐档位"，扇出削峰目标不变。下表保留为 阶段+ 可见性分级的扩展设计。
 
 | 级别 | 行情推送 | 告警推送 | 占比假设（1M 在线） |
 |---|---|---|---|
@@ -279,13 +279,13 @@ Redis 容量验证：1M `sub:{userId}` + 1M `conn:{userId}` + 8 个聚合 Set �
 新 ws-gateway 实例 → 注册 gateway_id 并租约固定 `ws_push` 槽位、手动消费对应分区；客户端重连由 LB 分流 → Redis 路由更新。缩容由 **SIGTERM 触发 hub.DrainAll 下发 `sys.drain`**（K8s preStop 仅宽限等待，deploy/k8s/README §实现口径）→ 客户端主动重连 → 释放槽位 → 优雅退出（60s 宽限）。HPA 指标：**连接数 + CPU 70%**（"内存双驱动"为规划态），不创建动态 Topic。
 
 > 内存预算 vs 清单：本节 ~28KB/连接为 20w 连接/16GB 节点的**扩容目标预算**；dev K8s 清单
-> ws-gateway limit 已按 B24 调至 2Gi（U0 规模），连接层扩容时按本预算上调节点规格。
+> ws-gateway limit 已按 v1.0 调至 2Gi（阶段 规模），连接层扩容时按本预算上调节点规格。
 
 ### 6.3 限流体系（三级）
 
 | 层级 | 机制 | 参数 |
 |---|---|---|
-| 网关 | APISIX limit-count（IP 维度防滥用基线） | **120 req/60s/IP**（≈2/s，现行配置）；per-user/API 维度配额为 U2+ 演进项 |
+| 网关 | APISIX limit-count（IP 维度防滥用基线） | **120 req/60s/IP**（≈2/s，现行配置）；per-user/API 维度配额为 阶段+ 演进项 |
 | 服务 | 进程内并发帽 + 熔断（ai-query LLM 网关 max_concurrency/日配额；notify 渠道 CircuitBreaker）；Sentinel 未引入（规划态） | AI 类并发 10、全局日配额 2000；渠道全局/单用户日额度可配 |
 | 连接 | ws-gateway 单连接消息速率 + 订阅数上限 | ≤ 20 帧/s，≤ 200 symbol/连接 |
 
@@ -315,7 +315,7 @@ Redis 容量验证：1M `sub:{userId}` + 1M `conn:{userId}` + 8 个聚合 Set �
 | 存储 | 数据 | 关键设计 |
 |---|---|---|
 | ClickHouse | tick 明细、K线（全周期） | Distributed + ReplicatedMergeTree；分区 (market, 月)；排序 (symbol, timestamp)；TTL 热数据 1 年；更冷归档 S3；物化视图预聚合大周期 |
-| Doris | 告警事件明细、指标统计；外表映射 CK tick/kline | 多 FE + BE 三副本；统一查询入口（MySQL 协议）；AI 筛选执行引擎 |
+| Doris | 告警事件明细、指标统计；外表映射 CK tick/kline | 多 FE + BE 三副本；统一查询入口（兼容 SQL 协议）；AI 筛选执行引擎 |
 | PostgreSQL 18 | 用户、规则、策略雷达、多端点、分组、告警简要记录、市场/标的元数据 | CloudNativePG 主从流复制；原生 JSONB；WAL 逻辑复制→Debezium 对账 |
 | Redis | 快照 `{market}:{symbol}`；订阅关系；连接映射；限流/冷却计数 | Cluster 3主3从起（百万连接场景按 §6.2-D 容量扩分片）；快照 TTL 1 天滚动 |
 
@@ -344,7 +344,7 @@ Redis 容量验证：1M `sub:{userId}` + 1M `conn:{userId}` + 8 个聚合 Set �
 2. 传输：公网 TLS 在 APISIX 终止，APISIX 到 ws-gateway 使用受控 Upgrade 代理和内网 TLS；
 3. 认证：APISIX 做边缘 JWT 校验，ws-gateway 在 Upgrade 阶段复核短期 access token 或一次性 reconnect ticket，并执行市场/标的授权；单用户并发连接数上限（默认 5 为规划态，现行 APISIX limit-conn 10/IP + ws-gateway 侧无按用户连接帽）；
 4. 授权：订阅 ACL——用户只能订阅白名单市场/标的；管理 API 走 RBAC + 独立域名；
-5. 限流三级（§6.3）+ 租户级预留：网关（limit-count）、连接（订阅数 ≤200、帧率 ≤20fps）、业务（进程内并发帽/日配额）；租户级预留为 U3+ 多租户演进项；
+5. 限流三级（§6.3）+ 租户级预留：网关（limit-count）、连接（订阅数 ≤200、帧率 ≤20fps）、业务（进程内并发帽/日配额）；租户级预留为 阶段+ 多租户演进项；
 6. 公式沙箱（M3）：表达式白名单函数 + 资源限制（CPU/时长）+ 禁止系统调用；
 7. 推送内容安全：告警内容服务端渲染，客户端不解释执行；API 响应统一 `code/msg/data` 防 JSON 劫持；
 8. 依赖安全：镜像扫描（trivy）、依赖审计 CI 门禁、secrets 用 K8s Secret + 外部密管（不进 git）；
