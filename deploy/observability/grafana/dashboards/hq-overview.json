@@ -9,11 +9,11 @@
   "time": { "from": "now-3h", "to": "now" },
   "panels": [
     {
-      "id": 1, "type": "stat", "title": "服务在线数（9 服务）",
+      "id": 1, "type": "stat", "title": "服务在线数（6 服务）",
       "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "hq-prom" },
-      "targets": [{ "expr": "count(up{job=~\"hq-gateway|quote-push|notify|ws-gateway|outbox-publisher|biz-service|ingest-worker|ai-query|rum-collector\"} == 1)", "legendFormat": "在线/9" }],
-      "fieldConfig": { "defaults": { "min": 0, "max": 9, "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 9 } ] } }, "overrides": [] }
+      "targets": [{ "expr": "count(up{job=~\"hq-gateway|market-worker|notify|ws-gateway|biz-service|ai-query\"} == 1)", "legendFormat": "在线/6" }],
+      "fieldConfig": { "defaults": { "min": 0, "max": 6, "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 6 } ] } }, "overrides": [] }
     },
     {
       "id": 2, "type": "stat", "title": "WS 在线连接",
@@ -41,7 +41,7 @@
       "datasource": { "type": "prometheus", "uid": "hq-prom" },
       "targets": [
         { "expr": "sum(rate(hq_gateway_ticks_accepted_total[1m]))", "legendFormat": "hq-gateway 接入" },
-        { "expr": "sum(rate(quote_push_ticks_consumed_total[1m]))", "legendFormat": "quote-push 消费" },
+        { "expr": "sum(rate(quote_push_ticks_consumed_total[1m]))", "legendFormat": "market-worker 消费" },
         { "expr": "sum(rate(quote_push_ws_push_messages_total[1m]))", "legendFormat": "ws_push 扇出" },
         { "expr": "sum(rate(ingest_ticks_written_total[1m]))", "legendFormat": "CK 入库" }
       ],
@@ -75,7 +75,7 @@
       "datasource": { "type": "prometheus", "uid": "hq-prom" },
       "targets": [
         { "expr": "sum(quote_push_queue_depth)", "legendFormat": "待刷队列深度" },
-        { "expr": "histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m])))", "legendFormat": "quote-push tick E2E P99 (ms)" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m])))", "legendFormat": "market-worker tick E2E P99 (ms)" },
         { "expr": "histogram_quantile(0.99, sum by (le) (rate(ws_push_e2e_latency_ms_bucket[5m])))", "legendFormat": "ws-gateway 下行 E2E P99 (ms)" }
       ],
       "fieldConfig": { "defaults": { "custom": { "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1500 } ] } } }, "overrides": [] }

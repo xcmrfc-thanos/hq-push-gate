@@ -53,10 +53,10 @@ upstreams:
       active: { type: http, http_path: /healthz, timeout: 2, healthy: { interval: 2, successes: 2 }, unhealthy: { interval: 1, http_failures: 3, tcp_failures: 3, timeouts: 3 } }
       passive: { healthy: { http_statuses: [200, 201, 204, 206], successes: 2 }, unhealthy: { http_statuses: [500, 502, 503, 504], http_failures: 2, tcp_failures: 2, timeouts: 2 } }
 
-  - id: rum-collector
-    name: rum-collector
+  - id: hq-gateway
+    name: hq-gateway
     type: roundrobin
-    nodes: { "host.docker.internal:23043": 1 }
+    nodes: { "host.docker.internal:23021": 1 }
     timeout: { connect: 2, send: 5, read: 10 }
     retries: 1
     retry_timeout: 1
@@ -169,9 +169,9 @@ routes:
     upstream_id: biz-service-noretry
     plugin_config_id: limit-120
 
-  # ---- AI 客观评分明细：/api/v1/ai/scores/*（JWT + retries=0，非 LLM 只读查询使用 120/min 限流）----
-  - uri: /api/v1/ai/scores/*
-    name: ai-scores-api
+  # ---- 统一 4 维度客观评分：/api/v1/scores/*（由 ai-query 统一提供，JWT + retries=0 + 120/min 限流）----
+  - uri: /api/v1/scores/*
+    name: scores-api
     upstream_id: ai-query
     plugin_config_id: jwt-limit-120
 
@@ -222,17 +222,11 @@ routes:
             end
       limit-count: { count: 30, time_window: 60, rejected_code: 429, key: remote_addr, policy: redis, redis_host: redis, redis_port: 6379, redis_database: 0, redis_timeout: 1000, allow_degradation: true }
 
-  # ---- RUM 匿名上报 ----
+  # ---- RUM 匿名上报（由 hq-gateway 内置提供）----
   - uri: /api/v1/rum
-    name: rum-collector
-    upstream_id: rum-collector
+    name: rum
+    upstream_id: hq-gateway
     plugin_config_id: limit-120
-
-  # ---- 4 维度客观评分：/api/v1/scores/*（JWT + Redis 共享限流，对齐行情路由 retries=1）----
-  - uri: /api/v1/scores/*
-    name: scores-api
-    upstream_id: biz-service
-    plugin_config_id: jwt-limit-120
 
   # ---- REST API（边缘 JWT + Redis 共享限流）----
   - uri: /api/*

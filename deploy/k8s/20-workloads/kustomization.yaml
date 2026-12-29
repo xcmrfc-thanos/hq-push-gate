@@ -5,5 +5,4 @@ resources:
   - ns-push.yaml
   - ns-query.yaml
   - ns-ai.yaml
-  - ns-offline.yaml
   - ns-web.yaml

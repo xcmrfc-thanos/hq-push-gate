@@ -7,8 +7,9 @@ metadata:
 data:
   HQ_PROFILE: "dev"
   HQ_GATEWAY_KAFKA_BROKERS: host.docker.internal:23003
-  QUOTE_PUSH_KAFKA_BROKERS: host.docker.internal:23003
-  QUOTE_PUSH_REDIS_ADDR: host.docker.internal:23002
+  MARKET_WORKER_KAFKA_BROKERS: host.docker.internal:23003
+  MARKET_WORKER_REDIS_ADDR: host.docker.internal:23002
+  RUM_ALLOWED_ORIGINS: "http://localhost:23031,http://localhost:23032,https://localhost:23011"
   WS_GATEWAY_KAFKA_BROKERS: host.docker.internal:23003
   WS_GATEWAY_REDIS_ADDR: host.docker.internal:23002
   WS_GATEWAY_NOTIFY_URL: http://notify.ns-push.svc:23023
@@ -25,6 +26,4 @@ data:
   HQ_GATEWAY_URL: http://hq-gateway.ns-realtime.svc:23021
   HQ_NOTIFY_URL: http://notify.ns-push.svc:23023
   HQ_AI_URL: http://ai-query.ns-ai.svc:23041
-  INGEST_KAFKA_BROKERS: host.docker.internal:23003
-  OUTBOX_PUB_KAFKA_BROKERS: host.docker.internal:23003
   HQ_REDIS_URL: redis://host.docker.internal:23002/0

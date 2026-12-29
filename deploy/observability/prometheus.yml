@@ -14,19 +14,15 @@ alerting:
 scrape_configs:
   - job_name: hq-gateway
     static_configs: [{ targets: ["host.docker.internal:23021"] }]
-  - job_name: quote-push
+  - job_name: market-worker
     static_configs: [{ targets: ["host.docker.internal:23022"] }]
   - job_name: notify
     static_configs: [{ targets: ["host.docker.internal:23023"] }]
   - job_name: ws-gateway
     static_configs: [{ targets: ["host.docker.internal:23024"] }]
-  - job_name: outbox-publisher
-    static_configs: [{ targets: ["host.docker.internal:23025"] }]
   - job_name: biz-service
     metrics_path: /actuator/prometheus
     static_configs: [{ targets: ["host.docker.internal:23026"] }]
-  - job_name: ingest-worker
-    static_configs: [{ targets: ["host.docker.internal:23027"] }]
   - job_name: ai-query
     static_configs: [{ targets: ["host.docker.internal:23041"] }]
   - job_name: apisix
@@ -42,8 +38,6 @@ scrape_configs:
     static_configs: [{ targets: ["blackbox-exporter:9115"] }]
   - job_name: node-exporter
     static_configs: [{ targets: ["host.docker.internal:23042"] }]
-  - job_name: rum-collector
-    static_configs: [{ targets: ["host.docker.internal:23043"] }]
   # cert-manager 指标（:9402/metrics，证书到期告警数据源；K8s 生产按 cert-manager Service 端点/注解接入）
   - job_name: cert-manager
     static_configs: [{ targets: ["host.docker.internal:9402"] }]

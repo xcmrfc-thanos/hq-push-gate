@@ -73,7 +73,7 @@
       "datasource": { "type": "prometheus", "uid": "hq-prom" },
       "targets": [
         { "expr": "sum(quote_push_queue_depth)", "legendFormat": "待刷队列深度" },
-        { "expr": "histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m])))", "legendFormat": "quote-push tick E2E P99 (ms)" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m])))", "legendFormat": "market-worker tick E2E P99 (ms)" },
         { "expr": "histogram_quantile(0.99, sum by (le) (rate(ws_push_e2e_latency_ms_bucket[5m])))", "legendFormat": "ws-gateway 下行 E2E P99 (ms)" }
       ],
       "fieldConfig": { "defaults": {}, "overrides": [] }

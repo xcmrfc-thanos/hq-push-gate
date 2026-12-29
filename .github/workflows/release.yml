@@ -1,7 +1,7 @@
 # 不可变版本发布流水线（deploy/k8s/RUNBOOK-发布与回滚.md）：
 # - 推送 v* Tag（如 git tag -a v1.0.0 -m "..." && git push origin v1.0.0）自动触发；
 # - 强校验 Tag 与根 VERSION 一致、CHANGELOG 含当前版本段、迁移脚本与基础镜像 digest 校验通过；
-# - 构建并推送 14 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
+# - 构建并推送 11 个不可变镜像到 GHCR（tag: v<semver>-<short-sha> + v<semver>），按镜像隔离 GHA 构建缓存；
 # - 支持 workflow_dispatch 预演（push_images=false 时仅执行全量构建验证，不推镜像、不发 Release）。
 name: release
 
@@ -71,21 +71,15 @@ jobs:
           - name: hq-gateway
             dockerfile: deploy/docker/go.Dockerfile
             build_args: CMD_PATH=services/hq-gateway/cmd/hq-gateway
-          - name: quote-push
+          - name: market-worker
             dockerfile: deploy/docker/go.Dockerfile
-            build_args: CMD_PATH=services/quote-push/cmd/quote-push
+            build_args: CMD_PATH=services/market-worker/cmd/market-worker
           - name: notify
             dockerfile: deploy/docker/go.Dockerfile
             build_args: CMD_PATH=services/notify/cmd/notify
           - name: ws-gateway
             dockerfile: deploy/docker/go.Dockerfile
             build_args: CMD_PATH=services/ws-gateway/cmd/ws-gateway
-          - name: ingest-worker
-            dockerfile: deploy/docker/go.Dockerfile
-            build_args: CMD_PATH=services/ingest-worker/cmd/ingest-worker
-          - name: outbox-publisher
-            dockerfile: deploy/docker/go.Dockerfile
-            build_args: CMD_PATH=services/outbox-publisher/cmd/outbox-publisher
           - name: ai-query
             dockerfile: deploy/docker/ai.Dockerfile
             build_args: ""
@@ -111,9 +105,6 @@ jobs:
           - name: status-page
             dockerfile: deploy/status-page/Dockerfile
             build_args: ""
-          - name: rum-collector
-            dockerfile: deploy/docker/go.Dockerfile
-            build_args: CMD_PATH=services/rum-collector/cmd/rum-collector
     steps:
       - uses: actions/checkout@v4
       - name: 安装 JDK 21

@@ -135,7 +135,7 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "quote-push 消费中但未产出 ws_push"
+          summary: "market-worker 消费中但未产出 ws_push"
           description: "消费与扇出失衡：路由索引为空或写入持续失败。"
 
       - alert: WsConnectionsRejectedSurge
@@ -185,14 +185,14 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "quote-push 待刷/待扇出队列深度持续升高 ({{ $labels.instance }})"
+          summary: "market-worker 待刷/待扇出队列深度持续升高 ({{ $labels.instance }})"
           description: "quote_push_queue_depth 当前 {{ $value }} 且 10 分钟趋势仍在上升，检查下游 Redis/Kafka 与消费滞后。"
 
       - alert: TickE2ELatencyHigh
         expr: |
           label_replace(
             histogram_quantile(0.99, sum by (le) (rate(quote_push_tick_e2e_latency_ms_bucket[5m]))),
-            "pipeline", "quote-push", "", ""
+            "pipeline", "market-worker", "", ""
           ) > 1500
           or
           label_replace(

@@ -1,4 +1,4 @@
-# APISIX 路由：认证（匿名 + ws-ticket/logout 鉴权）、运维拒绝、开放平台、客观评分与 REST API
+# APISIX 路由：认证（匿名 + ws-ticket/logout 鉴权）、运维拒绝、开放平台与 REST API
 # 依赖 50-edge/apisix-upstreams.yaml 中的 biz-service-noretry（retries=0）与 biz-service（retries=1）。
 ---
 apiVersion: apisix.apache.org/v2
@@ -96,22 +96,6 @@ spec:
     - name: open-api
       match: { paths: ["/open/v1/*"] }
       backends: [{ serviceName: biz-service-noretry, servicePort: 23026 }]
-      plugin_config_name: limit-120
----
-apiVersion: apisix.apache.org/v2
-kind: ApisixRoute
-metadata:
-  name: scores-api
-  namespace: ns-query
-spec:
-  http:
-    - name: scores-api
-      match: { paths: ["/api/v1/scores/*"] }
-      backends: [{ serviceName: biz-service, servicePort: 23026 }]
-      authentication:
-        enable: true
-        type: jwtAuth
-        jwtAuth: { key: hqweb-key, header: Authorization, query: jwt, cookie: jwt, hideCredentials: false }
       plugin_config_name: limit-120
 ---
 apiVersion: apisix.apache.org/v2

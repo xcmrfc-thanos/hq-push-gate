@@ -7,6 +7,7 @@
 #   - ai-query：read 90s（LLM 长耗时），retries=0（避免重复计费）
 #   - ws-gateway：read/send 3600s（长连接），retries=0
 #   - notify：回调由服务商重试，retries=0
+#   - hq-gateway：RUM 匿名上报（/api/v1/rum），短超时 + retries=1
 #   - web/status-page：短超时 + retries=1
 #   - 被动健康检查仅将 5xx 判为不健康，禁止含 429（避免限流误摘除节点）
 ---
@@ -265,12 +266,12 @@ spec:
         tcpFailures: 3
         timeouts: 3
 ---
-# RUM 采集（ns-infra/rum-collector，匿名上报；短超时 + /healthz 健康检查）
+# RUM 匿名上报（ns-realtime/hq-gateway:23021；短超时 + /healthz 健康检查）
 apiVersion: apisix.apache.org/v2
 kind: ApisixUpstream
 metadata:
-  name: rum-collector
-  namespace: ns-infra
+  name: hq-gateway
+  namespace: ns-realtime
 spec:
   loadBalancer:
     type: roundrobin

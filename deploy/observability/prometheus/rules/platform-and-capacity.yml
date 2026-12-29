@@ -46,13 +46,13 @@ groups:
           description: "PVC 使用率 {{ $value | humanizePercentage }}，扩容或清理数据。"
 
       - alert: ObservabilityComponentDown
-        expr: up{job=~"loki|alloy|blackbox-exporter|rum-collector|node-exporter"} == 0
+        expr: up{job=~"loki|alloy|blackbox-exporter|node-exporter"} == 0
         for: 2m
         labels:
           severity: warning
         annotations:
           summary: "观测组件不可抓取: {{ $labels.job }}"
-          description: "{{ $labels.instance }} 超过 2 分钟不可抓取，日志/拨测/RUM 可观测性可能缺失。"
+          description: "{{ $labels.instance }} 超过 2 分钟不可抓取，日志/拨测/节点指标可观测性可能缺失。"
 
   - name: hq-certificates
     rules:

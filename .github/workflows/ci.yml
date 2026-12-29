@@ -107,7 +107,7 @@ jobs:
           python-version: "3.13"
       - name: 安装 PyYAML
         run: pip install pyyaml
-      - name: 校验 PG/CK/Doris 迁移脚本、架构不变量门禁、文档断链与 proto/shell/terraform
+      - name: 校验 PG/CK 迁移脚本、架构不变量门禁、文档断链与 proto/shell/terraform
         run: |
           python3 scripts/migrate/verify_migrations.py
           python3 scripts/docs/check-links.py

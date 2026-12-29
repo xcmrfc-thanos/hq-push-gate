@@ -13,7 +13,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 ARG HEALTH_PORT=23021
-# 各 Go 服务端口：hq-gateway(23021)/quote-push(23022)/notify(23023)/ws-gateway(23024)/outbox-publisher(23025)/ingest-worker(23027)/rum-collector(23043)
+# 各 Go 服务端口：hq-gateway(23021)/market-worker(23022)/notify(23023)/ws-gateway(23024)
 ENV HEALTH_PORT=${HEALTH_PORT}
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
 COPY --from=build /out/app /app

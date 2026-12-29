@@ -1,4 +1,4 @@
-# APISIX 路由：AI 选股（/api/v1/ai/*）与前端 RUM 匿名上报（/api/v1/rum）
+# APISIX 路由：统一 4 维度客观评分（/api/v1/scores/*）、AI 选股（/api/v1/ai/*）与前端 RUM 匿名上报（/api/v1/rum）
 ---
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
@@ -7,8 +7,8 @@ metadata:
   namespace: ns-ai
 spec:
   http:
-    - name: ai-scores-api
-      match: { paths: ["/api/v1/ai/scores/*"] }
+    - name: scores-api
+      match: { paths: ["/api/v1/scores/*"] }
       backends:
         - serviceName: ai-query
           servicePort: 23041
@@ -101,15 +101,15 @@ spec:
 apiVersion: apisix.apache.org/v2
 kind: ApisixRoute
 metadata:
-  name: rum-collector
-  namespace: ns-infra
+  name: hq-gateway-rum
+  namespace: ns-realtime
 spec:
   http:
-    - name: rum-collector
+    - name: rum
       match: { paths: ["/api/v1/rum"] }
       backends:
-        - serviceName: rum-collector
-          servicePort: 23043
+        - serviceName: hq-gateway
+          servicePort: 23021
       plugins:
         - name: limit-count
           enable: true

@@ -23,15 +23,11 @@ labels:
 images:
   - name: ghcr.io/hqpush/hq-gateway
     newTag: 1.0.0
-  - name: ghcr.io/hqpush/quote-push
+  - name: ghcr.io/hqpush/market-worker
     newTag: 1.0.0
   - name: ghcr.io/hqpush/notify
     newTag: 1.0.0
   - name: ghcr.io/hqpush/ws-gateway
-    newTag: 1.0.0
-  - name: ghcr.io/hqpush/ingest-worker
-    newTag: 1.0.0
-  - name: ghcr.io/hqpush/outbox-publisher
     newTag: 1.0.0
   - name: ghcr.io/hqpush/biz-service
     newTag: 1.0.0
@@ -44,8 +40,6 @@ images:
   - name: ghcr.io/hqpush/db-migrate
     newTag: 1.0.0
   - name: ghcr.io/hqpush/status-page
-    newTag: 1.0.0
-  - name: ghcr.io/hqpush/rum-collector
     newTag: 1.0.0
   - name: ghcr.io/hqpush/flink-jobs
     newTag: 1.0.0

@@ -1,5 +1,5 @@
 # 本地开发环境（PostgreSQL 18 / Redis 8 / Kafka 4.4 / ClickHouse 26.8 单实例 + Flink 2.3 单 JM/TM）。
-# Doris、Debezium、AI 按需启用。
+# Flink、APISIX、监控栈按需经 --profile 启用。
 #
 # 宿主机端口统一规划（从 23001 起，避开系统常用端口）：
 #   23001 PostgreSQL 18 | 23002 Redis 8 | 23003 Kafka | 23004 CK HTTP | 23005 CK native
@@ -7,10 +7,9 @@
 #   23010 APISIX HTTP | 23011 APISIX HTTPS/WSS | 23012 APISIX metrics（127.0.0.1）
 #   23030 Flink JM metrics | 23044 Flink TM metrics | 23033 Kafka Exporter（9308）
 #   23034 OTel Collector gRPC | 23035 OTel Collector HTTP | 23036 Tempo UI
-#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23043 rum-collector | 23042 node-exporter
+#   23037 Loki HTTP | 23038 Alloy UI | 23039 blackbox-exporter | 23042 node-exporter
 #   23040 status-page（可选 --profile status；APISIX /status 路由指向 host.docker.internal:23040）
-#   23013/23014 Doris FE HTTP/MySQL（127.0.0.1）
-# 业务服务监听端口：23021~23027 / 23041；前端 dev：pc-web 23031 / h5 23032。
+# 业务服务监听端口：23021~23024（Go）/ 23026（biz-service）/ 23041（ai-query）；前端 dev：pc-web 23031 / h5 23032。
 name: hq-push-gate
 
 # 宿主机/容器化业务服务通用开发密钥占位（严禁用于生产；覆盖请通过 .env 注入）
@@ -248,21 +247,6 @@ services:
     profiles: ["status"]
     ports: ["127.0.0.1:23040:8080"]
 
-  # 前端 RUM 采集（POST /api/v1/rum；Prometheus 抓取 :23043；仅本机绑定）
-  rum-collector:
-    build:
-      context: ..
-      dockerfile: deploy/docker/go.Dockerfile
-      args:
-        CMD_PATH: services/rum-collector/cmd/rum-collector
-        HEALTH_PORT: "23043"
-    image: hqpush/rum-collector:1.0.0
-    profiles: ["obs"]
-    ports: ["127.0.0.1:23043:23043"]
-    environment:
-      <<: *hq-dev-env
-      RUM_ALLOWED_ORIGINS: ${RUM_ALLOWED_ORIGINS:-*}
-
   # 外部拨测（公网登录/API/WS 多地域探针；Prometheus file_sd 调度，见 docs/ops/probes.md）
   blackbox-exporter:
     image: prom/blackbox-exporter:v0.30.0
@@ -284,7 +268,7 @@ services:
       - ./observability/blackbox/targets.yml:/etc/prometheus/probes/targets.yml:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on: [alertmanager, blackbox-exporter, rum-collector]
+    depends_on: [alertmanager, blackbox-exporter]
 
   alertmanager:
     image: prom/alertmanager:v0.35.1
@@ -329,23 +313,6 @@ services:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
 
-  # Doris 单节点（all-in-one，FE+BE；外表映射/自有表明细归档）。
-  # 资源要求高（≥4GB 内存），按需 --profile doris 启用；/quote/kline 默认直读 CK
-  doris:
-    image: apache/doris:doris-all-in-one-2.1.7-x86_64
-    profiles: ["doris"]
-    ports:
-      - "127.0.0.1:23013:8030" # FE HTTP（仅本机绑定）
-      - "127.0.0.1:23014:9030" # FE MySQL 协议查询口（仅本机绑定）
-    environment:
-      FE_SERVERS: "fe1:host.docker.internal:9010"
-      FE_ID: 1
-      BE_MEM_LIMIT: "4294967296"
-    extra_hosts: ["host.docker.internal:host-gateway"]
-    volumes:
-      - doris_fe:/opt/apache-doris/fe/doris-meta
-      - doris_be:/opt/apache-doris/be/storage
-
 volumes:
   postgres_data:
   redis_data:
@@ -355,5 +322,3 @@ volumes:
   tempo_data:
   loki_data:
   alloy_data:
-  doris_fe:
-  doris_be:

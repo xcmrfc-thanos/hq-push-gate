@@ -79,7 +79,7 @@ value: 10000
 globalDefault: true
 description: 查询/推送/离线业务默认优先级
 ---
-# ns-realtime 配额含 Flink 作业（2 JM HA + 2~4 TM，各 2Gi/1C）与 hq-gateway/quote-push。
+# ns-realtime 配额含 Flink 作业（2 JM HA + 2~4 TM，各 2Gi/1C）、hq-gateway（max 6+surge）与 market-worker（max 6+surge）。
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -89,8 +89,8 @@ spec:
   hard:
     requests.cpu: "16"
     requests.memory: 24Gi
-    limits.cpu: "16"
-    limits.memory: 24Gi
+    limits.cpu: "20"
+    limits.memory: 28Gi
 ---
 apiVersion: v1
 kind: ResourceQuota

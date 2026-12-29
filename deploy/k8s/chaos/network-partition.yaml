@@ -1,5 +1,5 @@
 # S6 网络分区实验：切断 ws-gateway（ns-push）与 ns-infra（Redis/Kafka 集群）之间的双向流量 60s。
-# 预期：ws-gateway 进入降级/重连保护而不崩溃；实时行情上游（hq-gateway/quote-push）不受影响；
+# 预期：ws-gateway 进入降级/重连保护而不崩溃；实时行情上游（hq-gateway/market-worker）不受影响；
 # 分区恢复后 ws-gateway 自动重建租约并恢复订阅推送，无级联雪崩。
 apiVersion: chaos-mesh.org/v1alpha1
 kind: NetworkChaos

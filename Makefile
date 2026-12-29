@@ -7,7 +7,7 @@ BOOTSTRAP ?= localhost:9092
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.10.0
 OSV_SCANNER := github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.7.1
 
-.PHONY: proto-gen proto-lint build rule-core-build rule-core-test biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-quote-push run-notify run-ws-gateway run-ingest-worker run-outbox-publisher run-ai-query run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
+.PHONY: proto-gen proto-lint build rule-core-build rule-core-test biz-build flink-build flink-submit web-install web-build web-dev-pc web-dev-h5 web-dev-admin web-check web-image setup fmt fmt-check tidy-check audit audit-go audit-web audit-py audit-java vet test check migrate-pg migrate-ck migrate-all migrate-status migrate-verify release-check sync-meta compute-indicators up down ps up-lite down-lite run-hq-gateway run-market-worker run-notify run-ws-gateway run-ai-query run-tick-source bench-ws k8s-check chaos-validate load-tick-source load-ws-bench
 
 ## 代码生成：.proto -> Go（buf + protoc-gen-go，无需 protoc）
 proto-gen:
@@ -142,16 +142,12 @@ down-lite:
 ## 本地运行各服务
 run-hq-gateway:
 	$(GO) run ./services/hq-gateway/cmd/hq-gateway
-run-quote-push:
-	$(GO) run ./services/quote-push/cmd/quote-push
+run-market-worker:
+	$(GO) run ./services/market-worker/cmd/market-worker
 run-notify:
 	$(GO) run ./services/notify/cmd/notify
 run-ws-gateway:
 	$(GO) run ./services/ws-gateway/cmd/ws-gateway
-run-ingest-worker:
-	$(GO) run ./services/ingest-worker/cmd/ingest-worker
-run-outbox-publisher:
-	$(GO) run ./services/outbox-publisher/cmd/outbox-publisher
 run-ai-query:
 	cd services/ai-query && python3 -m uvicorn app.main:app --host 127.0.0.1 --port 23041
 

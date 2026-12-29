@@ -45,17 +45,14 @@ REQUIRED_WORKLOAD_LABELS = [
 APP_NAMESPACES = {"ns-realtime", "ns-push", "ns-query", "ns-ai", "ns-offline", "ns-web"}
 BASE_IMAGES = (
     "hq-gateway",
-    "quote-push",
+    "market-worker",
     "notify",
     "ws-gateway",
-    "ingest-worker",
-    "outbox-publisher",
     "biz-service",
     "ai-query",
     "web",
 )
 TOOL_IMAGES = ("db-backup", "db-migrate", "status-page")
-RUM_IMAGES = ("rum-collector",)
 
 errors: list[str] = []
 
@@ -197,7 +194,7 @@ def check_stateful() -> None:
                 pod,
                 merged_labels,
                 require_labels=False,
-                require_pull_policy=(name == "rum-collector"),
+                require_pull_policy=False,
                 require_readonly_fs=(name != "grafana"),
                 require_image=(kind != "Pooler"),
             )
@@ -285,7 +282,7 @@ def check_overlays() -> None:
             for item in (k.get("images") or [])
             if isinstance(item, dict) and item.get("name")
         }
-        expected_images = BASE_IMAGES + ((TOOL_IMAGES + RUM_IMAGES) if env in ("staging", "prod") else ())
+        expected_images = BASE_IMAGES + (TOOL_IMAGES if env in ("staging", "prod") else ())
         for svc in expected_images:
             ref = f"ghcr.io/hqpush/{svc}"
             item = images.get(ref)

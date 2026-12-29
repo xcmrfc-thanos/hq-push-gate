@@ -21,7 +21,6 @@ spec:
             matchLabels: { hq-tier: edge }
       ports:
         - { protocol: TCP, port: 6379 }
-        - { protocol: TCP, port: 23043 }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -82,3 +81,24 @@ spec:
         - podSelector: {}
       ports:
         - { protocol: TCP, port: 23026 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hq-gateway-ingress
+  namespace: ns-realtime
+spec:
+  podSelector:
+    matchLabels: { app: hq-gateway }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { hq-tier: edge }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-query }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ns-infra }
+        - podSelector: {}
+      ports:
+        - { protocol: TCP, port: 23021 }

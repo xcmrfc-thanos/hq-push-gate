@@ -28,20 +28,14 @@ images:
   - name: ghcr.io/hqpush/hq-gateway
     newName: hqpush/hq-gateway
     newTag: 1.0.0
-  - name: ghcr.io/hqpush/quote-push
-    newName: hqpush/quote-push
+  - name: ghcr.io/hqpush/market-worker
+    newName: hqpush/market-worker
     newTag: 1.0.0
   - name: ghcr.io/hqpush/ws-gateway
     newName: hqpush/ws-gateway
     newTag: 1.0.0
   - name: ghcr.io/hqpush/notify
     newName: hqpush/notify
-    newTag: 1.0.0
-  - name: ghcr.io/hqpush/outbox-publisher
-    newName: hqpush/outbox-publisher
-    newTag: 1.0.0
-  - name: ghcr.io/hqpush/ingest-worker
-    newName: hqpush/ingest-worker
     newTag: 1.0.0
   - name: ghcr.io/hqpush/biz-service
     newName: hqpush/biz-service
