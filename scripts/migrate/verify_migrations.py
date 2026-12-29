@@ -8,7 +8,8 @@
 3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK，且不使用 CONCURRENTLY 等不可进事务 DDL
    （如需使用须改用 --no-transaction 并在 docs/ops/deploy/migrations.md 登记）；
 4. migrations/postgres/ 1.0.0 基线不含已废弃表与已收敛列，10 个布尔标志列使用原生 BOOLEAN，
-   启用 IF NOT EXISTS 幂等建表，且包含 3 张客观评分基表（symbol_fundflow_daily / symbol_event_daily / symbol_score_latest）；
+   启用 IF NOT EXISTS 幂等建表，且包含 3 张客观评分基表
+   （symbol_fundflow_daily / symbol_event_daily / symbol_score_latest）；
 5. migrations/clickhouse/ 经词法拆分后每条语句合法，所有 CREATE TABLE / MATERIALIZED VIEW 含 IF NOT EXISTS，
    kline_local TTL 引用 begin_ts（非 ts_ms），且存在 stock_daily_score；
 6. migrations/doris/（存在时）由运维按 docs/ops/security/compliance-privacy.md 手工执行，
@@ -24,7 +25,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "lib"))
-from ck_exec import split_sql
+from ck_exec import split_sql  # noqa: E402
 
 NAME_RE = re.compile(r"^([0-9]{4})_([a-z0-9_]+)\.sql$")
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
