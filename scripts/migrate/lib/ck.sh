@@ -14,13 +14,13 @@ run_ck() {
   export HQ_CH_USER="$ch_user"
   export HQ_CH_PASS="$ch_pass"
 
-  ck_query() { python3 "$ck_py" --url "$ch_url" --sql "$1"; }
-  ck_apply_file() { python3 "$ck_py" --url "$ch_url" --file "$1"; }
+  ck_query() { python3 "$ck_py" --url "$ch_url" --sql "$1" </dev/null; }
+  ck_apply_file() { python3 "$ck_py" --url "$ch_url" --file "$1" </dev/null; }
 
   local tmpdir
   tmpdir="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'" RETURN
+  _MIGRATE_TMPDIR="$tmpdir"
+  trap 'cleanup_migrate_tmpdir' RETURN
 
   local files_file="$tmpdir/files.txt"
   list_sql_files "$dir" > "$files_file" || return 1
@@ -35,28 +35,11 @@ run_ck() {
   local applied_file="$tmpdir/applied.tsv"
   ck_query "SELECT version, checksum FROM schema_migrations_ck FINAL ORDER BY version FORMAT TSVRaw" > "$applied_file"
 
+  local local_file="$tmpdir/local.tsv"
   local drift_file="$tmpdir/drift.txt"
   local mismatch_file="$tmpdir/mismatch.txt"
-  : > "$drift_file"
-  : > "$mismatch_file"
-
-  while IFS=$'\t' read -r ver _; do
-    [ -n "$ver" ] || continue
-    if ! grep -Fxq "$dir/$ver" "$files_file"; then
-      echo "$ver" >> "$drift_file"
-    fi
-  done < "$applied_file"
-
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local name sum existing
-    name="$(basename "$f")"
-    sum="$(sha256_file "$f")"
-    existing="$(awk -F '\t' -v v="$name" '$1==v {print $2; exit}' "$applied_file")"
-    if [ -n "$existing" ] && [ "$existing" != "$sum" ]; then
-      echo "$name recorded=${existing:0:12} actual=${sum:0:12}" >> "$mismatch_file"
-    fi
-  done < "$files_file"
+  local plan_file="$tmpdir/plan.tsv"
+  build_migration_plan "$applied_file" "$files_file" "$local_file" "$drift_file" "$mismatch_file" "$plan_file"
 
   local drift_count mismatch_count
   drift_count="$(wc -l < "$drift_file" | tr -d ' ')"
@@ -77,14 +60,10 @@ run_ck() {
   fi
 
   local applied=0 skipped=0 pending=0
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local name sum existing n
-    name="$(basename "$f")"
-    sum="$(sha256_file "$f")"
-    existing="$(awk -F '\t' -v v="$name" '$1==v {print $2; exit}' "$applied_file")"
+  while IFS=$'\t' read -r state name sum f; do
+    [ -n "$name" ] || continue
 
-    if [ -n "$existing" ]; then
+    if [ "$state" = "APPLIED" ]; then
       if [ "$MODE" = "status" ]; then
         printf '[ck] APPLIED  %-40s sha256=%s\n' "$name" "${sum:0:12}"
       fi
@@ -102,13 +81,15 @@ run_ck() {
       continue
     fi
 
+    local n
     n="$(vnum "$name")"
     if [ "$BASE" -gt 0 ] && [ "$n" -ge 1 ] && [ "$n" -le "$BASE" ]; then
+      validate_mig_record "$name" "$sum" || return 1
       if [ "$MODE" = "dry-run" ]; then
-        echo "[ck] dry-run baseline(<=V$BASE): $name"
+        echo "[ck] dry-run baseline(<=$BASE): $name"
       else
         ck_query "INSERT INTO schema_migrations_ck (version, checksum) VALUES ('${name}', '${sum}')" >/dev/null
-        echo "[ck] baseline(<=V$BASE) $name"
+        echo "[ck] baseline(<=$BASE) $name"
       fi
       skipped=$((skipped + 1))
       continue
@@ -120,6 +101,7 @@ run_ck() {
       continue
     fi
 
+    validate_mig_record "$name" "$sum" || return 1
     echo "[ck] applying $name (sha256=${sum:0:12})"
     ck_apply_file "$f"
 
@@ -134,7 +116,7 @@ run_ck() {
       echo "[ck] skip (already applied by concurrent runner): $name"
       skipped=$((skipped + 1))
     fi
-  done < "$files_file"
+  done < "$plan_file"
 
   if [ "$drift_count" -gt 0 ] || [ "$mismatch_count" -gt 0 ]; then
     echo "[ck] FAILED: drift=$drift_count mismatch=$mismatch_count applied migration(s) inconsistent" >&2

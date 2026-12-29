@@ -1,7 +1,7 @@
 -- hq-push-gate ClickHouse 时序与选股宽表全量基线（100% 幂等）
 -- 契约来源：docs/architecture/03-data-and-contracts.md
 -- 幂等约束：全部对象使用 IF NOT EXISTS；明细与宽表使用 ReplacingMergeTree(ingest_version)。
--- 保留期治理：tick_local=12 个月，kline_local=5 年，stock_daily_indicator=3 年，stock_daily=10 年。
+-- 保留期治理：tick_local=12 个月，kline_local=5 年，stock_daily_indicator=3 年，stock_daily_score=3 年，stock_daily=10 年，stock_snapshot_latest=7 天。
 
 -- 1. 逐笔/快照行情明细（保留 12 个月）
 CREATE TABLE IF NOT EXISTS tick_local (
@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS tick_local (
   low            Float64,
   pre_close      Float64,
   volume         Float64,
-  amount         Float64
+  amount         Float64,
+  INDEX idx_tick_ts_ms ts_ms TYPE minmax GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(ingest_version)
 PARTITION BY (market, toYYYYMM(toDateTime(intDiv(ts_ms, 1000))))
 ORDER BY (market, symbol, ts_ms, event_id)
@@ -35,10 +36,11 @@ CREATE TABLE IF NOT EXISTS kline_local (
   low            Float64,
   close          Float64,
   volume         Float64,
-  amount         Float64
+  amount         Float64,
+  INDEX idx_kline_begin_ts begin_ts TYPE minmax GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(ingest_version)
 PARTITION BY (market, period_min, toYYYYMM(toDateTime(intDiv(begin_ts, 1000))))
-ORDER BY (market, symbol, period_min, begin_ts, event_id)
+ORDER BY (market, symbol, period_min, begin_ts)
 TTL toDateTime(intDiv(begin_ts, 1000)) + INTERVAL 5 YEAR;
 
 -- 3. 日级行情宽表（保留 10 年；日频指标规则与回填对账基座）
@@ -56,10 +58,11 @@ CREATE TABLE IF NOT EXISTS stock_daily (
   amount         Float64,
   ingest_version UInt64
 ) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, toYear(date))
 ORDER BY (market, symbol, date)
 TTL date + INTERVAL 10 YEAR DELETE;
 
--- 4. 全市场最新快照宽表（每标的一行，支撑低延迟选股扫描）
+-- 4. 全市场最新快照宽表（每标的一行，支撑低延迟选股扫描，保留 7 天）
 CREATE TABLE IF NOT EXISTS stock_snapshot_latest (
   market         LowCardinality(String),
   symbol         LowCardinality(String),
@@ -73,11 +76,14 @@ CREATE TABLE IF NOT EXISTS stock_snapshot_latest (
   volume         Float64,
   amount         Float64,
   amplitude      Float64,
-  ingest_version UInt64
+  ingest_version UInt64,
+  INDEX idx_snap_ts_ms ts_ms TYPE minmax GRANULARITY 4
 ) ENGINE = ReplacingMergeTree(ingest_version)
-ORDER BY (market, symbol);
+PARTITION BY market
+ORDER BY (market, symbol)
+TTL toDateTime(intDiv(ts_ms, 1000)) + INTERVAL 7 DAY DELETE;
 
--- 5. 物化视图：tick_local 写入时自动增量更新最新快照宽表
+-- 5. 物化视图：tick_local 写入时自动增量更新最新快照宽表（保留 tick_local.ingest_version）
 CREATE MATERIALIZED VIEW IF NOT EXISTS mv_tick_to_snapshot_latest
 TO stock_snapshot_latest AS
 SELECT
@@ -93,7 +99,7 @@ SELECT
   volume,
   amount,
   if(pre_close > 0, (high - low) / pre_close * 100.0, 0.0) AS amplitude,
-  toUInt64(greatest(ts_ms, 0)) AS ingest_version
+  ingest_version
 FROM tick_local;
 
 -- 6. 日频技术指标宽表（保留 3 年；支撑均线/MACD/RSI/量比/N日新高/连涨选股与策略雷达）
@@ -123,6 +129,23 @@ CREATE TABLE IF NOT EXISTS stock_daily_indicator (
   consec_up_days   UInt16,
   consec_down_days UInt16,
   ingest_version   UInt64
+) ENGINE = ReplacingMergeTree(ingest_version)
+PARTITION BY (market, toYYYYMM(date))
+ORDER BY (market, symbol, date)
+TTL date + INTERVAL 3 YEAR DELETE;
+
+-- 7. 日频客观综合评分宽表（保留 3 年；基本面/资金/新闻/行为四维评分与因子明细）
+CREATE TABLE IF NOT EXISTS stock_daily_score (
+  market            LowCardinality(String),
+  symbol            LowCardinality(String),
+  date              Date,
+  total_score       Float32,
+  fundamental_score Float32,
+  capital_score     Float32,
+  news_score        Float32,
+  behavior_score    Float32,
+  factors_json      String,
+  ingest_version    UInt64
 ) ENGINE = ReplacingMergeTree(ingest_version)
 PARTITION BY (market, toYYYYMM(date))
 ORDER BY (market, symbol, date)

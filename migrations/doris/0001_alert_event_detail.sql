@@ -1,6 +1,7 @@
 -- Doris 告警明细 90 天滚动归档基线（100% 幂等）
 -- 启用 Doris 时由运维按 docs/ops/security/compliance-privacy.md 执行（不参与 scripts/migrate/apply.sh 自动执行）。
 -- 按 trigger_at 天级动态分区自动淘汰超 90 天历史数据。
+-- HA 副本说明：单 BE 开发/测试环境默认 replication_num=1；生产高可用集群（>=3 BE 节点）部署时须将 replication_num 调整为 "3"。
 
 CREATE TABLE IF NOT EXISTS alert_event_detail (
   event_id     VARCHAR(128) NOT NULL COMMENT 'r{rule_id}-v{rule_version}-w{trigger_window}',
@@ -16,7 +17,7 @@ CREATE TABLE IF NOT EXISTS alert_event_detail (
 UNIQUE KEY (event_id, trigger_at)
 COMMENT '告警明细 90 天滚动归档（按天动态分区自动淘汰）'
 PARTITION BY RANGE (trigger_at) ()
-DISTRIBUTED BY HASH(rule_id) BUCKETS 8
+DISTRIBUTED BY HASH(event_id) BUCKETS 8
 PROPERTIES (
   "replication_num" = "1",
   "dynamic_partition.enable" = "true",

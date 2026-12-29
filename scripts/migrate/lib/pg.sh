@@ -26,8 +26,8 @@ run_pg() {
 
   local tmpdir
   tmpdir="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmpdir'" RETURN
+  _MIGRATE_TMPDIR="$tmpdir"
+  trap 'cleanup_migrate_tmpdir' RETURN
 
   local files_file="$tmpdir/files.txt"
   list_sql_files "$dir" > "$files_file" || return 1
@@ -40,32 +40,15 @@ run_pg() {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );" >/dev/null
 
-  # 读取全部已应用记录用于漂移与 checksum 校验
+  # 读取全部已应用记录用于 O(M) 漂移与 checksum 校验
   local applied_file="$tmpdir/applied.tsv"
   p -c "SELECT version || E'\t' || checksum FROM schema_migrations ORDER BY version" > "$applied_file"
 
+  local local_file="$tmpdir/local.tsv"
   local drift_file="$tmpdir/drift.txt"
   local mismatch_file="$tmpdir/mismatch.txt"
-  : > "$drift_file"
-  : > "$mismatch_file"
-
-  while IFS=$'\t' read -r ver _; do
-    [ -n "$ver" ] || continue
-    if ! grep -Fxq "$dir/$ver" "$files_file"; then
-      echo "$ver" >> "$drift_file"
-    fi
-  done < "$applied_file"
-
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local name sum existing
-    name="$(basename "$f")"
-    sum="$(sha256_file "$f")"
-    existing="$(awk -F '\t' -v v="$name" '$1==v {print $2; exit}' "$applied_file")"
-    if [ -n "$existing" ] && [ "$existing" != "$sum" ]; then
-      echo "$name recorded=${existing:0:12} actual=${sum:0:12}" >> "$mismatch_file"
-    fi
-  done < "$files_file"
+  local plan_file="$tmpdir/plan.tsv"
+  build_migration_plan "$applied_file" "$files_file" "$local_file" "$drift_file" "$mismatch_file" "$plan_file"
 
   local drift_count mismatch_count
   drift_count="$(wc -l < "$drift_file" | tr -d ' ')"
@@ -86,14 +69,10 @@ run_pg() {
   fi
 
   local applied=0 skipped=0 pending=0
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    local name sum existing n
-    name="$(basename "$f")"
-    sum="$(sha256_file "$f")"
-    existing="$(awk -F '\t' -v v="$name" '$1==v {print $2; exit}' "$applied_file")"
+  while IFS=$'\t' read -r state name sum f; do
+    [ -n "$name" ] || continue
 
-    if [ -n "$existing" ]; then
+    if [ "$state" = "APPLIED" ]; then
       if [ "$MODE" = "status" ]; then
         printf '[pg] APPLIED  %-40s sha256=%s\n' "$name" "${sum:0:12}"
       fi
@@ -111,15 +90,20 @@ run_pg() {
       continue
     fi
 
+    local n
     n="$(vnum "$name")"
     if [ "$BASE" -gt 0 ] && [ "$n" -ge 1 ] && [ "$n" -le "$BASE" ]; then
+      validate_mig_record "$name" "$sum" || return 1
       if [ "$MODE" = "dry-run" ]; then
-        echo "[pg] dry-run baseline(<=V$BASE): $name"
+        echo "[pg] dry-run baseline(<=$BASE): $name"
       else
-        p -c "SELECT pg_advisory_xact_lock(${PG_LOCK_KEY});
-          INSERT INTO schema_migrations(version, checksum) VALUES('${name}', '${sum}')
-          ON CONFLICT (version) DO NOTHING;" >/dev/null
-        echo "[pg] baseline(<=V$BASE) $name"
+        $PSQL_BIN -v ON_ERROR_STOP=1 -Atq --single-transaction \
+          -v ver="$name" -v sum="$sum" <<SQL >/dev/null
+SELECT pg_advisory_xact_lock(${PG_LOCK_KEY});
+INSERT INTO schema_migrations(version, checksum) VALUES (:'ver', :'sum')
+  ON CONFLICT (version) DO NOTHING;
+SQL
+        echo "[pg] baseline(<=$BASE) $name"
       fi
       skipped=$((skipped + 1))
       continue
@@ -131,6 +115,7 @@ run_pg() {
       continue
     fi
 
+    validate_mig_record "$name" "$sum" || return 1
     local suffix=""
     [ "$NO_TRANSACTION" = "1" ] && suffix=" [no-transaction]"
     echo "[pg] applying $name (sha256=${sum:0:12})${suffix}"
@@ -177,7 +162,7 @@ SQL
       echo "[pg] FAILED: unexpected psql output while applying $name" >&2
       return 1
     fi
-  done < "$files_file"
+  done < "$plan_file"
 
   if [ "$drift_count" -gt 0 ] || [ "$mismatch_count" -gt 0 ]; then
     echo "[pg] FAILED: drift=$drift_count mismatch=$mismatch_count applied migration(s) inconsistent" >&2

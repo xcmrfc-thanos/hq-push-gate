@@ -151,7 +151,7 @@ def main() -> int:
             if stmt:
                 out = exec_stmt(args.url, stmt, headers, args.timeout)
                 sys.stdout.write(out)
-    except Exception as exc:
+    except (OSError, RuntimeError, UnicodeError, urllib.error.URLError) as exc:
         print(f"[ck_exec] {exc}", file=sys.stderr)
         return 1
     return 0

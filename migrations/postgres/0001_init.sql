@@ -1,9 +1,12 @@
 -- hq-push-gate 业务库全量基线初始化（PostgreSQL 18，UTF-8，100% 幂等）
 -- 契约来源：docs/architecture/03-data-and-contracts.md
--- 涵盖 17 张业务表与全局补拉游标序列 alert_record_cursor_seq：
+-- 涵盖 20 张业务表与全局补拉游标序列 alert_record_cursor_seq：
 --   JSONB 存结构化条件/载荷与静默时段配置，TIMESTAMPTZ 统一带时区时间；
 --   主键与引用列统一 UUID DEFAULT uuidv7()；cursor_id 为 BIGINT 单调补拉游标。
 -- 多端点 Webhook/IM 统一收口至 user_webhook_endpoint，api_developer_config 仅保留 OpenAPI AK/SK 与推送模式配置。
+
+-- 启用三元组模糊检索扩展（支撑 symbol_meta 与 user 模糊搜索）
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- 通用 updated_at 自动刷新触发器函数
 CREATE OR REPLACE FUNCTION set_updated_at()
@@ -42,6 +45,12 @@ CREATE INDEX IF NOT EXISTS idx_symbol_meta_filter
   ON symbol_meta (market, status, is_st, market_board, industry);
 CREATE INDEX IF NOT EXISTS idx_symbol_meta_fundflow
   ON symbol_meta (market, status, main_net_inflow, roe);
+CREATE INDEX IF NOT EXISTS idx_symbol_meta_name_trgm
+  ON symbol_meta USING GIN (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_symbol_meta_industry_trgm
+  ON symbol_meta USING GIN (industry gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_symbol_meta_concepts_trgm
+  ON symbol_meta USING GIN (concepts gin_trgm_ops);
 
 DROP TRIGGER IF EXISTS trg_symbol_meta_updated_at ON symbol_meta;
 CREATE TRIGGER trg_symbol_meta_updated_at
@@ -60,6 +69,8 @@ CREATE TABLE IF NOT EXISTS "user" (
   created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_user_role ON "user" (role);
+CREATE INDEX IF NOT EXISTS idx_user_created ON "user" (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_user_username_trgm ON "user" USING GIN (username gin_trgm_ops);
 
 -- 3. 预警规则表（含渠道偏好、来源、订阅键与多 Webhook 端点绑定）
 CREATE TABLE IF NOT EXISTS alert_rule (
@@ -77,7 +88,6 @@ CREATE TABLE IF NOT EXISTS alert_rule (
   subscribe_key     VARCHAR(64) NULL,
   endpoint_ids_json JSONB       NULL
 );
-CREATE INDEX IF NOT EXISTS idx_alert_rule_user ON alert_rule (user_id);
 CREATE INDEX IF NOT EXISTS idx_alert_rule_symbol ON alert_rule (market, symbol, status);
 CREATE INDEX IF NOT EXISTS idx_alert_rule_source ON alert_rule (source);
 CREATE INDEX IF NOT EXISTS idx_alert_rule_subscribe_key ON alert_rule (subscribe_key);
@@ -100,7 +110,6 @@ CREATE TABLE IF NOT EXISTS outbox_event (
   created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_outbox_publish ON outbox_event (status, next_retry_at, id);
 CREATE INDEX IF NOT EXISTS idx_outbox_cleanup ON outbox_event (status, published_at);
 CREATE INDEX IF NOT EXISTS idx_outbox_pending_sched
   ON outbox_event (next_retry_at, created_at, id)
@@ -152,6 +161,9 @@ CREATE TABLE IF NOT EXISTS user_vip (
   daily_push_limit INTEGER     NOT NULL DEFAULT 0,
   updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE INDEX IF NOT EXISTS idx_user_vip_expire
+  ON user_vip (expire_time)
+  WHERE plan_type <> 'free' AND expire_time IS NOT NULL;
 
 DROP TRIGGER IF EXISTS trg_user_vip_updated_at ON user_vip;
 CREATE TRIGGER trg_user_vip_updated_at
@@ -281,7 +293,7 @@ CREATE TABLE IF NOT EXISTS fewshot_sample (
   updated_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_fewshot_status ON fewshot_sample (status, source);
-CREATE INDEX IF NOT EXISTS idx_fewshot_question ON fewshot_sample (question);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_fewshot_question ON fewshot_sample (question);
 
 DROP TRIGGER IF EXISTS trg_fewshot_sample_updated_at ON fewshot_sample;
 CREATE TRIGGER trg_fewshot_sample_updated_at
@@ -325,9 +337,8 @@ CREATE TABLE IF NOT EXISTS strategy_radar (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_radar_user ON strategy_radar (user_id, status);
-CREATE INDEX IF NOT EXISTS idx_radar_sched ON strategy_radar (status, last_run_at);
 CREATE INDEX IF NOT EXISTS idx_radar_due
-  ON strategy_radar (status, next_run_at)
+  ON strategy_radar (next_run_at ASC NULLS FIRST, id ASC)
   WHERE status = 1;
 
 DROP TRIGGER IF EXISTS trg_strategy_radar_updated_at ON strategy_radar;
@@ -354,6 +365,7 @@ CREATE TABLE IF NOT EXISTS radar_trigger_log (
 );
 CREATE INDEX IF NOT EXISTS idx_radar_log
   ON radar_trigger_log (radar_id, event_type, triggered_at DESC);
+CREATE INDEX IF NOT EXISTS idx_radar_log_id ON radar_trigger_log (radar_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_radar_log_user ON radar_trigger_log (user_id, triggered_at);
 CREATE INDEX IF NOT EXISTS idx_radar_log_cleanup ON radar_trigger_log (triggered_at);
 
@@ -382,4 +394,68 @@ CREATE INDEX IF NOT EXISTS idx_hook_ep_user_health ON user_webhook_endpoint (use
 DROP TRIGGER IF EXISTS trg_user_webhook_endpoint_updated_at ON user_webhook_endpoint;
 CREATE TRIGGER trg_user_webhook_endpoint_updated_at
   BEFORE UPDATE ON user_webhook_endpoint
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 18. 标的日级资金流与量价热度基表（客观评分资金维输入）
+CREATE TABLE IF NOT EXISTS symbol_fundflow_daily (
+  market          VARCHAR(16)      NOT NULL,
+  symbol          VARCHAR(32)      NOT NULL,
+  trade_date      DATE             NOT NULL,
+  main_net_inflow DOUBLE PRECISION NULL,
+  main_inflow_pct DOUBLE PRECISION NULL,
+  turnover_rate   DOUBLE PRECISION NULL,
+  volume_ratio    DOUBLE PRECISION NULL,
+  updated_at      TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (market, symbol, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_fundflow_date
+  ON symbol_fundflow_daily (market, trade_date DESC);
+
+DROP TRIGGER IF EXISTS trg_symbol_fundflow_daily_updated_at ON symbol_fundflow_daily;
+CREATE TRIGGER trg_symbol_fundflow_daily_updated_at
+  BEFORE UPDATE ON symbol_fundflow_daily
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 19. 标的日级事件舆情统计基表（客观评分新闻维输入）
+CREATE TABLE IF NOT EXISTS symbol_event_daily (
+  market          VARCHAR(16) NOT NULL,
+  symbol          VARCHAR(32) NOT NULL,
+  trade_date      DATE        NOT NULL,
+  event_count     INT         NOT NULL DEFAULT 0,
+  positive_count  INT         NOT NULL DEFAULT 0,
+  negative_count  INT         NOT NULL DEFAULT 0,
+  neutral_count   INT         NOT NULL DEFAULT 0,
+  highlights_json JSONB       NOT NULL DEFAULT '[]'::jsonb,
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (market, symbol, trade_date)
+);
+CREATE INDEX IF NOT EXISTS idx_event_daily_date
+  ON symbol_event_daily (market, trade_date DESC);
+
+DROP TRIGGER IF EXISTS trg_symbol_event_daily_updated_at ON symbol_event_daily;
+CREATE TRIGGER trg_symbol_event_daily_updated_at
+  BEFORE UPDATE ON symbol_event_daily
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 20. 标的最新综合评分结果表（支撑全市场榜单排序与四维因子明细查询）
+CREATE TABLE IF NOT EXISTS symbol_score_latest (
+  market            VARCHAR(16)      NOT NULL,
+  symbol            VARCHAR(32)      NOT NULL,
+  score_date        DATE             NOT NULL,
+  total_score       DOUBLE PRECISION NOT NULL,
+  fundamental_score DOUBLE PRECISION NOT NULL,
+  capital_score     DOUBLE PRECISION NOT NULL,
+  news_score        DOUBLE PRECISION NOT NULL,
+  behavior_score    DOUBLE PRECISION NOT NULL,
+  weights_json      JSONB            NOT NULL,
+  factors_json      JSONB            NOT NULL,
+  updated_at        TIMESTAMPTZ      NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (market, symbol)
+);
+CREATE INDEX IF NOT EXISTS idx_score_latest_rank
+  ON symbol_score_latest (market, total_score DESC);
+
+DROP TRIGGER IF EXISTS trg_symbol_score_latest_updated_at ON symbol_score_latest;
+CREATE TRIGGER trg_symbol_score_latest_updated_at
+  BEFORE UPDATE ON symbol_score_latest
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
