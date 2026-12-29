@@ -13,7 +13,7 @@
 | 链路 | Tempo `23036` + OTel Collector `23034/23035` | `40-obs-local/otel-tempo.yaml`（仅 `dev-desktop` 引用） | `deploy/observability/tempo/`、`deploy/observability/otel-collector/` |
 | Kafka 指标 | `kafka-exporter:v1.12.0` `23033` | `40-stateful/kafka-exporter.yaml` | — |
 | 拨测 | blackbox-exporter `23039` | `40-stateful/observability-blackbox.yaml` | `deploy/observability/blackbox/` |
-| RUM | `rum-collector` `23043` | `40-stateful/observability-rum-collector.yaml` | `services/rum-collector/` |
+| RUM | 内置于 `hq-gateway` `23021`（`POST /api/v1/rum`） | `20-workloads/ns-realtime.yaml`（`hq-gateway`） | `services/hq-gateway/` |
 | 主机指标 | node-exporter `23042` | `40-stateful/observability-node-exporter.yaml` | — |
 | 状态页 | status-page `23040`（`--profile status`） | `50-edge/status-page.yaml` | `deploy/status-page/` |
 
@@ -36,11 +36,11 @@
 
 | 领域 | 指标 | 出处 |
 |---|---|---|
-| `notify` | `notify_alert_events_total`、`notify_dead_letters_total`、`notify_retries_total`、`notify_alert_offline_total`、`notify_channel_sent_total`、`notify_channel_failed_total`、`notify_channel_retries_total`、`notify_channel_degraded_total`、`notify_skipped_quiet_hours_total`、`notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`、`notify_alert_record_cleanup_total`、`notify_send_log_cleanup_total` | `services/notify/` |
+| `notify`（含内置 Outbox relay） | `notify_alert_events_total`、`notify_dead_letters_total`、`notify_retries_total`、`notify_alert_offline_total`、`notify_channel_sent_total`、`notify_channel_failed_total`、`notify_channel_retries_total`、`notify_channel_degraded_total`、`notify_skipped_quiet_hours_total`、`notify_endpoint_degraded_total`、`notify_dispatch_queue_full_total`、`notify_alert_record_cleanup_total`、`notify_send_log_cleanup_total`、`outbox_published_total`、`outbox_publish_failures_total`、`outbox_dead_total`、`outbox_stale_write_total`、`outbox_cleanup_deleted_total` | `services/notify/` |
 | `ai-query` / LLM | `llm_upstream_requests_total`、`llm_upstream_seconds` | `services/ai-query/` |
-| `quote-push` | `quote_push_ticks_consumed_total`、`quote_push_ws_push_messages_total`、`quote_push_snapshot_errors_total`、`quote_push_route_errors_total`、`quote_push_klines_consumed_total`、`quote_push_kline_ws_push_total`、`quote_push_queue_depth`、`quote_push_merged_ticks_total`、`quote_push_tick_e2e_latency_ms` | `services/quote-push/` |
+| `market-worker`（推送 / 入库 / 归档） | `quote_push_ticks_consumed_total`、`quote_push_ws_push_messages_total`、`quote_push_snapshot_errors_total`、`quote_push_route_errors_total`、`quote_push_klines_consumed_total`、`quote_push_kline_ws_push_total`、`quote_push_queue_depth`、`quote_push_merged_ticks_total`、`quote_push_tick_e2e_latency_ms`、`ingest_ticks_consumed_total`、`ingest_ticks_written_total`、`ingest_kline_consumed_total`、`ingest_kline_written_total`、`ingest_alert_events_consumed_total`、`ingest_alert_events_written_total`、`ingest_write_errors_total` | `services/market-worker/` |
 | `ws-gateway` | `ws_connections`、`ws_connection_limit`、`ws_connections_rejected_total`、`ws_quote_frames_total`、`ws_kline_frames_total`、`ws_alert_pushes_total`、`ws_stale_messages_total`、`ws_slow_consumer_drops_total`、`ws_push_e2e_latency_ms`、`ws_acks_forwarded_total`、`ws_acks_failed_total`、`ws_pings_sent_total` | `services/ws-gateway/` |
-| `hq-gateway` / `ingest-worker` / `outbox-publisher` | `hq_gateway_ticks_accepted_total`、`hq_gateway_ticks_rejected_total`、`ingest_ticks_consumed_total`、`ingest_ticks_written_total`、`ingest_write_errors_total`、`outbox_published_total`、`outbox_publish_failures_total`、`outbox_dead_total`、`outbox_stale_write_total`、`outbox_cleanup_deleted_total` | 对应 Go 服务 |
+| `hq-gateway`（含内置 RUM） | `hq_gateway_ticks_accepted_total`、`hq_gateway_ticks_rejected_total`、`rum_page_loads_total`、`rum_page_load_seconds`、`rum_first_screen_seconds`、`rum_js_errors_total`、`rum_api_failures_total`、`rum_events_total`、`rum_events_rejected_total` | `services/hq-gateway/` |
 | 通用熔断与韧性 | `hq_resilience_state`、`hq_resilience_calls_total`、`hq_resilience_duration_seconds` | `packages/resilience/` |
 | 边缘与流组件 | `apisix_http_status`、`apisix_http_latency`、`kafka_consumergroup_lag`、`flink_jobmanager_job_*`、`flink_taskmanager_job_*` | APISIX / kafka-exporter `v1.12.0` / Flink `2.3.1` |
 

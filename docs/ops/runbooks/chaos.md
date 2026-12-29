@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | `pod-kill.yaml` | `PodChaos` / `pod-kill` | `ns-push` 中 `app=ws-gateway` 随机 1 Pod | 30s | 客户端断连后按退避重连，其他副本接管槽位；PDB `minAvailable: 2` + HPA 4→16 保证容量；观察 `ws_connections`、`ws_gateway_connections`、`ws_stale_messages_total` 与重连恢复时间（目标 MTTR < 5min，基线实测 9s） |
 | `network-latency.yaml` | `NetworkChaos` / `delay` | `ns-realtime` 中 `app=hq-gateway` 全部 Pod | 60s | 注入 200ms±50ms 延迟；验证 hq-gateway 不退出、Kafka 瞬断指数退避自愈、下游消费 lag 告警触发，延迟结束后追平 |
-| `network-partition.yaml` | `NetworkChaos` / `partition` | `ns-realtime/quote-push` ↔ `ns-push/ws-gateway` 双向 | 60s | quote-push 实时主链路不阻塞；ws-gateway 保留窗口内可补拉；恢复后无级联雪崩；观察 `ws_push` 积压与告警丢失数（目标 0） |
+| `network-partition.yaml` | `NetworkChaos` / `partition` | `ns-realtime/market-worker` ↔ `ns-push/ws-gateway` 双向 | 60s | `market-worker` 实时主链路不阻塞；`ws-gateway` 保留窗口内可补拉；恢复后无级联雪崩；观察 `ws_push` 积压与告警丢失数（目标 0） |
 
 `kustomization.yaml` 聚合以上 3 个实验，`kubectl apply -k deploy/k8s/chaos/` 会同时创建，默认 30~60s 后自动结束。
 
@@ -41,7 +41,7 @@ kubectl kustomize deploy/k8s/chaos >/dev/null
 # 1) 记录演练前基线（commit、副本数、关键指标）
 git rev-parse HEAD
 kubectl -n ns-push get deploy ws-gateway
-kubectl -n ns-realtime get deploy hq-gateway quote-push
+kubectl -n ns-realtime get deploy hq-gateway market-worker
 
 # 2) 单独执行某一实验（推荐先单实验验证）
 kubectl apply -f deploy/k8s/chaos/pod-kill.yaml
@@ -52,7 +52,7 @@ kubectl -n ns-push get pods -l app=ws-gateway -w
 kubectl apply -f deploy/k8s/chaos/network-latency.yaml
 kubectl -n ns-realtime get networkchaos hq-gateway-network-latency -o yaml
 kubectl apply -f deploy/k8s/chaos/network-partition.yaml
-kubectl -n ns-realtime get networkchaos quote-push-ws-gateway-partition -o yaml
+kubectl -n ns-realtime get networkchaos market-worker-ws-gateway-partition -o yaml
 
 # 3) 或一次执行全部实验（短时 30~60s 自动结束）
 kubectl apply -k deploy/k8s/chaos/
@@ -66,7 +66,7 @@ kubectl apply -k deploy/k8s/chaos/
 kubectl delete -k deploy/k8s/chaos/
 kubectl -n chaos-mesh get pods
 kubectl -n ns-push rollout status deploy/ws-gateway --timeout=180s
-kubectl -n ns-realtime rollout status deploy/hq-gateway deploy/quote-push --timeout=180s
+kubectl -n ns-realtime rollout status deploy/hq-gateway deploy/market-worker --timeout=180s
 ```
 
 ## 4. 观测与验收

@@ -67,7 +67,7 @@ cluster:
   k8s_version: <kubectl version>
   chaos_mesh_version: <helm list -n chaos-mesh>
 workload:
-  replicas: {hq-gateway: 2, ws-gateway: 4, biz-service: 2, ingest-worker: 2}
+  replicas: {hq-gateway: 2, market-worker: 2, ws-gateway: 4, biz-service: 2}
   hpa: {ws-gateway: "4-16", biz-service: "2-8"}
 simulator:
   tick_rate: <ticks/s>
@@ -79,7 +79,7 @@ simulator:
 
 ## 4. 结果归档模板
 
-> 每次实验复制本节到 `外部压测归档或 MR 摘要`（或 MR 描述/论文附录）；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（遵循 仓库工程规范 禁止提交大体积压测结果）。
+> 每次实验复制本节到外部压测归档或 MR/PR 摘要；大体积原始日志、Prometheus 快照、Grafana 截图上传对象存储/制品库，仓库仅提交摘要与可复现参数（遵循仓库工程规范，禁止提交大体积压测结果）。
 
 ```markdown
 ### <experiment_id> — <场景标题>
@@ -122,4 +122,4 @@ simulator:
 - 指标以 Prometheus 为准（`deploy/observability/prometheus.yml` + Grafana），实验期间固定时间窗并导出快照；
 - 重复 ≥3 次（S6 ≥5 次），报告均值 ± 标准差与 P50/P95/P99，不单点采信；
 - 压测期间不得同时运行其他重负载任务；多组实验之间清理模拟数据/等待 Kafka lag 归零；
-- 所有压测参数与结果摘要写入 PR 描述/论文附录，原始大文件不入库。
+- 所有压测参数与结果摘要写入 PR 描述或外部压测归档，原始大文件不入库。

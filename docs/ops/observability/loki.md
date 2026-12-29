@@ -18,7 +18,7 @@
 
 | 服务/组件 | 格式与实现 | `trace_id` 注入 |
 |---|---|---|
-| Go 全系（`hq-gateway` / `ingest-worker` / `notify` / `outbox-publisher` / `quote-push` / `ws-gateway` / `rum-collector`） | `log/slog` JSON（`packages/obs` 的 `NewLogger`） | HTTP 中间件与 Kafka headers 写入 ctx，输出 `trace_id` 与 OTel Span |
+| 4 个 Go 服务（`hq-gateway` / `market-worker` / `notify` / `ws-gateway`） | `log/slog` JSON（`packages/obs` 的 `NewLogger`） | HTTP 中间件与 Kafka headers 写入 ctx，输出 `trace_id` 与 OTel Span |
 | Python：`ai-query` | `services/ai-query/app/infrastructure/logging_setup.py`（`ts/level/service/logger/msg/trace_id/span_id` + extra/exc；`AI_QUERY_LOG_JSON=0` 可临时关闭） | contextvars 贯穿 asyncio 与 LLM 上游 |
 | Java：`biz-service` | `logback-spring.xml` + `JsonLogEncoder`（`@timestamp/level/logger/thread/message/trace_id/exception`） | `TraceFilter` 写 MDC `trace_id` 并在结束时清理 |
 | Java：`flink` | log4j2 `JsonTemplateLayout` | Kafka headers → proto → MDC `trace_id` |

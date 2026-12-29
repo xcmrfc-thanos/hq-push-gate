@@ -10,11 +10,11 @@
 | Redis `8.2` | ✅ | ✅（内存限额 `64MB`，`maxmemory 48mb`） |
 | ClickHouse `26.8` | ✅ | ✅（内存限额 `512MB` + `deploy/clickhouse/lite-config.xml` 低内存配置） |
 | Kafka `4.4.0` + Flink `2.3.1` | ✅（~3GB+ 内存） | ❌ 关闭（策略雷达直接扫描 CK + PG） |
-| APISIX `3.21` / Doris / 监控栈 | 按 profile 开启 | ❌ 关闭 |
-| 需启动的业务进程 | 10 个后端服务 + Web | **仅需 3 个**：`ai-query` + `biz-service`（`-Xmx384m`）+ 静态前端 |
+| APISIX `3.21` / 监控栈 | 按 profile 开启 | ❌ 关闭 |
+| 需启动的业务进程 | 7 个后端服务 + Web | **仅需 3 个**：`ai-query` + `biz-service`（`-Xmx384m`）+ 静态前端 |
 | 三件套容器上限 | 4GB ~ 8GB+ | **768 MB**（含业务进程约 1.3~1.6 GB，2C4G 云主机可稳跑） |
 
-> **Lite 模式无 Kafka / `ingest-worker`**：实时 Tick / 1m K 线写入链路已关闭，选股宽表由下方「元数据同步 + 日频指标计算」离线命令（或交易日 Crontab）驱动。
+> **Lite 模式无 Kafka / `market-worker`**：实时 Tick / 1m K 线写入链路已关闭，选股宽表由下方「元数据同步 + 日频指标计算」离线命令（或交易日 Crontab）驱动。
 > `deploy/clickhouse/lite-config.xml` 将 ClickHouse 内存占比限制为 60%、后台合并线程降至 2、并发查询上限 16、mark cache 64MB，避免 512MB 容器 OOM。
 > `ai-query` 的 OTLP/HTTP 导出器为**可选配置**：未设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 时不启动导出，仅保留结构化 JSON 日志与 W3C `traceparent` 透传。
 
@@ -73,4 +73,4 @@ python3 scripts/ops/smoke_e2e.py --mode lite
 
 ## 4. 升级至完整分布式版
 
-当需要秒级实时 Tick 预警 / 实时 K 线推送（启用 `hq-gateway` + `Kafka 4.4.0` + `Flink 2.3.1` + `quote-push` + `ws-gateway` + `notify`）或高并发多节点容灾（切换 `deploy/k8s/`）时，底层 PostgreSQL `18`、Redis `8.2`、ClickHouse `26.8` Schema 与接口契约 **100% 同源无切换成本**。
+当需要秒级实时 Tick 预警 / 实时 K 线推送（启用 `hq-gateway` + `Kafka 4.4.0` + `market-worker`（默认 `MARKET_WORKER_COMPUTE_MODE=go`，按需叠加 `Flink 2.3.1` 引擎）+ `ws-gateway` + `notify`）或高并发多节点容灾（切换 `deploy/k8s/`）时，底层 PostgreSQL `18`、Redis `8.2`、ClickHouse `26.8` Schema 与接口契约 **100% 同源无切换成本**。

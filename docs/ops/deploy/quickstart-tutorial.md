@@ -7,7 +7,7 @@
 
 | 工具 | 推荐版本 | 用途 |
 |---|---|---|
-| Go | `1.27`（以 `go.mod` 为准） | 实时网关、推送、通知、入库、Outbox、RUM 采集 |
+| Go | `1.27`（以 `go.mod` 为准） | 4 个 Go 服务：`hq-gateway`（含 RUM）、`market-worker`、`ws-gateway`、`notify`（含 Outbox） |
 | JDK + Maven | `JDK 21`（Temurin）+ Maven 3.9+ | `services/rule-core`、`biz-service`、`flink` |
 | Python + `uv` + `ruff` | `Python 3.13` | `services/ai-query`、迁移校验、回填与日频脚本 |
 | Node.js + npm | `Node 24` | `web/`（PC / H5 / Admin 前端工作台） |
@@ -64,24 +64,24 @@ docker compose -f deploy/docker-compose.lite.yml ps
 
 ### 3.2 全量分布式模式（`docker-compose.yml`）
 
-需要实时 Tick → Kafka 4.4 → Flink 2.3.1 → `quote-push` / `ws-gateway`、APISIX 3.21.0 网关或全套可观测栈时启用对应 profile：
+需要实时 Tick → Kafka 4.4 → `market-worker`（默认 `MARKET_WORKER_COMPUTE_MODE=go` 内置实时计算引擎；按需 `--profile flink` 叠加 Flink 2.3.1）→ `ws-gateway`、APISIX 3.21.0 网关或全套可观测栈时启用对应 profile：
 
 ```bash
 # 核心底座（PG 18 + Redis 8.2 + Kafka 4.4 KRaft + ClickHouse 26.8）
 make up
 
-# 按需叠加 profile（obs / edge / flink / status；doris 保持按需关闭）
+# 按需叠加 profile（obs / edge / flink / status）
 docker compose -f deploy/docker-compose.yml --profile obs --profile edge --profile flink up -d
 ```
 
-常用宿主机端口（`127.0.0.1`）：PG `23001`、Redis `23002`、Kafka `23003`、CK HTTP `23004` / Native `23005`、Flink UI `23006`、Prometheus `23007`、Grafana `23008`、APISIX HTTP `23010` / HTTPS `23011`、OTel gRPC `23034` / HTTP `23035`、Tempo `23036`、Loki `23037`、`biz-service` `23026`、`ai-query` `23041`。
+常用宿主机端口（`127.0.0.1`）：PG `23001`、Redis `23002`、Kafka `23003`、CK HTTP `23004` / Native `23005`、Flink UI `23006`、Prometheus `23007`、Grafana `23008`、APISIX HTTP `23010` / HTTPS `23011`、OTel gRPC `23034` / HTTP `23035`、Tempo `23036`、Loki `23037`、`hq-gateway` `23021`（含 `/api/v1/rum`）、`market-worker` `23022`、`notify` `23023`、`ws-gateway` `23024`、`biz-service` `23026`、`ai-query` `23041`。
 
 ## 4. 数据库 `0001_` 基线迁移与校验
 
-仓库采用 4 位零填充数值命名（`0001_init.sql`、`0001_alert_event_detail.sql`），`scripts/migrate/apply.sh` 强制按十进制解析版本号（`10#`）并校验 SHA-256 checksum。详见 [migrations.md](migrations.md)。
+仓库采用 4 位零填充数值命名（PostgreSQL `migrations/postgres/0001_init.sql` 与 ClickHouse `migrations/clickhouse/0001_init.sql`，含 90 天 TTL 的 `alert_event_detail` 归档表），`scripts/migrate/apply.sh` 强制按十进制解析版本号（`10#`）并校验 SHA-256 checksum。详见 [migrations.md](migrations.md)。
 
 ```bash
-# 1. 静态门禁：校验 PG / ClickHouse / Doris 命名规范、连续版本与事务约束
+# 1. 静态门禁：校验 PG / ClickHouse 命名规范、连续版本与事务约束
 python3 scripts/migrate/verify_migrations.py
 
 # 2. 预检迁移状态与预览待执行文件（只读）
@@ -150,11 +150,14 @@ HQ_AI_INTERNAL_URL=http://127.0.0.1:23041 INTERNAL_TOKEN="${HQ_INTERNAL_TOKEN}" 
 curl -fsS -X POST http://127.0.0.1:23041/internal/v1/ai/cache/refresh \
   -H "X-Internal-Token: ${HQ_INTERNAL_TOKEN}" | jq .
 
-# 查询贵州茅台（600519）4 维客观评分与历史趋势
-curl -fsS "http://127.0.0.1:23041/api/v1/ai/scores/A_SHARE/600519?days=30" | jq .
+# 查询贵州茅台（600519）4 维客观评分与历史趋势（统一路由至 ai-query）
+curl -fsS "http://127.0.0.1:23041/api/v1/scores/A_SHARE/600519?days=30" | jq .
+# 批量查询多标的评分
+curl -fsS -X POST "http://127.0.0.1:23041/api/v1/scores/batch" \
+  -H 'Content-Type: application/json' -d '{"market":"A_SHARE","symbols":["600519","000001"]}' | jq .
 ```
 
-> K8s 生产环境对应 `deploy/k8s/30-jobs/` 中的定时任务（Asia/Shanghai 工作日）：`sync-symbol-meta`（`08:30 / 15:30`）、`kline-reconcile`（`15:30`）、`compute-daily-indicators`（`15:45`）、`sync-announcements`（`17:45`）、`compute-daily-scores`（`18:00`）。
+> K8s 生产环境对应 `deploy/k8s/30-jobs/`（部署在 `ns-offline`）中的定时任务（Asia/Shanghai 工作日）：`sync-symbol-meta`（`08:30 / 15:30`）、`kline-reconcile`（`15:30`）、`compute-daily-indicators`（`15:45`）、`sync-announcements`（`17:45`）、`compute-daily-scores`（`18:00`）。
 
 ## 7. E2E 冒烟与全量自动化校验
 
@@ -194,7 +197,7 @@ kubectl kustomize --load-restrictor=LoadRestrictionsNone deploy/k8s/overlays/pro
 kubectl apply -k deploy/k8s/overlays/prod
 ```
 
-完整发布顺序、Savepoint 与回滚步骤见 [release-rollback.md](../runbooks/release-rollback.md)。
+完整发布顺序、`MARKET_WORKER_COMPUTE_MODE=go → flink` 零停机 3 步切换、Savepoint 与回滚步骤见 [release-rollback.md](../runbooks/release-rollback.md)。
 
 ## 9. 常见排障 FAQ
 
@@ -203,7 +206,7 @@ kubectl apply -k deploy/k8s/overlays/prod
 | `apply.sh` 报 `CHECKSUM MISMATCH` 或 `DRIFT` | 已应用迁移文件被修改，或 DB 存在仓库缺失的历史版本 | 禁止修改已应用文件；还原原文件并通过新增 `0002_<slug>.sql` 变更 |
 | ClickHouse 容器在 Lite 模式下重启/OOM | 未挂载 `lite-config.xml` 或宿主机可用内存不足 | 检查 `docker compose -f deploy/docker-compose.lite.yml config` 挂载，并确认 `mem_limit: 512m` |
 | `POST /internal/v1/ai/cache/refresh` 返回 `401` | `X-Internal-Token` 缺失或与 `ai-query` 环境不一致 | 确认 `.env` 已 `source`，且 `INTERNAL_TOKEN` 与 `HQ_INTERNAL_TOKEN` 匹配 |
-| `GET /api/v1/ai/scores/A_SHARE/600519` 返回 `404` | 尚未执行 `compute_daily_scores.py` 或未刷新快照 | 按 §6 顺序执行 `sync_symbol_meta.py` → `compute_daily_indicators.py` → `compute_daily_scores.py` 并触发刷新 |
+| `GET /api/v1/scores/A_SHARE/600519` 返回 `404` | 尚未执行 `compute_daily_scores.py` 或未刷新快照 | 按 §6 顺序执行 `sync_symbol_meta.py` → `compute_daily_indicators.py` → `compute_daily_scores.py` 并触发刷新 |
 | `kustomize build` 报 `file is not in or below` | 缺少 `--load-restrictor=LoadRestrictionsNone` | 对 `30-jobs`、`40-stateful`、`overlays/{staging,prod}` 追加该参数 |
 | `grafana` 启动立即退出 | `GF_SECURITY_ADMIN_PASSWORD` 为空 | Compose 设置环境变量；K8s 预先创建 `ns-infra/grafana-admin` Secret |
 | `ai-query` 报 `X-User-Id` 配额串户 | 未配置可信代理 CIDR | 在 `staging`/`prod` 通过 `patch-ai-trusted-proxies.yaml` 注入真实 Pod CIDR |

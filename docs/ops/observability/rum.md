@@ -7,13 +7,13 @@
 
 | 组件 | 位置 | 说明 |
 |---|---|---|
-| RUM 采集服务 | `services/rum-collector/` | Go 零依赖 HTTP 服务：`POST /api/v1/rum`、`/healthz`、`/readyz`、`/metrics`，默认端口 `23043` |
+| RUM 采集端点 | `services/hq-gateway/`（内置） | `POST /api/v1/rum` 与行情接入共享 `:23021`、`/healthz`、`/readyz`、`/metrics` |
 | 前端埋点（PC） | `apps/pc-web/src/rum.ts` + `main.tsx` | 默认 no-op，仅在 `VITE_RUM_ENDPOINT` 非空时启用 |
 | 前端埋点（H5） | `apps/h5/src/rum.ts` + `main.tsx` | 同上，`app=h5` |
-| Compose | `deploy/docker-compose.yml` 的 `rum-collector`（`--profile obs`） | 端口 `23043`，Prometheus job `rum-collector` 抓取 |
-| K8s | `deploy/k8s/40-stateful/observability-rum-collector.yaml` | `ns-infra` Deployment ×2 + Service + PDB + ConfigMap |
+| Compose | `hq-gateway`（默认端口 `23021`） | 通过 `deploy/observability/prometheus.yml` 抓取 `/metrics` |
+| K8s | `deploy/k8s/20-workloads/ns-realtime.yaml`（`hq-gateway`） | 经 `infra-endpoints` 注入 `RUM_ALLOWED_ORIGINS` 与 `RUM_MAX_BODY_BYTES` |
 | 告警 | `deploy/observability/prometheus/rules/edge-and-availability.yml` 的 `hq-rum` 组 | API 失败占比、JS 报错速率、FCP P75 |
-| 指标缺口/路由 | 见 §6 | APISIX 匿名路由 `/api/v1/rum` 由 infra/integrator 接线 |
+| 公网路由 | `deploy/apisix/apisix.yaml` / `deploy/k8s/50-edge/routes/ai-rum.yaml` | 匿名精确路由 `/api/v1/rum` → `hq-gateway:23021`（120/min/IP） |
 
 ## 2. 前端启用方式
 
@@ -21,28 +21,23 @@
 
 | 变量 | 说明 | 示例 |
 |---|---|---|
-| `VITE_RUM_ENDPOINT` | RUM 上报 URL；**为空则完全 no-op**（不注册监听、不 patch fetch） | 生产同源 `/api/v1/rum`；本地直连 `http://localhost:23043/api/v1/rum` |
-| `RUM_ALLOWED_ORIGINS`（服务端） | 采集服务允许的浏览器 Origin，逗号分隔；默认 `*`（仅开发） | `https://app.example.com,https://m.example.com` |
+| `VITE_RUM_ENDPOINT` | RUM 上报 URL；**为空则完全 no-op**（不注册监听、不 patch fetch） | 生产同源 `/api/v1/rum`；本地直连 `http://localhost:23021/api/v1/rum` |
+| `RUM_ALLOWED_ORIGINS`（服务端） | `hq-gateway` 允许的浏览器 Origin，逗号分隔；`HQ_PROFILE=prod` 拒绝通配符 `*`（fail-closed） | `https://app.example.com,https://m.example.com` |
+| `RUM_TRUSTED_PROXIES`（服务端） | 可信反向代理 CIDR 列表 | 集群 Pod CIDR + loopback |
 
 构建示例：
 
 ```bash
-# 生产同源（经 APISIX /api/v1/rum 转发到 rum-collector）
+# 生产同源（经 APISIX /api/v1/rum 转发到 hq-gateway:23021）
 VITE_RUM_ENDPOINT=/api/v1/rum npm run build:pc
 VITE_RUM_ENDPOINT=/api/v1/rum npm run build:h5
 ```
 
-> 本地 dev 注意：`apps/*/vite.config.ts` 当前把 `/api` 代理到 `biz-service:23026`，
-> 未单独代理 `/api/v1/rum`。因此本地联调请把 `VITE_RUM_ENDPOINT` 设为绝对地址
-> `http://localhost:23043/api/v1/rum`，并让服务端允许 dev origin：
+> 本地联调把 `VITE_RUM_ENDPOINT` 设为 `http://localhost:23021/api/v1/rum` 并配置允许的 dev origin：
 > ```bash
 > RUM_ALLOWED_ORIGINS=http://localhost:23031,http://localhost:23032 \
->   go run ./services/rum-collector/cmd/rum-collector
-> # 或（obs profile）
-> docker compose -f deploy/docker-compose.yml --profile obs up -d --build rum-collector
+>   go run ./services/hq-gateway/cmd/hq-gateway
 > ```
-> 若希望 dev 走同源相对路径，需由 integrator 在 vite 配置的 `/api` 之前增加
-> `/api/v1/rum -> http://localhost:23043` 代理（不在本次改动范围）。
 
 ## 3. 上报事件契约（POST /api/v1/rum）
 
@@ -104,28 +99,23 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
 - `RumApiFailureRateHigh`（warning，10m）：API 失败事件 / 总事件 > 10%；
 - `RumJsErrorSurge`（warning，5m）：JS 错误速率 > 0.5/s；
 - `RumFirstScreenSlow`（warning，15m）：FCP P75 > 3s；
-- 采集服务自身不可抓取由 `ObservabilityComponentDown{job="rum-collector"}` 覆盖。
+- 采集服务自身不可抓取由 `ServiceDown{job="hq-gateway"}` 覆盖。
 
 ## 5. Prometheus 抓取与部署
 
-- Compose：`deploy/observability/prometheus.yml` 已加 job `rum-collector`，目标 `host.docker.internal:23043`；
-  `rum-collector` 服务在 `--profile obs` 中映射 `23043:23043`。
-- K8s：Pod 注解 `prometheus.io/scrape=true`、`prometheus.io/port=23043`、`prometheus.io/path=/metrics`；
-  Prometheus Operator 可用 ServiceMonitor 选择 `ns-infra/rum-collector` Service 的 `http` 端口。
-- 健康检查：`GET /healthz`（存活）、`GET /readyz`（就绪，始终 200）、`GET /metrics`。
+- Compose & K8s：`hq-gateway` 在 `:23021/metrics` 统一暴露 `hq_gateway_*` 与 `rum_*` 指标；Pod 注解 `prometheus.io/scrape=true`、`prometheus.io/port=23021`、`prometheus.io/path=/metrics`。
+- 健康检查：`GET /healthz`（存活）、`GET /readyz`（就绪）、`GET /metrics`。
 
-## 6. 需要 integrator/infra 接线的公网路由（APISIX 为 infra 所有）
+## 6. APISIX 公网路由（已接线）
 
-浏览器同源上报 `/api/v1/rum` 时，APISIX 必须新增一条**匿名可达**的精确路由（优先于 `/api/*`，
-不能挂 jwt-auth，否则未登录/登录页 RUM 无法上报；限流防刷）：
+`/api/v1/rum` 为匿名精确路由（优先于 `/api/*`，限流 120/min/IP），已同步配置在 `deploy/apisix/apisix.yaml` 与 `deploy/k8s/50-edge/routes/ai-rum.yaml`，转发至 `hq-gateway:23021`：
 
 ```yaml
-# deploy/apisix/apisix.yaml（standalone）或 ApisixRoute；语义与 auth-public 相同
 - uri: /api/v1/rum
-  name: rum-collector
+  name: rum
   upstream:
     nodes:
-      "rum-collector.ns-infra.svc.cluster.local:23043": 1 # Compose 环境为 host.docker.internal:23043
+      "hq-gateway.ns-realtime.svc.cluster.local:23021": 1 # Compose 为 host.docker.internal:23021
     type: roundrobin
   plugins:
     limit-count:
@@ -135,26 +125,22 @@ sum by (kind) (rate(rum_js_errors_total{app="pc-web"}[5m]))
       key: remote_addr
 ```
 
-说明：CORS 由 rum-collector 自身返回响应头（APISIX 插件白名单当前不含 cors），APISIX 透传 `Origin`
-请求头与响应头即可；OPTIONS 预检需一并路由到同一 upstream。
+说明：CORS 由 `hq-gateway` 自身返回响应头，APISIX 透传 `Origin` 请求头与响应头；`OPTIONS` 预检一并路由到 `hq-gateway`。
 
 ## 7. 验证
 
 ```bash
-go test ./services/rum-collector/...
+go test ./services/hq-gateway/...
 npm run typecheck --workspace apps/pc-web --workspace apps/h5
 # 本地服务验证
-go run ./services/rum-collector/cmd/rum-collector &
-curl -fsS -X POST http://127.0.0.1:23043/api/v1/rum \
+curl -fsS -X POST http://127.0.0.1:23021/api/v1/rum \
   -H 'Content-Type: application/json' \
   -d '{"app":"pc-web","type":"page_load","duration_ms":1200,"path":"/"}'
-curl -fsS http://127.0.0.1:23043/metrics | grep '^rum_'
+curl -fsS http://127.0.0.1:23021/metrics | grep '^rum_'
 ```
 
-## 8. 已知边界/上线前待办
+## 8. 边界与隐私说明
 
-1. **APISIX `/api/v1/rum` 路由**与生产域名 Origin 配置由 infra/integrator 接线（§6）；
-2. `deploy/k8s/overlays/prod/kustomization.yaml` 的 `images:` 需追加
-   `ghcr.io/hqpush/rum-collector` 的不可变 release tag（本次改动范围仅 40-stateful）；
-3. RUM 指标为客户端自报，存在被刷风险：生产建议在 APISIX 层加 IP/流量限流，必要时在前端加采样；
-4. 不采集用户 ID/手机号/邮箱；`path` 仅 pathname，`message` 客户端截断 500 字符；如需更高保真再扩展字段并评审隐私。
+1. `RUM_ALLOWED_ORIGINS` 在 `HQ_PROFILE=prod` 下禁止 `*`（未配置则 fail-closed 拒绝浏览器跨域上报）；
+2. RUM 指标为客户端自报，依赖 APISIX 限流 + 服务端单 IP 令牌桶防护（`RateLimitRPS=30`, `RateLimitBurst=60`, `RateLimitMaxEntries=10000`）；
+3. 不采集用户 ID/手机号/邮箱；`path` 仅 pathname，`message` 客户端截断 500 字符。

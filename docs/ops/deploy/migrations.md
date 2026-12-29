@@ -6,7 +6,7 @@
 
 | 问题 | 处理 |
 |---|---|
-| 按文件名字典序执行或八进制解析误判（`0008`/`0009`） | 严格采用 4 位零填充命名 `0001_<slug>.sql`（如 `0001_init.sql`、`0001_alert_event_detail.sql`），`apply.sh` 强制使用 `$((10#$num))` 十进制解析并要求从 `0001` 连续递增，重复版本号/非法命名直接失败 |
+| 按文件名字典序执行或八进制解析误判（`0008`/`0009`） | 严格采用 4 位零填充命名 `0001_<slug>.sql`（如 `0001_init.sql`），`apply.sh` 强制使用 `$((10#$num))` 十进制解析并要求从 `0001` 连续递增，重复版本号/非法命名直接失败 |
 | 无锁 | PostgreSQL 每个迁移事务内 `pg_advisory_xact_lock(724501001)` + 事务内重查 `schema_migrations`，多执行器并发只会应用一次（`--no-transaction` 用会话级 `pg_advisory_lock`）；ClickHouse 用 `--status/--verify` 预检 + 单执行器（K8s Job），DDL 要求自身幂等 |
 | 无事务 | PG 默认 `psql --single-transaction`：迁移 SQL 与 `schema_migrations` 登记同事务，任一失败一起回滚；`--no-transaction` 仅用于 `CONCURRENTLY` 等（失败可能部分生效，必须人工核对） |
 | checksum/记录不一致 | 执行前预检：已应用迁移文件被修改（checksum mismatch）或 DB 有记录但仓库缺文件（drift）在 apply 前 fail-fast；旧记录 checksum 为空时自动回填；`--verify` 独立校验 |
@@ -40,8 +40,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 - 每个 PG 迁移文件在独立事务中执行；迁移文件内**不要**再写 `BEGIN;`/`COMMIT;`（`verify_migrations.py` 会报错）；
 - 迁移失败（含 checksum/漂移预检失败）不会登记 `schema_migrations`；已应用的迁移文件不可修改，修正需新增更高版本迁移；
 - `--base N` 仅登记 checksum，不执行 SQL，用于存量库纳入版本管理；
-- ClickHouse 无多语句事务：迁移文件应使用 `IF NOT EXISTS`/幂等 DDL；每条语句按 `;` 拆分经 HTTP 执行，全部成功后才登记 `schema_migrations_ck`，失败重跑需先修复已部分执行对象（建议先 `--dry-run`/在预发验证）；
-- Doris 迁移（`migrations/doris/`）不参与 `apply.sh` 自动执行（Doris 表重建/动态分区切换由运维按 `docs/ops/security/compliance-privacy.md` 在维护窗口手工执行），但 `verify_migrations.py` 会在目录存在时校验其命名规范、版本唯一连续与可执行语句非空。
+- ClickHouse 无多语句事务：迁移文件应使用 `IF NOT EXISTS`/幂等 DDL；每条语句按 `;` 拆分经 HTTP 执行，全部成功后才登记 `schema_migrations_ck`，失败重跑需先修复已部分执行对象（建议先 `--dry-run`/在预发验证）；`alert_event_detail`（90 天 TTL）已直接合入 `migrations/clickhouse/0001_init.sql`。
 
 ## 3. K8s 与 CI 接入
 
@@ -49,7 +48,7 @@ PGPASSWORD=... scripts/migrate/apply.sh --no-transaction
 - K8s Job：`deploy/k8s/30-jobs/migrate-job.yaml`（ns-infra，`backoffLimit: 0`，Secret `migrate-secrets.pg-password` 注入）。
   发版顺序：`kubectl -n ns-infra delete job migrate-pg --ignore-not-found && kubectl apply -f deploy/k8s/30-jobs/migrate-job.yaml` → 等待 complete → 再滚动业务 Deployment；失败时禁止继续发版。
   Job 名称固定，重跑前需删除旧 Job（或流水线用 `kubectl create job --from=cronjob/...` 生成唯一名）。
-- CI 静态门（已纳入 GitHub Actions）：`.github/workflows/ci.yml` 的 `migrations-and-version` 任务与 `.github/workflows/release.yml` 的 `verify-release` 任务均执行 `python3 scripts/migrate/verify_migrations.py`（校验 PG/CK/Doris 命名/唯一连续版本/遗留方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG），`ci.yml` 同时执行 `bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit`；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
+- CI 静态门（已纳入 GitHub Actions）：`.github/workflows/ci.yml` 的 `migrations-and-version` 任务与 `.github/workflows/release.yml` 的 `verify-release` 任务均执行 `python3 scripts/migrate/verify_migrations.py`（校验 PG/CK 命名/唯一连续版本/遗留方言/事务控制/CONCURRENTLY/VERSION+CHANGELOG），`ci.yml` 同时执行 `bash -n scripts/migrate/apply.sh scripts/backup/backup.sh .githooks/pre-commit`；若 Docker 可用，额外跑 `apply.sh --dry-run`/临时 PG 容器冒烟。
 
 ## 4. Online DDL / 大表变更规范
 

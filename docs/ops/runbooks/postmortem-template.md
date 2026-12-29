@@ -8,7 +8,7 @@
 
 | 字段 | 内容 |
 |---|---|
-| 事件标题 | （例：quote-push 消费阻塞导致行情推送延迟 12 分钟） |
+| 事件标题 | （例：`market-worker` 推送消费阻塞导致行情推送延迟 12 分钟） |
 | 事件编号 | INC-YYYYMMDD-NN |
 | 严重级别 | SEV-1 / SEV-2 / SEV-3（口径见 `docs/ops/runbooks/oncall.md` §2） |
 | 发生时间 | YYYY-MM-DD HH:MM（Asia/Shanghai，UTC+8） |

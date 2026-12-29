@@ -1,6 +1,6 @@
 # 供应链安全：基础镜像 digest、Trivy 扫描、SBOM 与 cosign 签名
 
-本文档覆盖全仓 **8 个生产 Dockerfile**、**14 镜像发布矩阵**、`scripts/security/` 与 GitHub Actions 供应链门禁。
+本文档覆盖全仓 **8 个生产 Dockerfile**、**11 镜像发布矩阵**、`scripts/security/` 与 GitHub Actions 供应链门禁。
 
 ## 1. 基础镜像不可变 digest pin
 
@@ -41,13 +41,13 @@ scripts/security/sbom.sh --image ghcr.io/hqpush/hq-gateway:v1.0.0-abc1234 \
   --format cyclonedx-json --output artifacts/sbom-hq-gateway.cdx.json
 ```
 
-## 3. GitHub Actions 流水线与 14 镜像矩阵
+## 3. GitHub Actions 流水线与 11 镜像矩阵
 
 - **CI（`.github/workflows/ci.yml`）**：`security` 作业阻断审计（`govulncheck` / `npm audit` / `pip-audit` / `osv-scanner`）；`supply-chain` 作业执行 `verify-pins.sh` 硬门禁、Trivy 扫描（`CRITICAL` 阻断）与仓库 CycloneDX SBOM 上传。
 - **Dependabot（`.github/dependabot.yml`）**：定期更新 `gomod`、`maven`（`rule-core` / `biz-service` / `flink`）、`pip`、`npm`、`docker`（`/deploy/docker` 等目录）与 `github-actions`。
-- **Release（`.github/workflows/release.yml`）**：构建并推送 **14 个不可变镜像**：
-  - 10 个核心服务镜像：`hq-gateway`、`quote-push`、`notify`、`ws-gateway`、`ingest-worker`、`outbox-publisher`、`ai-query`、`web`、`biz-service`、`flink-jobs`
-  - 4 个平台与工具镜像：`rum-collector`、`db-backup`、`db-migrate`、`status-page`
+- **Release（`.github/workflows/release.yml`）**：构建并推送 **11 个不可变镜像**：
+  - 8 个核心服务镜像：`hq-gateway`、`market-worker`、`notify`、`ws-gateway`、`ai-query`、`web`、`biz-service`、`flink-jobs`
+  - 3 个平台与工具镜像：`db-backup`、`db-migrate`、`status-page`
   推送后逐镜像执行 Trivy 扫描（`CRITICAL` 阻断）、Syft CycloneDX SBOM 上传与 cosign keyless OIDC 签名和 attestation。
 
 ## 4. 验证签名与自检

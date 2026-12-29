@@ -18,7 +18,7 @@
 
 - 事务内按依赖顺序清理业务数据（`open_usage_log`、`outbox_event`、`radar_trigger_log`、`strategy_radar`、`alert_rule`、`watch_group_item`、`watch_group`、`user_webhook_endpoint`、`api_developer_config`、`user_vip`、`"user"`）。
 - `afterCommit` 吊销身份：删除 Redis `refresh:{uid}`、写入 `auth:deleted:{uid}` 墓碑（TTL=2h）并清除 `user_vip:{uid}` 缓存。
-- 跨服务持久重试：通过 Outbox `USER_DATA_DELETE` 事件由 `outbox-publisher` 投递至 `notify` 清理 `notify_send_log` 与 `alert_record`（支持重试与死信）。
+- 跨服务持久重试：通过 Outbox `USER_DATA_DELETE` 事件由 `notify`（内置 Outbox relay，`NOTIFY_OUTBOX_*`）投递清理 `notify_send_log` 与 `alert_record`（支持重试与死信）。
 - 保留例外：`admin_audit_log` 作为管理员操作审计按合规要求留存。
 - 可用性开关：`HQ_PRIVACY_NOTIFY_REQUIRED` 在 `prod` 默认为 `true`（避免半删除）。
 
@@ -42,11 +42,11 @@
 |---|---|---|---|
 | `alert_record` | PostgreSQL `18` | `biz-service` `RetentionScheduler` 定时分批清理 + `notify` `ExpireStale` 与终态行（`ACKED`/`EXPIRED`）清理 | `72h` |
 | `notify_send_log` | PostgreSQL `18` | `notify` 定时分批清理（`NOTIFY_SEND_LOG_RETENTION`） | `90 天` |
-| `outbox_event`（`PUBLISHED`） | PostgreSQL `18` | `outbox-publisher` 定时清理（`OUTBOX_PUB_RETENTION`） | `7 天` |
+| `outbox_event`（`PUBLISHED`） | PostgreSQL `18` | `notify` 内置 Outbox relay 定时清理（`NOTIFY_OUTBOX_RETENTION`） | `7 天` |
 | `tick_local` | ClickHouse `26.8` | 建表 `TTL + INTERVAL 12 MONTH` | `12 个月` |
-| `alert_event_detail` | Doris | `migrations/doris/0001_alert_event_detail.sql` 按天动态分区（`start=-90`）自动淘汰 | `90 天` |
+| `alert_event_detail` | ClickHouse `26.8` | `migrations/clickhouse/0001_init.sql` 建表 `TTL toDateTime(trigger_at) + INTERVAL 90 DAY DELETE` | `90 天` |
 
-辅助维护 SQL：[docs/ops/sql/alert_record_cleanup.sql](../sql/alert_record_cleanup.sql)、[docs/ops/sql/doris_alert_event_detail_ttl.sql](../sql/doris_alert_event_detail_ttl.sql)。
+辅助维护 SQL：[docs/ops/sql/alert_record_cleanup.sql](../sql/alert_record_cleanup.sql)。
 
 ## 7. `app_secret` 密文保护
 

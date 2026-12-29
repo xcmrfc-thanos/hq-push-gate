@@ -25,11 +25,11 @@ securityContext:
 
 | 工作负载 | 命名空间 | 运行 UID | 可写临时目录 |
 |---|---|---|---|
-| `hq-gateway` / `quote-push` | `ns-realtime` | `10001` | `/tmp` emptyDir |
-| `ws-gateway` / `notify` | `ns-push` | `10001` | `/tmp` emptyDir |
+| `hq-gateway`（含内置 RUM） / `market-worker` | `ns-realtime` | `10001` | `/tmp` emptyDir |
+| `ws-gateway` / `notify`（含内置 Outbox） | `ns-push` | `10001` | `/tmp` emptyDir |
 | `biz-service` | `ns-query` | `10001`（`-XX:MaxRAMPercentage=65.0`，上限 `1536Mi`） | `/tmp` emptyDir |
 | `ai-query` | `ns-ai` | `10001`（`PYTHONDONTWRITEBYTECODE=1`，HPA `2..8`，上限 `512Mi`） | `/tmp` emptyDir |
-| `ingest-worker` / `outbox-publisher` | `ns-offline` | `10001` | `/tmp` emptyDir |
+| `30-jobs` 离线 CronJob（`sync-symbol-meta` / `kline-reconcile` / `compute-daily-indicators` / `sync-announcements` / `compute-daily-scores`） | `ns-offline` | `10001` | `/tmp` emptyDir |
 | `web` | `ns-web` | `10001` | `/data`、`/config`、`/tmp` emptyDir |
 
 全部 Deployment 统一配置 `revisionHistoryLimit: 5`、`progressDeadlineSeconds: 300`、`minReadySeconds: 5` 与 `imagePullPolicy: IfNotPresent`。

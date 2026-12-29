@@ -13,9 +13,9 @@
 | 多副本限流 | `limit-count.policy: redis`（`redis_host: redis`） | `redis_host: redis-hq-master.ns-infra.svc` | Redis 共享计数，`allow_degradation: true` 保证短暂故障时降级放行 |
 | 保留边界 | `/api/v1/admin/*` 与 `/internal/*`（除 `/internal/hooks/*`）显式 403 | 同步保留 | 仅暴露规范路径，不包含历史短路径或旧票据路径 |
 
-## 2. 路由矩阵（与 `apisix.yaml` 及 `50-edge/routes/` 严格一致，共 18 条同步路由）
+## 2. 路由矩阵（与 `apisix.yaml` 及 `50-edge/routes/` 严格一致，共 17 条同步路由）
 
-> 由 `python3 scripts/security/check-apisix-sync.py` 强制校验（`18 routes, 8 upstreams, 0 passive 429, 0 forbidden paths`）。
+> 由 `python3 scripts/security/check-apisix-sync.py` 强制校验（`17 routes, 8 upstreams, 0 passive 429, 0 forbidden paths`）。
 
 | 路径 | 上游 | 鉴权 | 重试 |
 |---|---|---|---|
@@ -24,10 +24,9 @@
 | `POST /api/v1/auth/logout` | `biz-service-noretry` | JWT（`jwt-limit-20`） | 0 |
 | `/api/v1/admin`、`/api/v1/admin/*` | `blackhole` | 公网 403 | — |
 | `/open/v1/*` | `biz-service-noretry` | AK/SK 防重放（120/min/IP） | 0 |
-| `/api/v1/ai/scores/*` | `ai-query` | JWT（120/min/IP） | 0 |
+| `/api/v1/scores/*` | `ai-query` | JWT（120/min/IP，统一提供 `GET /{market}/{symbol}` 与 `POST /batch`） | 0 |
 | `/api/v1/ai/*` | `ai-query` | JWT + 注入可信 `X-User-Id`（30/min/IP） | 0 |
-| `/api/v1/rum` | `rum-collector` | 匿名（120/min/IP） | 1 |
-| `/api/v1/scores/*` | `biz-service` | JWT（`limit-120`） | 1 |
+| `/api/v1/rum` | `hq-gateway` | 匿名（120/min/IP） | 1 |
 | `/api/*` | `biz-service` | JWT（`jwt-limit-120`） | 1 |
 | `/ws` | `ws-gateway` | `ws-gateway` 校验（`limit-conn: 100`、`limit-req: 5`；`tk_` 票据优先，兼容 JWT） | 0 |
 | `/internal/hooks/*` | `notify` | 服务商签名校验（60/min/IP） | 0 |
@@ -68,7 +67,7 @@ kubectl kustomize deploy/k8s/50-edge >/dev/null && echo kustomize-ok
 
 1. **WS 网关超时**：standalone 与 K8s `ws-gateway` upstream 的 `read/send=3600s`，大于 `WS_GATEWAY_PING_INTERVAL=30s` 与 `READ_TIMEOUT=90s`。
 2. **`HQ_TRUSTED_PROXIES`**：`deploy/k8s/20-workloads/ns-ai.yaml` 基础默认 `127.0.0.1,::1`；`overlays/staging` 与 `overlays/prod` 通过 `patch-ai-trusted-proxies.yaml` 覆盖为真实集群 Pod CIDR + loopback，禁止使用 `0.0.0.0/0`。
-3. **RUM 匿名上报**：精确路径 `/api/v1/rum` 透传 `OPTIONS` 预检由 `rum-collector` 返回 CORS 头；`RUM_ALLOWED_ORIGINS` 生产禁止 `*`。
+3. **RUM 匿名上报**：精确路径 `/api/v1/rum` 透传 `OPTIONS` 预检由 `hq-gateway` 返回 CORS 头；`RUM_ALLOWED_ORIGINS` 生产禁止 `*`（fail-closed）。
 4. **节点 `nofile`/`sysctl`**：详见 [ws-capacity.md](../deploy/ws-capacity.md)。
 
 ## 6. 回滚

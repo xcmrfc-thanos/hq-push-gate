@@ -7,7 +7,7 @@
 | 工作流 | 文件 | 触发 | 职责 |
 |---|---|---|---|
 | CI | `.github/workflows/ci.yml` | push `master` / Pull Request | `go`（gofmt / `go mod tidy` / vet / race test）、`java`（先构建安装 `services/rule-core`，再测试 `biz-service` 与 `flink`）、`python`（pip-audit / pytest / ruff）、`web`（npm ci / check / typecheck / test / build）、`proto`（buf lint）、`migrations-and-version`（迁移与链接/门禁脚本校验）、`manifests`（K8s 加固检查与 kustomize 渲染）、`security`（漏洞审计）、`supply-chain`（基础镜像 digest 校验 + Trivy 扫描 + CycloneDX SBOM） |
-| Release | `.github/workflows/release.yml` | Tag `v<major>.<minor>.<patch>*` / 手动 `workflow_dispatch` | `verify-release` 校验 `VERSION`/Tag/`CHANGELOG`/迁移/基础镜像 digest → `build-images` 构建并推送 **14 个不可变镜像**到 GHCR → Trivy 镜像扫描 / CycloneDX SBOM / cosign 签名与 attestation → `create-release` 创建 GitHub Release |
+| Release | `.github/workflows/release.yml` | Tag `v<major>.<minor>.<patch>*` / 手动 `workflow_dispatch` | `verify-release` 校验 `VERSION`/Tag/`CHANGELOG`/迁移/基础镜像 digest → `build-images` 构建并推送 **11 个不可变镜像**到 GHCR → Trivy 镜像扫描 / CycloneDX SBOM / cosign 签名与 attestation → `create-release` 创建 GitHub Release |
 
 `workflow_dispatch` 提供布尔输入 `push_images`（默认 `false`）：为 `false` 时仅执行校验与全量镜像构建验证，不登录 GHCR、不推送镜像、不执行签名步骤，也不创建 Release。
 
@@ -44,9 +44,9 @@
 
 1. 确认根 [VERSION](../../../VERSION) 为 `1.0.0` 且 [CHANGELOG.md](../../../CHANGELOG.md) 包含对应 `## [1.0.0]` 段落，提交后打 Tag：`git tag -a v1.0.0 -m "release v1.0.0" && git push origin v1.0.0`（或先 `workflow_dispatch` 且 `push_images=false` 预演）。
 2. `verify-release` 输出 `version` 与不可变 `release_tag`（`v<semver>-<short-sha>`）。
-3. `build-images` 矩阵构建 **14 个镜像**：
-   - 10 个核心业务与计算镜像：`hq-gateway`、`quote-push`、`notify`、`ws-gateway`、`ingest-worker`、`outbox-publisher`、`ai-query`、`web`、`biz-service`、`flink-jobs`
-   - 4 个平台与运维镜像：`rum-collector`、`db-backup`、`db-migrate`、`status-page`
+3. `build-images` 矩阵构建 **11 个镜像**：
+   - 8 个核心业务与计算镜像：`hq-gateway`、`market-worker`、`notify`、`ws-gateway`、`ai-query`、`web`、`biz-service`、`flink-jobs`
+   - 3 个平台与运维镜像：`db-backup`、`db-migrate`、`status-page`
    其中 `biz-service` 与 `flink-jobs` 在打包前先执行 Java `21` `mvn -DskipTests package`（依赖 `services/rule-core`）。
 4. Tag 触发或 `push_images=true` 时推送 `ghcr.io/<owner>/<image>:v<semver>-<short-sha>` 与 `v<semver>`（owner 自动小写，禁用 `latest`）。
 5. 推送后逐镜像执行 Trivy 扫描（`CRITICAL` 阻断）、Syft CycloneDX SBOM 上传与 cosign 签名/attestation。
