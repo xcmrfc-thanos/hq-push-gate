@@ -15,10 +15,9 @@ import java.util.Objects;
 
 /**
  * Protobuf {@link TypeSerializer}：直接基于 {@link Message#toByteArray()} 与
- * {@link Parser#parseFrom(byte[])}，避免 Flink 回退到 Kryo 反射序列化 protobuf 消息。
+ * {@link Parser#parseFrom(byte[])}，避免 Flink 回退到 Kryo 反射序列化 Protobuf 消息。
  *
- * <p>Parser 匿名类不可 Java 序列化，运行期按消息类静态 getDefaultInstance() 懒重建（同
- * {@link ProtoDeserializer} 的 B18 修复口径）。</p>
+ * <p>运行期通过 {@link ProtoParserCache} 享元复用不可序列化的 {@link Parser} 与默认实例。</p>
  */
 public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
 
@@ -36,7 +35,7 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         this.parser = parser;
     }
 
-    /** 构造使用本序列化器的 TypeInformation（fromSource/returns/MapStateDescriptor 显式注册）。 */
+    /** 构造使用本序列化器的 TypeInformation（用于 Source、算子 returns 与状态描述符显式注册）。 */
     public static <T extends Message> TypeInformation<T> typeInformation(Class<T> type) {
         return new ProtoTypeInformation<>(type);
     }
@@ -44,20 +43,8 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
     private Parser<T> parser() {
         Parser<T> p = this.parser;
         if (p == null) {
-            synchronized (this) {
-                p = this.parser;
-                if (p == null) {
-                    try {
-                        @SuppressWarnings("unchecked")
-                        T inst = (T) type.getMethod("getDefaultInstance").invoke(null);
-                        @SuppressWarnings("unchecked")
-                        Parser<T> parsed = (Parser<T>) inst.getParserForType();
-                        this.parser = p = parsed;
-                    } catch (ReflectiveOperationException e) {
-                        throw new IllegalStateException("cannot obtain parser for " + type.getName(), e);
-                    }
-                }
-            }
+            p = ProtoParserCache.parser(type);
+            this.parser = p;
         }
         return p;
     }
@@ -72,19 +59,9 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         return new ProtoTypeSerializer<>(type);
     }
 
-    private T defaultInstance() {
-        try {
-            @SuppressWarnings("unchecked")
-            T inst = (T) type.getMethod("getDefaultInstance").invoke(null);
-            return inst;
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("cannot obtain default instance for " + type.getName(), e);
-        }
-    }
-
     @Override
     public T createInstance() {
-        return defaultInstance();
+        return ProtoParserCache.defaultInstance(type);
     }
 
     @Override
@@ -168,7 +145,7 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         return type.hashCode();
     }
 
-    /** Checkpoint 序列化器兼容性快照：仅按 protobuf 消息类型判定兼容。 */
+    /** Checkpoint 序列化器兼容性快照：仅按 Protobuf 消息类型判定兼容。 */
     public static final class ProtoTypeSerializerSnapshot<T extends Message>
             implements TypeSerializerSnapshot<T> {
 
@@ -221,7 +198,8 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         public TypeSerializerSchemaCompatibility<T> resolveSchemaCompatibility(
                 TypeSerializerSnapshot<T> oldSerializerSnapshot) {
             if (oldSerializerSnapshot instanceof ProtoTypeSerializerSnapshot) {
-                ProtoTypeSerializerSnapshot<?> old = (ProtoTypeSerializerSnapshot<?>) oldSerializerSnapshot;
+                ProtoTypeSerializerSnapshot<?> old =
+                        (ProtoTypeSerializerSnapshot<?>) oldSerializerSnapshot;
                 if (Objects.equals(typeName, old.typeName) && Objects.equals(type, old.type)) {
                     return TypeSerializerSchemaCompatibility.compatibleAsIs();
                 }
@@ -247,7 +225,7 @@ public class ProtoTypeSerializer<T extends Message> extends TypeSerializer<T> {
         }
     }
 
-    /** 自定义 TypeInformation：确保 TypeExtractor/状态描述符落地到 ProtoTypeSerializer。 */
+    /** 自定义 TypeInformation：确保 TypeExtractor 与状态描述符落地到 {@link ProtoTypeSerializer}。 */
     public static final class ProtoTypeInformation<T extends Message> extends TypeInformation<T> {
 
         private static final long serialVersionUID = 1L;

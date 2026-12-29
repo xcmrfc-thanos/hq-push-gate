@@ -8,8 +8,13 @@ import org.apache.kafka.common.header.Header;
 import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 
-/** Kafka protobuf edge serializer：写 key/value，并把消息 trace_id 写回 x-trace-id 与 traceparent header。 */
+/**
+ * Kafka Protobuf 记录序列化器：写出 key/value，并将消息 {@code trace_id} 以标准 W3C
+ * {@code traceparent} header 向下游传播（参见 {@code docs/architecture/07-adr.md}）。
+ */
 public class ProtoKafkaRecordSerializer<T extends Message> implements KafkaRecordSerializationSchema<T> {
+
+    private static final long serialVersionUID = 1L;
 
     @FunctionalInterface
     public interface KeyFn<T> extends Serializable {

@@ -12,24 +12,32 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** Kafka protobuf 值反序列化（坏消息返回 null 跳过；tick/规则可由重放与对账兜底）。
+/**
+ * Kafka Protobuf 值反序列化器（畸形消息记录告警并跳过；tombstone 安全忽略）。
  *
- * 序列化注意（B18 联调实测修复）：protobuf 的 Parser 匿名类（Xxx$1）不可 Java 序列化，
- * 而 Flink 会把 DeserializationSchema 整体序列化进作业图——parser 必须 transient，
- * 运行时按消息类型的静态 PARSER 字段懒加载重建。 */
-public class ProtoDeserializer<T extends Message> implements DeserializationSchema<T>, KafkaRecordDeserializationSchema<T> {
+ * <p>Protobuf {@code Parser} 不可 Java 序列化，运行期通过 {@link ProtoParserCache} 懒加载复用；
+ * 消费记录时仅提取 W3C {@code traceparent} 头并写入消息 {@code trace_id} 字段。</p>
+ */
+public class ProtoDeserializer<T extends Message>
+        implements DeserializationSchema<T>, KafkaRecordDeserializationSchema<T> {
 
+    private static final long serialVersionUID = 1L;
     private static final Logger LOG = LoggerFactory.getLogger(ProtoDeserializer.class);
-    /** 解析失败的畸形消息累计计数（可观测指标，tombstone 不计入）。 */
+    /** 解析失败的畸形消息累计计数（tombstone 不计入）。 */
     private static final AtomicLong MALFORMED_MESSAGES = new AtomicLong();
 
     private final Class<T> type;
     private transient volatile Parser<T> parser;
 
+    public ProtoDeserializer(Class<T> type) {
+        this.type = Objects.requireNonNull(type, "type");
+    }
+
     public ProtoDeserializer(Parser<T> parser, Class<T> type) {
-        this.type = type;
+        this.type = Objects.requireNonNull(type, "type");
         this.parser = parser;
     }
 
@@ -41,22 +49,8 @@ public class ProtoDeserializer<T extends Message> implements DeserializationSche
     private Parser<T> parser() {
         Parser<T> p = this.parser;
         if (p == null) {
-            synchronized (this) {
-                p = this.parser;
-                if (p == null) {
-                    try {
-                        // 新 protoc 生成的消息类没有静态 PARSER 字段；getDefaultInstance()
-                        // 是 protobuf 保证存在的 public static，getParserForType() 走 Message 接口。
-                        @SuppressWarnings("unchecked")
-                        T inst = (T) type.getMethod("getDefaultInstance").invoke(null);
-                        @SuppressWarnings("unchecked")
-                        Parser<T> parsed = (Parser<T>) inst.getParserForType();
-                        this.parser = p = parsed;
-                    } catch (ReflectiveOperationException e) {
-                        throw new IllegalStateException("cannot obtain parser for " + type.getName(), e);
-                    }
-                }
-            }
+            p = ProtoParserCache.parser(type);
+            this.parser = p;
         }
         return p;
     }
@@ -64,27 +58,28 @@ public class ProtoDeserializer<T extends Message> implements DeserializationSche
     @Override
     public T deserialize(byte[] message) throws IOException {
         if (message == null) {
-            return null; // tombstone：安全跳过，不抛 NPE，也不计为畸形消息
+            return null;
         }
         try {
             return parser().parseFrom(message);
         } catch (InvalidProtocolBufferException e) {
             long count = MALFORMED_MESSAGES.incrementAndGet();
-            LOG.warn("malformed protobuf {} message skipped, totalMalformed={}", type.getName(), count, e);
+            LOG.warn("malformed protobuf {} message skipped, totalMalformed={}",
+                    type.getName(), count, e);
             return null;
         }
     }
 
-    /** 解析失败（畸形 protobuf）的累计计数，供测试与监控使用。 */
+    /** 解析失败（畸形 Protobuf）的累计计数，供测试与监控使用。 */
     public static long malformedMessageCount() {
         return MALFORMED_MESSAGES.get();
     }
 
-    /** Kafka record 入口：解析 value 并把 headers 里的 trace_id（x-trace-id / traceparent）写入消息字段。 */
+    /** Kafka record 入口：解析 value 并把 W3C {@code traceparent} 中的 trace-id 写入消息字段。 */
     @Override
     public void deserialize(ConsumerRecord<byte[], byte[]> record, Collector<T> out) throws IOException {
         if (record == null || record.value() == null) {
-            return; // tombstone：Kafka compacted topic 删除标记，安全跳过不抛 NPE
+            return;
         }
         T msg = deserialize(record.value());
         if (msg == null) {
@@ -99,7 +94,6 @@ public class ProtoDeserializer<T extends Message> implements DeserializationSche
 
     @Override
     public TypeInformation<T> getProducedType() {
-        // 必须走 ProtoTypeSerializer，避免 TypeExtractor 对 protobuf 消息回退 Kryo（Java 21 兼容风险）
         return ProtoTypeSerializer.typeInformation(type);
     }
 

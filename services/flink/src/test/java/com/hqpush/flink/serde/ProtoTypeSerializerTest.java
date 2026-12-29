@@ -12,9 +12,10 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** ProtoTypeSerializer 序列化与快照兼容性（Flink 2.x 新 resolveSchemaCompatibility 签名）单测。 */
+/** {@link ProtoTypeSerializer} 序列化与 Flink 2.3.1 快照兼容性单测。 */
 class ProtoTypeSerializerTest {
 
     private static Tick tick() {
@@ -23,7 +24,7 @@ class ProtoTypeSerializerTest {
                 .setSymbol("600519")
                 .setTimestampMs(1788505081000L)
                 .setLastPrice(10.5)
-                .setTraceId("trace-1")
+                .setTraceId("0123456789abcdef0123456789abcdef")
                 .build();
     }
 
@@ -36,6 +37,7 @@ class ProtoTypeSerializerTest {
         assertEquals(tick(), restored);
         assertTrue(serializer.isImmutableType());
         assertEquals(serializer, serializer.duplicate());
+        assertSame(Tick.getDefaultInstance(), serializer.createInstance());
     }
 
     @Test

@@ -10,41 +10,40 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Locale;
 
-/** Kafka trace 头读取/生成：兼容自研 x-trace-id 与 W3C traceparent（ADR-045）。 */
+/**
+ * Kafka 链路追踪头编解码器：严格遵循 W3C {@code traceparent} 规范（参见
+ * {@code docs/architecture/07-adr.md} 与 {@code docs/ops/observability/logging-json.md}）。
+ *
+ * <p>拒绝非法格式、非十六进制字符以及全零 trace-id / parent-id，不输出也不回退旧式自定义头。</p>
+ */
 public final class TraceHeaders {
 
-    public static final String X_TRACE_ID = "x-trace-id";
     public static final String TRACEPARENT = "traceparent";
+
+    private static final String ZERO_TRACE_ID = "00000000000000000000000000000000";
+    private static final String ZERO_SPAN_ID = "0000000000000000";
     private static final SecureRandom RNG = new SecureRandom();
 
-    private TraceHeaders() {}
+    private TraceHeaders() {
+    }
 
-    /** 从 Kafka headers 提取 trace_id：优先 x-trace-id，其次 W3C traceparent 的 trace-id 段。 */
+    /** 从 Kafka headers 提取合法 W3C {@code traceparent} 的 32 位小写十六进制 trace-id。 */
     public static String extract(Headers headers) {
         if (headers == null) {
             return "";
         }
         for (Header h : headers) {
-            if (h.key() != null && h.key().equalsIgnoreCase(X_TRACE_ID) && h.value() != null) {
-                String v = new String(h.value(), StandardCharsets.UTF_8).trim();
-                if (!v.isEmpty()) {
-                    return v;
-                }
-            }
-        }
-        for (Header h : headers) {
             if (h.key() != null && h.key().equalsIgnoreCase(TRACEPARENT) && h.value() != null) {
-                String v = new String(h.value(), StandardCharsets.UTF_8).trim();
-                String[] parts = v.split("-");
-                if (parts.length == 4 && parts[1].length() == 32 && parts[1].matches("[0-9a-fA-F]{32}")) {
-                    return parts[1].toLowerCase(Locale.ROOT);
+                String traceId = parseTraceparent(new String(h.value(), StandardCharsets.UTF_8));
+                if (!traceId.isEmpty()) {
+                    return traceId;
                 }
             }
         }
         return "";
     }
 
-    /** 读取 protobuf 消息的 trace_id 字段（字段不存在/为空返回空串）。 */
+    /** 读取 Protobuf 消息的 {@code trace_id} 字段（字段不存在或为空时返回空串）。 */
     public static String messageTraceId(Message msg) {
         Descriptors.FieldDescriptor fd = msg.getDescriptorForType().findFieldByName("trace_id");
         if (fd == null) {
@@ -54,10 +53,11 @@ public final class TraceHeaders {
         return v == null ? "" : String.valueOf(v).trim();
     }
 
-    /** 将 trace_id 写入 protobuf 消息（通过 toBuilder + FieldDescriptor，不改生成类）。 */
+    /** 将校验后的 32 位小写十六进制 {@code trace_id} 写入 Protobuf 消息。 */
     @SuppressWarnings("unchecked")
     public static <T extends Message> T attachTrace(T msg, String traceId) {
-        if (traceId == null || traceId.isEmpty()) {
+        String sanitized = sanitizeTraceId(traceId);
+        if (sanitized.isEmpty()) {
             return msg;
         }
         Descriptors.FieldDescriptor fd = msg.getDescriptorForType().findFieldByName("trace_id");
@@ -65,46 +65,125 @@ public final class TraceHeaders {
             return msg;
         }
         Message.Builder b = msg.toBuilder();
-        b.setField(fd, traceId);
+        b.setField(fd, sanitized);
         return (T) b.build();
     }
 
-    /** 输出 Kafka headers：同时携带 x-trace-id 与 W3C traceparent（32 位 trace-id）。 */
+    /**
+     * 构造仅包含标准 W3C {@code traceparent} 的 Kafka headers。
+     *
+     * <p>若输入为空、含非十六进制字符、超长或全零，则返回空 headers，不发出非法头。</p>
+     */
     public static Headers toHeaders(String traceId) {
         RecordHeaders headers = new RecordHeaders();
-        if (traceId == null || traceId.isBlank()) {
+        String tpTrace = sanitizeTraceId(traceId);
+        if (tpTrace.isEmpty()) {
             return headers;
         }
-        String id = traceId.trim();
-        headers.add(X_TRACE_ID, id.getBytes(StandardCharsets.UTF_8));
-        String tpTrace = normalizeTraceId(id);
-        byte[] span = new byte[8];
-        RNG.nextBytes(span);
-        StringBuilder spanHex = new StringBuilder(16);
-        for (byte b : span) {
-            spanHex.append(String.format("%02x", b));
-        }
         headers.add(TRACEPARENT,
-                ("00-" + tpTrace + "-" + spanHex + "-01").getBytes(StandardCharsets.UTF_8));
+                ("00-" + tpTrace + "-" + randomSpanId() + "-01").getBytes(StandardCharsets.UTF_8));
         return headers;
     }
 
-    /** 归一化为 32 位小写 hex trace-id（W3C traceparent 要求）：过滤非 hex、左侧补零。 */
-    static String normalizeTraceId(String id) {
-        StringBuilder hex = new StringBuilder(32);
-        for (int i = 0; i < id.length() && hex.length() < 32; i++) {
-            char c = id.charAt(i);
-            if (Character.digit(c, 16) >= 0) {
-                hex.append(Character.toLowerCase(c));
-            }
+    /** 从 Protobuf 消息提取 {@code trace_id} 并编码为标准 W3C {@code traceparent} headers。 */
+    public static Headers fromMessage(Message msg) {
+        return toHeaders(messageTraceId(msg));
+    }
+
+    /**
+     * 校验并归一化 trace-id 为 32 位小写十六进制字符串：
+     * 仅接受 1~32 位纯十六进制且非全零输入，其余（非 hex、超长、全零）一律拒绝返回空串。
+     */
+    static String sanitizeTraceId(String id) {
+        if (id == null || id.isBlank()) {
+            return "";
         }
-        while (hex.length() < 32) {
-            hex.insert(0, '0');
+        String trimmed = id.trim();
+        int len = trimmed.length();
+        if (len > 32) {
+            return "";
+        }
+        StringBuilder hex = new StringBuilder(32);
+        boolean nonZero = false;
+        for (int i = 0; i < len; i++) {
+            char c = trimmed.charAt(i);
+            int d = Character.digit(c, 16);
+            if (d < 0) {
+                return "";
+            }
+            if (d != 0) {
+                nonZero = true;
+            }
+            hex.append(Character.toLowerCase(c));
+        }
+        if (!nonZero) {
+            return "";
+        }
+        if (hex.length() < 32) {
+            return "0".repeat(32 - hex.length()) + hex;
         }
         return hex.toString();
     }
 
-    public static Headers fromMessage(Message msg) {
-        return toHeaders(messageTraceId(msg));
+    private static String parseTraceparent(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String[] parts = raw.trim().split("-");
+        if (parts.length != 4) {
+            return "";
+        }
+        if (!isHexOfLength(parts[0], 2) || "ff".equalsIgnoreCase(parts[0])) {
+            return "";
+        }
+        if (!isHexOfLength(parts[1], 32)) {
+            return "";
+        }
+        String traceId = parts[1].toLowerCase(Locale.ROOT);
+        if (ZERO_TRACE_ID.equals(traceId)) {
+            return "";
+        }
+        if (!isHexOfLength(parts[2], 16)) {
+            return "";
+        }
+        if (ZERO_SPAN_ID.equals(parts[2].toLowerCase(Locale.ROOT))) {
+            return "";
+        }
+        if (!isHexOfLength(parts[3], 2)) {
+            return "";
+        }
+        return traceId;
+    }
+
+    private static boolean isHexOfLength(String s, int expectedLen) {
+        if (s == null || s.length() != expectedLen) {
+            return false;
+        }
+        for (int i = 0; i < expectedLen; i++) {
+            if (Character.digit(s.charAt(i), 16) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String randomSpanId() {
+        byte[] span = new byte[8];
+        RNG.nextBytes(span);
+        boolean allZero = true;
+        for (byte b : span) {
+            if (b != 0) {
+                allZero = false;
+                break;
+            }
+        }
+        if (allZero) {
+            span[7] = 1;
+        }
+        StringBuilder hex = new StringBuilder(16);
+        for (byte b : span) {
+            hex.append(String.format("%02x", b));
+        }
+        return hex.toString();
     }
 }

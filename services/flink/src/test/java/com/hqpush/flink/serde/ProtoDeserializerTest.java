@@ -12,9 +12,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** ProtoDeserializer tombstone 防护、畸形消息计数与显式 TypeInformation 回归测试。 */
+/** {@link ProtoDeserializer} tombstone 防护、畸形消息计数与 {@link ProtoParserCache} 复用单测。 */
 class ProtoDeserializerTest {
 
     private static final class ListCollector<T> implements Collector<T> {
@@ -32,7 +33,7 @@ class ProtoDeserializerTest {
 
     @Test
     void tombstoneNullValueIsSafelySkipped() throws Exception {
-        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.parser(), Tick.class);
+        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.class);
         long before = ProtoDeserializer.malformedMessageCount();
 
         ConsumerRecord<byte[], byte[]> record = new ConsumerRecord<>("tick_raw", 0, 0L, null, null);
@@ -47,7 +48,7 @@ class ProtoDeserializerTest {
 
     @Test
     void malformedMessageLogsWarnsAndIncrementsCounter() throws Exception {
-        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.parser(), Tick.class);
+        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.class);
         long before = ProtoDeserializer.malformedMessageCount();
 
         byte[] malformed = new byte[]{(byte) 0x0F}; // wire type 7 非法
@@ -61,10 +62,12 @@ class ProtoDeserializerTest {
     }
 
     @Test
-    void producedTypeUsesProtoTypeSerializerNotKryoFallback() {
-        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.parser(), Tick.class);
+    void producedTypeUsesProtoTypeSerializerAndSharesFlyweightParser() {
+        ProtoDeserializer<Tick> deserializer = new ProtoDeserializer<>(Tick.class);
         assertTrue(deserializer.getProducedType() instanceof ProtoTypeSerializer.ProtoTypeInformation);
         assertFalse(deserializer.getProducedType().toString().startsWith("GenericTypeInfo"));
         assertNotNull(deserializer.getProducedType().createSerializer(null));
+        assertSame(ProtoParserCache.parser(Tick.class), ProtoParserCache.parser(Tick.class));
+        assertSame(Tick.getDefaultInstance(), ProtoParserCache.defaultInstance(Tick.class));
     }
 }
