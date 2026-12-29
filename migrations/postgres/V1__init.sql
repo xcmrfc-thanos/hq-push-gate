@@ -1,5 +1,5 @@
 -- hq-push-gate 业务库全量基线初始化（PostgreSQL 18，UTF-8，100% 幂等）
--- 契约来源：docs/architecture/04-数据模型与接口契约.md / docs/architecture/03-架构决策记录-ADR.md
+-- 契约来源：docs/architecture/03-data-and-contracts.md
 -- 涵盖 17 张业务表与全局补拉游标序列 alert_record_cursor_seq：
 --   JSONB 存结构化条件/载荷与静默时段配置，TIMESTAMPTZ 统一带时区时间；
 --   主键与引用列统一 UUID DEFAULT uuidv7()；cursor_id 为 BIGINT 单调补拉游标。
@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS symbol_meta (
   board           VARCHAR(64)      NULL,
   list_date       DATE             NULL,
   status          SMALLINT         NOT NULL DEFAULT 1,
-  is_st           SMALLINT         NOT NULL DEFAULT 0,
+  is_st           BOOLEAN          NOT NULL DEFAULT FALSE,
   market_board    VARCHAR(16)      NULL,
   industry        VARCHAR(64)      NULL,
   concepts        TEXT             NULL,
@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS user_vip (
   expire_time      TIMESTAMPTZ NULL,
   h5_max_sub       INT         NOT NULL DEFAULT 5,
   api_max_sub      INT         NOT NULL DEFAULT 20,
-  allow_sms        SMALLINT    NOT NULL DEFAULT 0,
+  allow_sms        BOOLEAN     NOT NULL DEFAULT FALSE,
   channel_default  VARCHAR(8)  NOT NULL DEFAULT 'email',
   quiet_hours_json JSONB       NULL,
   daily_push_limit INTEGER     NOT NULL DEFAULT 0,
@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS api_developer_config (
   access_key             VARCHAR(64)  NOT NULL UNIQUE,
   app_secret             VARCHAR(512) NOT NULL,
   push_mode              VARCHAR(8)   NOT NULL DEFAULT 'ws',
-  push_subscribe_changed SMALLINT     NOT NULL DEFAULT 0,
+  push_subscribe_changed BOOLEAN      NOT NULL DEFAULT FALSE,
   created_at             TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS llm_provider (
   base_url    VARCHAR(256) NOT NULL,
   api_key_enc VARCHAR(512) NOT NULL,
   extra       VARCHAR(512) NULL,
-  enabled     SMALLINT     NOT NULL DEFAULT 1,
+  enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
   created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS llm_model (
   model_type  VARCHAR(16)  NOT NULL,
   weight      INT          NOT NULL DEFAULT 1,
   max_tokens  INT          NOT NULL DEFAULT 2048,
-  enabled     SMALLINT     NOT NULL DEFAULT 1,
+  enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
   created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   UNIQUE (provider_id, model_id)
@@ -232,7 +232,7 @@ CREATE TABLE IF NOT EXISTS notify_channel (
   channel    VARCHAR(8)    NOT NULL,
   name       VARCHAR(64)   NOT NULL,
   config_enc VARCHAR(2048) NOT NULL,
-  enabled    SMALLINT      NOT NULL DEFAULT 1,
+  enabled    BOOLEAN       NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ   NOT NULL DEFAULT NOW(),
   UNIQUE (channel, name)
@@ -314,7 +314,7 @@ CREATE TABLE IF NOT EXISTS strategy_radar (
   interval_sec       INT         NOT NULL DEFAULT 60,
   channel_prefer     VARCHAR(16) NOT NULL DEFAULT 'webhook',
   endpoint_ids_json  JSONB       NULL,
-  trading_hours_only SMALLINT    NOT NULL DEFAULT 0,
+  trading_hours_only BOOLEAN     NOT NULL DEFAULT TRUE,
   cooldown_sec       INT         NOT NULL DEFAULT 300,
   status             SMALLINT    NOT NULL DEFAULT 1,
   last_run_at        TIMESTAMPTZ NULL,
@@ -346,7 +346,7 @@ CREATE TABLE IF NOT EXISTS radar_trigger_log (
   channel       VARCHAR(16)  NOT NULL,
   endpoint_id   UUID         NULL,
   endpoint_name VARCHAR(64)  NULL,
-  delivered     SMALLINT     NOT NULL DEFAULT 0,
+  delivered     BOOLEAN      NOT NULL DEFAULT FALSE,
   status_code   INT          NULL,
   latency_ms    BIGINT       NULL,
   error_msg     VARCHAR(256) NULL,
@@ -366,13 +366,13 @@ CREATE TABLE IF NOT EXISTS user_webhook_endpoint (
   url                  VARCHAR(512) NOT NULL,
   secret               VARCHAR(512) NULL,
   template_body        TEXT         NULL,
-  trading_hours_only   SMALLINT     NOT NULL DEFAULT 0,
+  trading_hours_only   BOOLEAN      NOT NULL DEFAULT FALSE,
   quiet_hours_json     JSONB        NULL,
   batch_window_sec     INTEGER      NOT NULL DEFAULT 0,
   health_status        VARCHAR(16)  NOT NULL DEFAULT 'healthy',
   consecutive_failures INTEGER      NOT NULL DEFAULT 0,
   last_error_at        TIMESTAMPTZ  NULL,
-  enabled              SMALLINT     NOT NULL DEFAULT 1,
+  enabled              BOOLEAN      NOT NULL DEFAULT TRUE,
   created_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );

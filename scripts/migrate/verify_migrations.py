@@ -7,7 +7,7 @@
 2. migrations/postgres/ 零 MySQL 遗留方言（AUTO_INCREMENT / ENGINE=InnoDB / ON DUPLICATE KEY / 反引号 / IFNULL）；
 3. migrations/postgres/ 不包含顶层 BEGIN/COMMIT/ROLLBACK，且不使用 CONCURRENTLY 等不可进事务 DDL
    （如需使用须改用 --no-transaction 并在 docs/ops/deploy/migrations.md 登记）；
-4. migrations/postgres/ 1.0.0 基线不含已废弃表与已收敛列，并启用 IF NOT EXISTS 幂等建表；
+4. migrations/postgres/ 1.0.0 基线不含已废弃表与已收敛列，10 个布尔标志列使用原生 BOOLEAN，并启用 IF NOT EXISTS 幂等建表；
 5. migrations/clickhouse/ 经词法拆分后每条语句合法，且所有 CREATE TABLE / MATERIALIZED VIEW 含 IF NOT EXISTS；
 6. migrations/doris/（存在时）由运维按 docs/ops/security/compliance-privacy.md 手工执行，所有 CREATE TABLE 含 IF NOT EXISTS；
 7. 仓库根 VERSION 符合 SemVer，且在 CHANGELOG.md 中存在对应版本段。
@@ -42,6 +42,31 @@ PG_FORBIDDEN_REMOVED = [
 PG_TX_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT|ROLLBACK)\s*;", re.I | re.M)
 PG_NON_TX_DDL = re.compile(r"\bCONCURRENTLY\b", re.I)
 CREATE_OBJ_RE = re.compile(r"\bCREATE\s+(?:MATERIALIZED\s+VIEW|TABLE)\b(?!\s+IF\s+NOT\s+EXISTS\b)", re.I)
+PG_BOOLEAN_FLAGS: dict[str, tuple[str, ...]] = {
+    "symbol_meta": ("is_st",),
+    "user_vip": ("allow_sms",),
+    "api_developer_config": ("push_subscribe_changed",),
+    "llm_provider": ("enabled",),
+    "llm_model": ("enabled",),
+    "notify_channel": ("enabled",),
+    "strategy_radar": ("trading_hours_only",),
+    "radar_trigger_log": ("delivered",),
+    "user_webhook_endpoint": ("trading_hours_only", "enabled"),
+}
+
+
+def check_pg_boolean_flags(code_only: str, rel_path: str) -> list[str]:
+    errs: list[str] = []
+    for table, cols in PG_BOOLEAN_FLAGS.items():
+        m = re.search(rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{re.escape(table)}\s*\((.*?)\);", code_only, re.I | re.S)
+        if not m:
+            errs.append(f"{rel_path}: missing table {table} for BOOLEAN flag check")
+            continue
+        body = m.group(1)
+        for col in cols:
+            if not re.search(rf"^\s*{re.escape(col)}\s+BOOLEAN\b", body, re.I | re.M):
+                errs.append(f"{rel_path}: {table}.{col} must use native BOOLEAN")
+    return errs
 
 
 def strip_line_comments(sql: str) -> str:
@@ -92,6 +117,7 @@ def check_dir(rel_dir: str, kind: str) -> list[str]:
                 )
             if CREATE_OBJ_RE.search(code_only):
                 errs.append(f"{rel_dir}/{f.name}: CREATE TABLE missing IF NOT EXISTS")
+            errs.extend(check_pg_boolean_flags(code_only, f"{rel_dir}/{f.name}"))
         else:
             stmts = split_sql(content)
             if not stmts:

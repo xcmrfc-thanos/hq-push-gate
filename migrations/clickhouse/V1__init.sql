@@ -1,5 +1,5 @@
 -- hq-push-gate ClickHouse 时序与选股宽表全量基线（100% 幂等）
--- 契约来源：docs/architecture/04-数据模型与接口契约.md / docs/architecture/07-设计基线与验收口径.md / docs/product/14-AI选股与Hooks订阅核心演进方案.md
+-- 契约来源：docs/architecture/03-data-and-contracts.md
 -- 幂等约束：全部对象使用 IF NOT EXISTS；明细与宽表使用 ReplacingMergeTree(ingest_version)。
 -- 保留期治理：tick_local=12 个月，kline_local=5 年，stock_daily_indicator=3 年，stock_daily=10 年。
 
