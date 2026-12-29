@@ -6,17 +6,9 @@ import (
 	"testing"
 )
 
-func TestTraceIDFromHeadersPureW3C(t *testing.T) {
-	// 忽略旧自研 X-Trace-Id 头
-	h := http.Header{}
-	h.Set("X-Trace-Id", "abc123")
-	if got := TraceIDFromHeaders(h); got != "" {
-		t.Fatalf("legacy X-Trace-Id must be ignored, got %q", got)
-	}
+func TestTraceIDFromTraceparentPureW3C(t *testing.T) {
 	// 合法 traceparent（大小写不敏感）
-	h = http.Header{}
-	h.Set(TraceparentHeader, "00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01")
-	if got := TraceIDFromHeaders(h); got != "0123456789abcdef0123456789abcdef" {
+	if got := TraceIDFromTraceparent("00-0123456789ABCDEF0123456789abcdef-0123456789abcdef-01"); got != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("traceparent: got %q", got)
 	}
 	// 拒绝非法格式、非 hex、全零 trace-id / parent-id、version ff
@@ -29,9 +21,7 @@ func TestTraceIDFromHeadersPureW3C(t *testing.T) {
 		"ff-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
 		"00-0123456789abcdef0123456789abcdef-0123456789abcdef-zz",
 	} {
-		h = http.Header{}
-		h.Set(TraceparentHeader, bad)
-		if got := TraceIDFromHeaders(h); got != "" {
+		if got := TraceIDFromTraceparent(bad); got != "" {
 			t.Fatalf("invalid traceparent %q must be rejected, got %q", bad, got)
 		}
 	}

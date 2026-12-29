@@ -36,8 +36,8 @@ func TestContextWithTraceparentStrict(t *testing.T) {
 	if got := obs.TraceFromCtx(gotCtx); got != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("w3c traceparent trace_id: got %q", got)
 	}
-	if got := obs.TraceIDFromContext(gotCtx); got != "0123456789abcdef0123456789abcdef" {
-		t.Fatalf("otel span trace id from traceparent: got %q", got)
+	if sc := trace.SpanContextFromContext(gotCtx); !sc.IsValid() || sc.TraceID().String() != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("otel span trace id from traceparent: valid=%v id=%q", sc.IsValid(), sc.TraceID().String())
 	}
 	for _, bad := range []string{
 		"00-00000000000000000000000000000000-0123456789abcdef-01",

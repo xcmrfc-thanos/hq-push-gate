@@ -35,7 +35,7 @@ func NewWriter(brokers []string, log *slog.Logger) *Writer {
 			Compression:  kafka.Snappy,           // 降低 tick_raw/ws_push 网络与存储开销
 			BatchSize:    256,
 			BatchBytes:   1 << 20,
-			BatchTimeout: 10 * time.Millisecond,
+			BatchTimeout: time.Millisecond,
 			Async:        false,
 		},
 		log: log,

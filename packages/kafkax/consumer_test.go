@@ -13,6 +13,22 @@ import (
 	"github.com/hqpush/gate/packages/obs"
 )
 
+type fakeMessageReader struct {
+	fetchFn  func(context.Context) (kafka.Message, error)
+	commitFn func(context.Context, ...kafka.Message) error
+}
+
+func (r *fakeMessageReader) FetchMessage(ctx context.Context) (kafka.Message, error) {
+	return r.fetchFn(ctx)
+}
+
+func (r *fakeMessageReader) CommitMessages(ctx context.Context, msgs ...kafka.Message) error {
+	if r.commitFn == nil {
+		return nil
+	}
+	return r.commitFn(ctx, msgs...)
+}
+
 type fakeDLQ struct {
 	failFirst int
 	calls     int
@@ -40,40 +56,43 @@ func TestConsumerBuilderRetriesAndDeliversDLQ(t *testing.T) {
 	var committed []int64
 	dlq := &fakeDLQ{failFirst: 1}
 
+	reader := &fakeMessageReader{
+		fetchFn: func(ctx context.Context) (kafka.Message, error) {
+			switch fetched.Add(1) {
+			case 1:
+				return kafka.Message{
+					Topic:   contract.TopicAlertEvent,
+					Offset:  10,
+					Key:     []byte("k1"),
+					Value:   []byte("transient"),
+					Headers: []kafka.Header{{Key: obs.TraceparentHeader, Value: []byte("00-fedcba9876543210fedcba9876543210-0123456789abcdef-01")}},
+				}, nil
+			case 2:
+				return kafka.Message{
+					Topic:  contract.TopicAlertEvent,
+					Offset: 11,
+					Key:    []byte("k2"),
+					Value:  []byte("poison"),
+				}, nil
+			default:
+				cancel()
+				return kafka.Message{}, ctx.Err()
+			}
+		},
+		commitFn: func(_ context.Context, msgs ...kafka.Message) error {
+			for _, m := range msgs {
+				committed = append(committed, m.Offset)
+			}
+			return nil
+		},
+	}
+
 	b := NewConsumerBuilder(nil, nil).
+		WithMessageReader(reader).
 		WithBackoff(time.Millisecond, 4*time.Millisecond).
 		WithDLQ(dlq).
 		WithMaxRetries(2).
 		WithAutoCommit()
-
-	b.fetchFn = func(ctx context.Context) (kafka.Message, error) {
-		switch fetched.Add(1) {
-		case 1:
-			return kafka.Message{
-				Topic:   contract.TopicAlertEvent,
-				Offset:  10,
-				Key:     []byte("k1"),
-				Value:   []byte("transient"),
-				Headers: []kafka.Header{{Key: obs.TraceparentHeader, Value: []byte("00-fedcba9876543210fedcba9876543210-0123456789abcdef-01")}},
-			}, nil
-		case 2:
-			return kafka.Message{
-				Topic:  contract.TopicAlertEvent,
-				Offset: 11,
-				Key:    []byte("k2"),
-				Value:  []byte("poison"),
-			}, nil
-		default:
-			cancel()
-			return kafka.Message{}, ctx.Err()
-		}
-	}
-	b.commitFn = func(_ context.Context, msgs ...kafka.Message) error {
-		for _, m := range msgs {
-			committed = append(committed, m.Offset)
-		}
-		return nil
-	}
 
 	attempts := map[string]int{}
 	var transientTrace string
@@ -110,22 +129,24 @@ func TestConsumerBuilderStopsWhenDLQBlockedAndCtxCanceled(t *testing.T) {
 	dlq := &fakeDLQ{failFirst: 100}
 
 	var fetched atomic.Int32
+	reader := &fakeMessageReader{
+		fetchFn: func(ctx context.Context) (kafka.Message, error) {
+			if fetched.Add(1) == 1 {
+				return kafka.Message{Topic: contract.TopicAlertEvent, Offset: 99, Value: []byte("poison")}, nil
+			}
+			return kafka.Message{}, ctx.Err()
+		},
+		commitFn: func(_ context.Context, _ ...kafka.Message) error {
+			committed = true
+			return nil
+		},
+	}
 	b := NewConsumerBuilder(nil, nil).
+		WithMessageReader(reader).
 		WithBackoff(time.Millisecond, 2*time.Millisecond).
 		WithDLQ(dlq).
 		WithMaxRetries(0).
 		WithAutoCommit()
-
-	b.fetchFn = func(ctx context.Context) (kafka.Message, error) {
-		if fetched.Add(1) == 1 {
-			return kafka.Message{Topic: contract.TopicAlertEvent, Offset: 99, Value: []byte("poison")}, nil
-		}
-		return kafka.Message{}, ctx.Err()
-	}
-	b.commitFn = func(_ context.Context, _ ...kafka.Message) error {
-		committed = true
-		return nil
-	}
 
 	go func() {
 		time.Sleep(15 * time.Millisecond)
@@ -150,4 +171,17 @@ func TestConsumerBuilderNilTypedWriterSafety(t *testing.T) {
 	if b.dlq != nil {
 		t.Fatal("typed nil *Writer must not be stored as non-nil DLQWriter")
 	}
+}
+
+func TestConsumerBuilderWithMessageReaderNilSafety(t *testing.T) {
+	var nilKafkaReader *kafka.Reader
+	b := NewConsumerBuilder(nil, nil).WithMessageReader(nilKafkaReader)
+	if b.reader != nil {
+		t.Fatal("typed nil *kafka.Reader must not be stored as non-nil MessageReader")
+	}
+	// Run with nil reader must return cleanly without panicking.
+	b.Run(context.Background(), func(context.Context, kafka.Message) error {
+		t.Error("handler must not be invoked when reader is nil")
+		return nil
+	})
 }

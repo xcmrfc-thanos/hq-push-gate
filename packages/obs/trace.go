@@ -119,11 +119,6 @@ func TraceIDFromTraceparent(v string) string {
 	return traceID
 }
 
-// TraceIDFromHeaders 从 HTTP 头读取纯 W3C traceparent 的 trace_id。
-func TraceIDFromHeaders(h http.Header) string {
-	return TraceIDFromTraceparent(h.Get(TraceparentHeader))
-}
-
 // TraceMiddleware HTTP 中间件：入口读取/生成 W3C traceparent，开启 OTel Server Span，
 // 写入 context 与响应头（仅 traceparent）。
 func TraceMiddleware(next http.Handler) http.Handler {

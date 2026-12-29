@@ -20,29 +20,43 @@ type DLQWriter interface {
 	DeadLetterWithErr(ctx context.Context, srcTopic string, key, payload []byte, reason string) error
 }
 
+// MessageReader 最小 Kafka 消息拉取与位移提交抽象（*kafka.Reader 天然实现该接口，
+// 便于调用方与单测通过 WithMessageReader 注入替身而无需重复消费循环）。
+type MessageReader interface {
+	FetchMessage(context.Context) (kafka.Message, error)
+	CommitMessages(context.Context, ...kafka.Message) error
+}
+
 // ConsumerBuilder Kafka 消费者构建器（支持指数退避、消息重试、死信投递与可选自动提交）。
 type ConsumerBuilder struct {
-	reader     *kafka.Reader
+	reader     MessageReader
 	log        *slog.Logger
 	minBackoff time.Duration
 	maxBackoff time.Duration
 	dlq        DLQWriter
 	maxRetries int
 	autoCommit bool
-
-	// fetchFn/commitFn 仅用于包内单测注入，生产走 reader.FetchMessage / reader.CommitMessages。
-	fetchFn  func(context.Context) (kafka.Message, error)
-	commitFn func(context.Context, ...kafka.Message) error
 }
 
 // NewConsumerBuilder 创建带默认指数退避（200ms→5s）的消费者构建器。
 func NewConsumerBuilder(reader *kafka.Reader, log *slog.Logger) *ConsumerBuilder {
-	return &ConsumerBuilder{
-		reader:     reader,
+	b := &ConsumerBuilder{
 		log:        log,
 		minBackoff: consumerBackoffInitial,
 		maxBackoff: consumerBackoffMax,
 	}
+	if reader != nil {
+		b.reader = reader
+	}
+	return b
+}
+
+// WithMessageReader 注入自定义消息读取器（覆盖构造时传入的 *kafka.Reader）；传入 nil 时忽略。
+func (b *ConsumerBuilder) WithMessageReader(r MessageReader) *ConsumerBuilder {
+	if !isNilReader(r) {
+		b.reader = r
+	}
+	return b
 }
 
 // WithBackoff 设置拉取/重试的初始与最大指数退避时长。
@@ -85,24 +99,13 @@ func (b *ConsumerBuilder) WithAutoCommit() *ConsumerBuilder {
 // Run 启动消费循环：提取链路追踪上下文后交由 handler 处理，失败按策略退避重试并可选转投死信；
 // 当 ctx 取消时优雅退出。
 func (b *ConsumerBuilder) Run(ctx context.Context, handler func(context.Context, kafka.Message) error) {
-	if b == nil || handler == nil {
+	if b == nil || handler == nil || b.reader == nil {
 		return
-	}
-	fetch := b.fetchFn
-	commit := b.commitFn
-	if fetch == nil {
-		if b.reader == nil {
-			return
-		}
-		fetch = b.reader.FetchMessage
-	}
-	if commit == nil && b.reader != nil {
-		commit = b.reader.CommitMessages
 	}
 
 	backoff := b.minBackoff
 	for {
-		m, err := fetch(ctx)
+		m, err := b.reader.FetchMessage(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -122,9 +125,9 @@ func (b *ConsumerBuilder) Run(ctx context.Context, handler func(context.Context,
 		if !b.processMessage(ctx, msgCtx, m, handler) {
 			return
 		}
-		if b.autoCommit && commit != nil {
+		if b.autoCommit {
 			commitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			if err := commit(commitCtx, m); err != nil && b.log != nil {
+			if err := b.reader.CommitMessages(commitCtx, m); err != nil && b.log != nil {
 				obs.LoggerWithTrace(msgCtx, b.log).Error("kafka commit offset failed",
 					"topic", m.Topic, "partition", m.Partition, "offset", m.Offset, "err", err)
 			}
@@ -188,18 +191,22 @@ func (b *ConsumerBuilder) deliverDLQ(ctx, msgCtx context.Context, m kafka.Messag
 	}
 }
 
-// RunConsumer 运行带指数退避（200ms 起翻倍，封顶 5s）的 Kafka 消费循环；
-// 等价于 NewConsumerBuilder(reader, log).Run(ctx, handler)。
-func RunConsumer(ctx context.Context, reader *kafka.Reader, log *slog.Logger, handler func(context.Context, kafka.Message) error) {
-	NewConsumerBuilder(reader, log).Run(ctx, handler)
-}
-
 func nextBackoff(current, max time.Duration) time.Duration {
 	next := current * 2
 	if next > max {
 		return max
 	}
 	return next
+}
+
+func isNilReader(r MessageReader) bool {
+	if r == nil {
+		return true
+	}
+	if kr, ok := r.(*kafka.Reader); ok && kr == nil {
+		return true
+	}
+	return false
 }
 
 func isNilDLQ(w DLQWriter) bool {

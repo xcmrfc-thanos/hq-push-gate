@@ -78,8 +78,9 @@ func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
 		}
 	}
 
-	b := NewConsumerBuilder(nil, nil).WithBackoff(time.Millisecond, 4*time.Millisecond)
-	b.fetchFn = fetch
+	b := NewConsumerBuilder(nil, nil).
+		WithMessageReader(&fakeMessageReader{fetchFn: fetch}).
+		WithBackoff(time.Millisecond, 4*time.Millisecond)
 	b.Run(ctx, func(msgCtx context.Context, m kafka.Message) error {
 		handled = append(handled, string(m.Value))
 		seenTraces = append(seenTraces, obs.TraceFromCtx(msgCtx))
@@ -97,7 +98,7 @@ func TestRunConsumerLoopBackoffAndCleanStop(t *testing.T) {
 	}
 }
 
-func TestRunConsumerStopsOnCanceledContext(t *testing.T) {
+func TestConsumerBuilderStopsOnCanceledContext(t *testing.T) {
 	r := NewReader(ReaderConfig{
 		Brokers: []string{"127.0.0.1:1"},
 		Group:   "test-group",
@@ -111,7 +112,7 @@ func TestRunConsumerStopsOnCanceledContext(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunConsumer(ctx, r, nil, func(context.Context, kafka.Message) error {
+		NewConsumerBuilder(r, nil).Run(ctx, func(context.Context, kafka.Message) error {
 			t.Error("handler must not be invoked on canceled context")
 			return nil
 		})
@@ -120,6 +121,6 @@ func TestRunConsumerStopsOnCanceledContext(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunConsumer did not stop on canceled context")
+		t.Fatal("ConsumerBuilder.Run did not stop on canceled context")
 	}
 }

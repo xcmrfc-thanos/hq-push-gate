@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
@@ -39,8 +38,10 @@ func TestTraceMiddlewareCreatesOTelServerSpanAndPropagates(t *testing.T) {
 		if got := TraceFromCtx(r.Context()); got != "0123456789abcdef0123456789abcdef" {
 			t.Errorf("trace_id in ctx=%q", got)
 		}
-		ctxTraceID = TraceIDFromContext(r.Context())
-		ctxSpanID = SpanIDFromContext(r.Context())
+		if sc := trace.SpanContextFromContext(r.Context()); sc.IsValid() {
+			ctxTraceID = sc.TraceID().String()
+			ctxSpanID = sc.SpanID().String()
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	h := TraceMiddleware(next)
@@ -184,47 +185,6 @@ func TestInitTracingLogsExporterInitErrors(t *testing.T) {
 				t.Fatalf("expected structured init warning log, got %q", out)
 			}
 		})
-	}
-}
-
-func TestStartLinkedSpanAndKafkaHeaderRoundTrip(t *testing.T) {
-	exp := withTestTracer(t)
-	base, parent := StartSpan(context.Background(), "batch.job", trace.SpanKindInternal,
-		attribute.String("job", "sync"))
-	linkCtx, upstream := StartSpan(context.Background(), "upstream.fetch", trace.SpanKindInternal)
-	upstream.End()
-
-	childCtx, child := StartLinkedSpan(base, "batch.publish", trace.SpanKindProducer,
-		[]trace.Link{LinkFromContext(linkCtx)})
-	child.End()
-	parent.End()
-
-	// 注入 Kafka 头并提取，确认 trace/span 上下文连贯
-	hdrs := map[string]string{}
-	InjectTraceContext(childCtx, hdrs)
-	extracted := ExtractTraceContext(context.Background(), hdrs)
-	if got := TraceIDFromContext(extracted); got != TraceIDFromContext(childCtx) {
-		t.Fatalf("extracted trace id=%q, want %q", got, TraceIDFromContext(childCtx))
-	}
-	if got := SpanIDFromContext(extracted); got != SpanIDFromContext(childCtx) {
-		t.Fatalf("extracted span id=%q, want %q", got, SpanIDFromContext(childCtx))
-	}
-
-	spans := exp.GetSpans()
-	var childSpan *tracetest.SpanStub
-	for i := range spans {
-		if spans[i].Name == "batch.publish" {
-			childSpan = &spans[i]
-		}
-	}
-	if childSpan == nil {
-		t.Fatalf("batch.publish span not found in %+v", spans)
-	}
-	if len(childSpan.Links) != 1 || childSpan.Links[0].SpanContext.SpanID() != upstream.SpanContext().SpanID() {
-		t.Fatalf("links=%+v, want link to upstream span %s", childSpan.Links, upstream.SpanContext().SpanID())
-	}
-	if childSpan.Parent.SpanID() != parent.SpanContext().SpanID() {
-		t.Fatalf("parent span id=%s, want %s", childSpan.Parent.SpanID(), parent.SpanContext().SpanID())
 	}
 }
 

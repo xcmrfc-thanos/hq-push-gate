@@ -19,24 +19,12 @@ import (
 )
 
 func TestEnvelopeHelpers(t *testing.T) {
-	rec := httptest.NewRecorder()
-	OK(rec, http.StatusOK, map[string]string{"k": "v"})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"code":0`) {
-		t.Fatalf("OK response=%d %s", rec.Code, rec.Body.String())
-	}
-
-	rec = httptest.NewRecorder()
-	Err(rec, http.StatusBadRequest, 40001, "bad request")
-	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), `"data"`) {
-		t.Fatalf("Err response=%d %s", rec.Code, rec.Body.String())
-	}
-
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.GET("/ok", func(c *gin.Context) { GinOK(c, http.StatusCreated, gin.H{"id": 1}) })
 	r.GET("/err", func(c *gin.Context) { GinErr(c, http.StatusUnauthorized, 40103, "unauthorized") })
 
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ok", nil))
 	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"msg":"ok"`) {
 		t.Fatalf("GinOK response=%d %s", rec.Code, rec.Body.String())
@@ -44,7 +32,7 @@ func TestEnvelopeHelpers(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/err", nil))
-	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":40103`) {
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"code":40103`) || strings.Contains(rec.Body.String(), `"data"`) {
 		t.Fatalf("GinErr response=%d %s", rec.Code, rec.Body.String())
 	}
 }

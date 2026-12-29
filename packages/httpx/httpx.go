@@ -6,7 +6,6 @@ package httpx
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -23,23 +22,6 @@ var (
 	readyTimeout    = 2 * time.Second
 	shutdownTimeout = 10 * time.Second
 )
-
-// OK 成功信封：code=0，data 必须存在（无内容传空 struct{} / []）。
-func OK(w http.ResponseWriter, status int, data any) {
-	WriteJSON(w, status, map[string]any{"code": 0, "msg": "ok", "data": data})
-}
-
-// Err 失败信封：data 省略，status 为 HTTP 状态码（与 code 分段对齐）。
-func Err(w http.ResponseWriter, status, code int, msg string) {
-	WriteJSON(w, status, map[string]any{"code": code, "msg": msg})
-}
-
-// WriteJSON 通用 JSON 写出。
-func WriteJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
 
 // GinOK Gin 版成功信封。
 func GinOK(c *gin.Context, status int, data any) {
