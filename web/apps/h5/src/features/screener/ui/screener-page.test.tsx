@@ -133,6 +133,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
       prev_condition: null,
       prev_filters: undefined,
       prev_sort_by: "pct_desc",
+      prev_summary: undefined,
       market: "A_SHARE",
       limit: 20,
     });
@@ -147,7 +148,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
     expect(screen.queryByRole("button", { name: "订阅" })).toBeNull();
     expect(screen.getByText("仅雷达")).toBeTruthy();
 
-    // 多轮追问：携带上一轮条件/筛选/排序
+    // 多轮追问：携带上一轮条件/筛选/排序 + 结构化白名单 prev_summary
     mocks.aiChat.mockResolvedValueOnce({ ...DAILY_RESP, changes: "已按成交额排序", sort_by: "amount_desc" });
     fireEvent.change(input, { target: { value: "按成交额排序" } });
     fireEvent.click(screen.getByRole("button", { name: "追问" }));
@@ -157,12 +158,18 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
         prev_condition: { type: "MA_BULL" },
         prev_filters: { exclude_st: true, boards: ["MAIN"] },
         prev_sort_by: "pct_desc",
+        prev_summary: {
+          total: 1,
+          avg_pct: 1.5,
+          top_industries: [],
+          symbols: [{ symbol: "600000", name: "浦发银行", pct: 1.5, last: 10.2, amount: 1.02e8 }],
+        },
         market: "A_SHARE",
         limit: 20,
       }),
     );
 
-    // 保存为策略雷达弹窗 → 近 30 天频次预览 + api.createRadar
+    // 保存为策略雷达弹窗 → 近 30 天频次预览 + 选择企业微信通道 + api.createRadar
     fireEvent.click(screen.getByRole("button", { name: "保存为策略雷达" }));
     await waitFor(() =>
       expect(mocks.aiPreviewFrequency).toHaveBeenCalledWith({
@@ -174,6 +181,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
     );
     expect(await screen.findByText(/近 30 天日均命中/)).toBeTruthy();
     expect(screen.getByText("12.5")).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "企业微信" }));
     const saveButtons = await screen.findAllByRole("button", { name: "保存" });
     fireEvent.click(saveButtons[saveButtons.length - 1] as HTMLButtonElement);
     await waitFor(() =>
@@ -184,7 +192,7 @@ describe("H5 ScreenerPage AI 多轮选股与策略雷达", () => {
         filters: { exclude_st: true, boards: ["MAIN"] },
         sortBy: "amount_desc",
         intervalSec: 60,
-        channelPrefer: "webhook",
+        channelPrefer: "wecom",
         tradingHoursOnly: true,
       }),
     );

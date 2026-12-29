@@ -127,4 +127,45 @@ describe("h5 RulesPage", () => {
     await waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1));
     expect(screen.queryByTestId("dry-run-result")).toBeNull();
   });
+
+  it("规则试跑返回全 null 行情快照时安全渲染占位符 —", async () => {
+    vi.spyOn(api, "dryRunRule").mockResolvedValue({
+      matched: false,
+      currentPrice: null,
+      currentPct: null,
+      currentVolume: null,
+      currentAmount: null,
+      reason: "暂无实时快照",
+    });
+    renderRules();
+    await screen.findByText("600000 · 价格高于");
+
+    fireEvent.click(screen.getByRole("button", { name: "试跑" }));
+    const result = await screen.findByTestId("dry-run-result");
+    expect(result.textContent).toContain("未命中");
+    expect(result.textContent).toContain("当前价：—");
+    expect(result.textContent).toContain("当前涨跌幅：—");
+    expect(result.textContent).toContain("成交量：—");
+    expect(result.textContent).toContain("成交额：—");
+    expect(result.textContent).not.toContain("null");
+    expect(result.textContent).not.toContain("NaN");
+  });
+
+  it("LIMIT_UP 规则通过共享 describeRule 展示中文标签且绝不渲染 LIMIT_UP > 0", async () => {
+    vi.mocked(api.listRules).mockResolvedValue([
+      {
+        id: "r-limit-up",
+        market: "A_SHARE",
+        symbol: "000001",
+        ruleType: "INDICATOR",
+        condition: '{"indicator":"LIMIT_UP","op":">","value":0,"st":true}',
+        cooldownSec: 60,
+        status: 1,
+      },
+    ]);
+    renderRules();
+    expect(await screen.findByText("000001 · 指标")).toBeTruthy();
+    expect(screen.getByText(/ST 涨停/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("LIMIT_UP > 0");
+  });
 });

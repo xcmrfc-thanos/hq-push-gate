@@ -1,21 +1,27 @@
-import { DEMO_SYMBOLS, fmtPrice, fmtVol, joinSymbol, marketLabel, type QuoteSearchItem, splitSymbol } from "@hq/shared";
-import { DEFAULT_WATCHLIST_GROUP_ID, errorMessage, watchlistStore } from "@hq/web-core";
+import {
+  DEMO_SYMBOLS,
+  fmtPrice,
+  fmtVol,
+  joinSymbol,
+  marketLabel,
+  normalizeSymbolKey,
+  type QuoteSearchItem,
+  splitSymbol,
+} from "@hq/shared";
+import { DEFAULT_WATCHLIST_GROUP_ID, errorMessage, PctText, useDebounce, watchlistStore } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Input, List, PullToRefresh } from "antd-mobile";
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, realtime, useQuoteSubscription, useQuotes } from "@/shared/api";
-import { PctText } from "@/shared/ui/pct-text";
 import { toast } from "@/shared/ui/toast";
 
 const DEMO_KEYS = DEMO_SYMBOLS.map((s) => joinSymbol("A_SHARE", s));
 const EMPTY_SYMBOLS: readonly string[] = [];
+const SEARCH_DEBOUNCE_MS = 250;
 
 function searchItemKey(item: QuoteSearchItem): string {
-  const raw = item.symbol || item.code || "";
-  if (!raw) return "";
-  if (raw.includes(":")) return raw;
-  return joinSymbol(item.market || "A_SHARE", raw);
+  return normalizeSymbolKey(item.symbol || item.code || "", item.market || "A_SHARE");
 }
 
 function rttLabel(connection: string, rttMs: number | null): string {
@@ -35,7 +41,8 @@ function rttColor(connection: string, rttMs: number | null): string {
 export function QuotesPage() {
   const nav = useNavigate();
   const [keyword, setKeyword] = useState("");
-  const q = keyword.trim();
+  const debouncedKeyword = useDebounce(keyword, SEARCH_DEBOUNCE_MS);
+  const q = debouncedKeyword.trim();
   const watched = watchlistStore((s) => s.groups.find((g) => g.id === s.activeGroupId)?.symbols ?? EMPTY_SYMBOLS);
   const activeGroupId = watchlistStore((s) => s.activeGroupId);
   const addSymbols = watchlistStore((s) => s.addSymbols);

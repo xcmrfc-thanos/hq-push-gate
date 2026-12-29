@@ -25,6 +25,7 @@ export interface MailConfigReq {
 export interface SmsConfigReq {
   name: string;
   provider?: string;
+  endpoint?: string;
   ak_id: string;
   ak_secret: string;
   sign: string;

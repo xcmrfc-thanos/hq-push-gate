@@ -1,11 +1,10 @@
 import { DEMO_SYMBOLS, fmtPrice, joinSymbol, type KlineBar, MARKET_COLORS, splitSymbol } from "@hq/shared";
-import { errorMessage, klineQuery } from "@hq/web-core";
+import { errorMessage, klineQuery, PctText } from "@hq/web-core";
 import { useQuery } from "@tanstack/react-query";
 import { Button, ErrorBlock, Selector } from "antd-mobile";
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, useQuoteSubscription, useQuotes } from "@/shared/api";
-import { PctText } from "@/shared/ui/pct-text";
 
 const PERIODS = [
   { label: "1分", value: 1 },

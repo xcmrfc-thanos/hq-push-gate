@@ -92,7 +92,7 @@ describe("h5 QuotesPage", () => {
     );
   });
 
-  it("顶部搜索栏调用 searchQuotes 并按结果加入共享自选", async () => {
+  it("顶部搜索栏防抖调用 searchQuotes 并按结果加入共享自选", async () => {
     const searchSpy = vi
       .spyOn(api, "searchQuotes")
       .mockResolvedValue([{ market: "A_SHARE", symbol: "600519", code: "600519", name: "贵州茅台" }]);
@@ -101,6 +101,7 @@ describe("h5 QuotesPage", () => {
     fireEvent.change(screen.getByPlaceholderText("搜索代码/名称添加自选"), {
       target: { value: "茅台" },
     });
+    expect(searchSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(searchSpy).toHaveBeenCalledWith("茅台"));
     expect(await screen.findByText("贵州茅台")).toBeTruthy();
 

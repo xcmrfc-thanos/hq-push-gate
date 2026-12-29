@@ -1,7 +1,8 @@
+import { RequireAuth } from "@hq/web-core";
 import { Suspense } from "react";
 import { createBrowserRouter, Navigate } from "react-router-dom";
+import { session } from "@/shared/api";
 import { RouteFallback } from "@/shared/ui/route-fallback";
-import { RequireAuth } from "../guards/require-auth";
 import { TabLayout } from "../layout/tab-layout";
 import { ErrorPage } from "../pages/error-page";
 import { contentRoutes, DEFAULT_ROUTE, LoginRoute } from "./route-manifest";
@@ -23,7 +24,7 @@ export const router = createBrowserRouter(
           ),
         },
         {
-          element: <RequireAuth />,
+          element: <RequireAuth session={session} loginPath="/login" />,
           children: [
             {
               path: "/",

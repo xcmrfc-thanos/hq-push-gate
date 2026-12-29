@@ -13,6 +13,7 @@ export default defineConfig(({ command }) => ({
     port: 23032,
     proxy: {
       "/api/v1/ai": { target: "http://localhost:23041", changeOrigin: true }, // ai-query 独立端口，须排在 /api 之前
+      "/api/v1/rum": { target: "http://localhost:23043", changeOrigin: true }, // rum-collector 独立端口
       "/api": { target: "http://localhost:23026", changeOrigin: true },
       "/ws": { target: "ws://localhost:23024", ws: true },
     },

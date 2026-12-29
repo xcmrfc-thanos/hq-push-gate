@@ -11,6 +11,7 @@ import { QualityTab } from "@/features/quality";
 import { UsersTab } from "@/features/users";
 import { queryClient } from "@/shared/api/client";
 import { useInternalToken } from "@/shared/api/token";
+import { ErrorBoundary } from "./error-boundary";
 import { TokenBox } from "./token-box";
 
 const { Header, Content } = Layout;
@@ -19,7 +20,7 @@ const NAV_ITEMS = [
   { key: "/mail", label: "邮件渠道" },
   { key: "/sms", label: "短信渠道" },
   { key: "/llm", label: "LLM 渠道" },
-  { key: "/fewshot", label: "few-shot 样本" },
+  { key: "/fewshot", label: "示例语料" },
   { key: "/quality", label: "质量报表" },
   { key: "/users", label: "用户套餐" },
   { key: "/user-governance", label: "用户治理" },
@@ -32,7 +33,7 @@ function Console() {
   return (
     <Layout style={{ minHeight: "100vh" }}>
       <Header style={{ display: "flex", alignItems: "center", gap: 16 }}>
-        <div style={{ color: "#fff", fontSize: 16, whiteSpace: "nowrap" }}>hq-push-gate 管理台（内网）</div>
+        <div style={{ color: "#fff", fontSize: 16, whiteSpace: "nowrap" }}>智析平台 · 管理后台</div>
         {hasToken && (
           <Menu
             theme="dark"
@@ -47,7 +48,7 @@ function Console() {
       </Header>
       <Content style={{ padding: 24 }}>
         {hasToken ? (
-          <>
+          <ErrorBoundary>
             <MetricsOverview />
             <Routes>
               <Route path="/" element={<Navigate to="/mail" replace />} />
@@ -58,8 +59,9 @@ function Console() {
               <Route path="/quality" element={<QualityTab />} />
               <Route path="/users" element={<CommerceTab />} />
               <Route path="/user-governance" element={<UsersTab />} />
+              <Route path="*" element={<Navigate to="/mail" replace />} />
             </Routes>
-          </>
+          </ErrorBoundary>
         ) : (
           <Alert type="warning" showIcon title="请先在右上角输入 X-Internal-Token" />
         )}
@@ -70,14 +72,16 @@ function Console() {
 
 export function App() {
   return (
-    <BrowserRouter>
-      <QueryClientProvider client={queryClient}>
-        <ConfigProvider locale={zhCN}>
-          <AntdApp>
-            <Console />
-          </AntdApp>
-        </ConfigProvider>
-      </QueryClientProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <QueryClientProvider client={queryClient}>
+          <ConfigProvider locale={zhCN}>
+            <AntdApp>
+              <Console />
+            </AntdApp>
+          </ConfigProvider>
+        </QueryClientProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 }

@@ -4,6 +4,20 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LoginPage } from "./login-page";
 
+interface MockTurnstileOpts {
+  sitekey: string;
+  action?: string;
+  theme?: string;
+  callback?: (token: string) => void;
+}
+
+interface MockTurnstileApi {
+  render: (el: HTMLElement, opts: MockTurnstileOpts) => string;
+  remove: (id: string) => void;
+}
+
+const turnstileWindow = window as unknown as { turnstile?: MockTurnstileApi };
+
 const mocks = vi.hoisted(() => ({
   login: vi.fn(async () => ({ user_id: "u1", access_token: "a", refresh_token: "r" })),
   register: vi.fn(async () => ({ user_id: "u2", access_token: "a", refresh_token: "r" })),
@@ -14,8 +28,6 @@ vi.mock("@/shared/api", () => ({
   api: { login: mocks.login, register: mocks.register },
   session: { getState: () => ({ setSession: mocks.setSession }) },
 }));
-
-type RenderOpts = Parameters<NonNullable<Window["turnstile"]>["render"]>[1];
 
 function renderLogin() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -31,7 +43,7 @@ function renderLogin() {
 describe("H5 LoginPage Turnstile", () => {
   afterEach(() => {
     cleanup();
-    delete window.turnstile;
+    delete turnstileWindow.turnstile;
     document.getElementById("cf-turnstile-script")?.remove();
     vi.unstubAllEnvs();
     vi.clearAllMocks();
@@ -40,7 +52,7 @@ describe("H5 LoginPage Turnstile", () => {
   it("未配置 VITE_TURNSTILE_SITE_KEY 时不渲染校验组件且登录不被阻断", async () => {
     vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "");
     const { container } = renderLogin();
-    expect(container.querySelector(".turnstile")).toBeNull();
+    expect(container.querySelector(".turnstile-widget")).toBeNull();
 
     const username = container.querySelector('input[autocomplete="username"]') as HTMLInputElement;
     const password = container.querySelector('input[type="password"]') as HTMLInputElement;
@@ -55,9 +67,9 @@ describe("H5 LoginPage Turnstile", () => {
 
   it("配置 site key 时渲染 Turnstile 并把 captchaToken 传给登录接口", async () => {
     vi.stubEnv("VITE_TURNSTILE_SITE_KEY", "site-key-x");
-    let captured: RenderOpts | undefined;
-    window.turnstile = {
-      render: vi.fn((_el: HTMLElement, opts: RenderOpts) => {
+    let captured: MockTurnstileOpts | undefined;
+    turnstileWindow.turnstile = {
+      render: vi.fn((_el: HTMLElement, opts: MockTurnstileOpts) => {
         captured = opts;
         return "wid";
       }),
@@ -66,6 +78,7 @@ describe("H5 LoginPage Turnstile", () => {
 
     const { container } = renderLogin();
     await waitFor(() => expect(captured?.sitekey).toBe("site-key-x"));
+    expect(captured?.theme).toBe("light");
 
     const username = container.querySelector('input[autocomplete="username"]') as HTMLInputElement;
     const password = container.querySelector('input[type="password"]') as HTMLInputElement;

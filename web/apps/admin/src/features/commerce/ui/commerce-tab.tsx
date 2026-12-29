@@ -18,7 +18,7 @@ export function CommerceTab() {
       { userId: v.userId.trim(), planType: v.planType, expireTime: v.expireTime ?? undefined },
       {
         onSuccess: () => {
-          notify.success("套餐已发放（admin_audit_log 留痕）");
+          notify.success("套餐已发放并写入审计日志");
           form.resetFields();
         },
         onError: notify.error,
@@ -26,9 +26,9 @@ export function CommerceTab() {
     );
 
   return (
-    <Card title="套餐发放（/api/v1/admin/commerce/grant，X-Internal-Token + 审计）">
+    <Card title="套餐发放（审计留痕）">
       <Form<GrantForm> form={form} layout="inline" onFinish={submit} initialValues={{ planType: "vip1" }}>
-        <Form.Item name="userId" rules={[{ required: true, message: "用户 ID" }]}>
+        <Form.Item name="userId" rules={[{ required: true, message: "请输入用户 ID" }]}>
           <Input placeholder="用户 UUID" />
         </Form.Item>
         <Form.Item name="planType">
@@ -47,8 +47,7 @@ export function CommerceTab() {
         </Form.Item>
       </Form>
       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        档位（docs/10 §3.1）：free 5/20 无短信 · vip1 10/50 · vip2 20/100 · vip3
-        50/300（短信）。用户自助绑定：/api/v1/me/bindings/email、/bindings/phone、/bindings/webhooks（JWT）。
+        档位配额：free 5/20（无短信）· vip1 10/50 · vip2 20/100 · vip3 50/300（含短信）。
       </Typography.Text>
     </Card>
   );

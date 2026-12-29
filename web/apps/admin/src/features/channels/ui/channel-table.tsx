@@ -10,7 +10,7 @@ export function ChannelTable({ rows, loading }: { rows: ChannelRow[]; loading: b
       loading={loading}
       dataSource={rows}
       columns={[
-        { title: "ID", dataIndex: "id", width: 60 },
+        { title: "ID", dataIndex: "id", width: 120, ellipsis: true },
         { title: "渠道", dataIndex: "channel", width: 80 },
         { title: "名称", dataIndex: "name", width: 120 },
         {

@@ -1,13 +1,20 @@
 import { Button, Card, Input, Select, Space, Table, Tag } from "antd";
 import { useState } from "react";
 import { useNotify } from "@/shared/ui/notify";
-import { type FewshotSample, useFewshotSamples, useFewshotStats, usePatchFewshot } from "../api/fewshot";
+import {
+  type FewshotSample,
+  type FewshotStatus,
+  useFewshotSamples,
+  useFewshotStats,
+  usePatchFewshot,
+} from "../api/fewshot";
 
-const STATUS_COLORS: Record<string, string> = { ACTIVE: "green", PENDING: "orange" };
+const STATUS_COLORS: Record<string, string> = { ACTIVE: "green", PENDING: "orange", REJECTED: "red" };
+const STATUS_LABELS: Record<string, string> = { ACTIVE: "已启用", PENDING: "待审核", REJECTED: "已驳回" };
 
 export function FewshotTab() {
   const notify = useNotify();
-  const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
+  const [statusFilter, setStatusFilter] = useState<FewshotStatus | undefined>(undefined);
   const samples = useFewshotSamples(statusFilter);
   const stats = useFewshotStats();
   const patch = usePatchFewshot();
@@ -20,7 +27,7 @@ export function FewshotTab() {
       { id: editing.id, condition_json: editText },
       {
         onSuccess: () => {
-          notify.success("条件已补录（白名单校验通过，状态回 PENDING，确认后转 ACTIVE）");
+          notify.success("条件已补录（校验通过，状态已置为待审核，确认后可启用）");
           setEditing(null);
         },
         onError: notify.error,
@@ -36,13 +43,17 @@ export function FewshotTab() {
             {k} = {v}
           </Tag>
         ))}
-        <Select
+        <Select<FewshotStatus | undefined>
           allowClear
           placeholder="按状态过滤"
+          aria-label="按状态过滤"
           style={{ width: 140 }}
           value={statusFilter}
           onChange={setStatusFilter}
-          options={["ACTIVE", "PENDING", "REJECTED"].map((v) => ({ value: v, label: v }))}
+          options={(["ACTIVE", "PENDING", "REJECTED"] as const).map((v) => ({
+            value: v,
+            label: STATUS_LABELS[v] ?? v,
+          }))}
         />
       </Space>
       <Table<FewshotSample>
@@ -52,7 +63,7 @@ export function FewshotTab() {
         loading={samples.isPending}
         dataSource={samples.data ?? []}
         columns={[
-          { title: "ID", dataIndex: "id", width: 60 },
+          { title: "ID", dataIndex: "id", width: 120, ellipsis: true },
           { title: "问题", dataIndex: "question", ellipsis: true },
           {
             title: "条件",
@@ -64,13 +75,13 @@ export function FewshotTab() {
           {
             title: "状态",
             dataIndex: "status",
-            width: 100,
-            render: (s: string) => <Tag color={STATUS_COLORS[s] ?? "default"}>{s}</Tag>,
+            width: 90,
+            render: (s: string) => <Tag color={STATUS_COLORS[s] ?? "default"}>{STATUS_LABELS[s] ?? s}</Tag>,
           },
           { title: "次数", dataIndex: "hit_count", width: 70 },
           {
             title: "操作",
-            width: 260,
+            width: 240,
             render: (_, r) => (
               <Space>
                 <Button
@@ -89,7 +100,7 @@ export function FewshotTab() {
                   disabled={r.status === "ACTIVE"}
                   onClick={() => patch.mutate({ id: r.id, status: "ACTIVE" }, { onError: notify.error })}
                 >
-                  ACTIVE
+                  启用
                 </Button>
                 <Button
                   size="small"
@@ -97,7 +108,7 @@ export function FewshotTab() {
                   disabled={r.status === "REJECTED"}
                   onClick={() => patch.mutate({ id: r.id, status: "REJECTED" }, { onError: notify.error })}
                 >
-                  REJECT
+                  驳回
                 </Button>
               </Space>
             ),
@@ -105,7 +116,7 @@ export function FewshotTab() {
         ]}
       />
       {editing && (
-        <Card title={`补录条件 #${editing.id}（白名单 schema v2 校验，非法 400）`}>
+        <Card title={`补录条件 #${editing.id}（规则条件校验）`}>
           <Input.TextArea
             rows={3}
             value={editText}

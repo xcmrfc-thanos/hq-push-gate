@@ -72,7 +72,7 @@ export function LlmTab() {
           loading={catalog.isPending}
           dataSource={providers}
           columns={[
-            { title: "ID", dataIndex: "id", width: 50 },
+            { title: "ID", dataIndex: "id", width: 120, ellipsis: true },
             { title: "名称", dataIndex: "name", width: 120 },
             { title: "Base URL", dataIndex: "base_url" },
             { title: "Key", dataIndex: "api_key", width: 140 },
@@ -133,11 +133,12 @@ export function LlmTab() {
           loading={catalog.isPending}
           dataSource={models}
           columns={[
-            { title: "ID", dataIndex: "id", width: 50 },
+            { title: "ID", dataIndex: "id", width: 120, ellipsis: true },
             {
               title: "提供商",
               dataIndex: "provider_id",
-              width: 120,
+              width: 140,
+              ellipsis: true,
               render: (id: string) => providers.find((p) => p.id === id)?.name ?? id,
             },
             { title: "模型 ID", dataIndex: "model_id" },

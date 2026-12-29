@@ -19,7 +19,7 @@ export function SmsTab() {
   return (
     <Space orientation="vertical" size="large" style={{ width: "100%" }}>
       <ChannelTable rows={(channels.data ?? []).filter((r) => r.channel === "sms")} loading={channels.isPending} />
-      <Card title="配置短信服务商（aliyun 已实装；tencent/volc/baidu 预留，采购后 U2 转正）">
+      <Card title="配置短信服务商（当前支持 aliyun；tencent/volc/baidu 预留扩展）">
         <Form<SmsForm>
           layout="inline"
           onFinish={submit}
@@ -34,6 +34,9 @@ export function SmsTab() {
               style={{ width: 120 }}
               options={["aliyun", "tencent", "volc", "baidu"].map((v) => ({ value: v }))}
             />
+          </Form.Item>
+          <Form.Item name="endpoint">
+            <Input placeholder="接入端点（可选）" style={{ width: 220 }} />
           </Form.Item>
           <Form.Item name="ak_id" rules={[{ required: true }]}>
             <Input.Password placeholder="AccessKey ID" style={{ width: 200 }} />

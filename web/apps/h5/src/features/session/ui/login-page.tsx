@@ -1,11 +1,11 @@
 import type { AuthSession } from "@hq/api-client";
+import { getTurnstileSiteKey, TurnstileWidget } from "@hq/web-core";
 import { useMutation } from "@tanstack/react-query";
 import { Button, Card, Form, Input, Tabs } from "antd-mobile";
 import { useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api, session } from "@/shared/api";
 import { toast } from "@/shared/ui/toast";
-import { TurnstileWidget, turnstileSiteKey } from "./turnstile";
 
 type Mode = "login" | "register";
 interface Credentials {
@@ -19,7 +19,7 @@ export function LoginPage() {
   const nav = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/quotes";
-  const siteKey = turnstileSiteKey();
+  const siteKey = getTurnstileSiteKey();
   const [captchaTokens, setCaptchaTokens] = useState<Record<Mode, string>>({ login: "", register: "" });
   const [captchaNonce, setCaptchaNonce] = useState<Record<Mode, number>>({ login: 0, register: 0 });
 
@@ -78,6 +78,7 @@ export function LoginPage() {
               key={`${mode}-${captchaNonce[mode]}`}
               siteKey={siteKey}
               action={mode}
+              theme="light"
               onToken={(token) => setCaptchaTokens((prev) => ({ ...prev, [mode]: token }))}
             />
           </Form.Item>
@@ -88,7 +89,7 @@ export function LoginPage() {
 
   return (
     <div className="login-backdrop">
-      <h2 className="login-title">hq-push-gate</h2>
+      <h2 className="login-title">智析平台</h2>
       <p className="login-subtitle">多市场行情 · 条件预警 · 实时推送</p>
       <Tabs>
         <Tabs.Tab title="登录" key="login">

@@ -1,11 +1,10 @@
-import { type AlertRule, type DryRunRuleResp, fmtPct, fmtPrice, fmtVol } from "@hq/shared";
+import { type AlertRule, type DryRunRuleResp, describeRule, fmtPct, fmtPrice, fmtVol, ruleTypeLabel } from "@hq/shared";
 import { queryKeys, rulesQuery, useInvalidatingMutation } from "@hq/web-core";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button, Dialog, Empty, ErrorBlock, List, Switch } from "antd-mobile";
 import { useState } from "react";
 import { api } from "@/shared/api";
 import { toast } from "@/shared/ui/toast";
-import { describeRule, ruleTypeLabel } from "../lib/describe-rule";
 
 function DryRunOutcome({ rule, result }: { rule: AlertRule; result: DryRunRuleResp }) {
   return (

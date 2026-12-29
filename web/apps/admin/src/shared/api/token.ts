@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { queryClient } from "./query-client";
 
-const STORAGE_KEY = "hq-admin-token"; // 沿用旧键：已保存的 token 升级后无需重填
+const STORAGE_KEY = "hq-admin-token";
 
 interface TokenState {
   token: string;
@@ -9,15 +9,39 @@ interface TokenState {
   clearToken: () => void;
 }
 
-/** X-Internal-Token（内网管理口令）。原样字符串存 localStorage，兼容旧版本。 */
+function safeGetItem(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function safeSetItem(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // 隐私模式或存储配额受限时忽略持久化失败，保留内存态令牌
+  }
+}
+
+function safeRemoveItem(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // 忽略存储受限异常
+  }
+}
+
+/** X-Internal-Token（内网管理口令），所有 localStorage 访问均经异常保护。 */
 export const useInternalToken = create<TokenState>((set) => ({
-  token: localStorage.getItem(STORAGE_KEY) ?? "",
+  token: safeGetItem(STORAGE_KEY),
   setToken: (token) => {
-    localStorage.setItem(STORAGE_KEY, token);
+    safeSetItem(STORAGE_KEY, token);
     set({ token });
   },
   clearToken: () => {
-    localStorage.removeItem(STORAGE_KEY);
+    safeRemoveItem(STORAGE_KEY);
     set({ token: "" });
     queryClient.clear();
   },
