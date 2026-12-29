@@ -1,4 +1,4 @@
-"""Tests for daily indicator calculation, symbol metadata sync, baostock resume, and _lib/ck."""
+"""Tests for daily indicator calculation, symbol metadata sync, backfill scripts, and _lib/ck."""
 from __future__ import annotations
 
 import datetime
@@ -46,7 +46,7 @@ def _make_bars(closes: list[float], volumes: list[float] | None = None) -> list[
     return bars
 
 
-def test_compute_daily_indicators_trend_macd_and_summary(capsys, monkeypatch):
+def test_compute_daily_indicators_trend_macd_and_chunked_tsv(capsys, monkeypatch):
     mod = _load("compute_daily_indicators", "scripts/daily/compute_daily_indicators.py")
     assert not hasattr(mod, "compute_indicators_for_series")
 
@@ -59,24 +59,64 @@ def test_compute_daily_indicators_trend_macd_and_summary(capsys, monkeypatch):
     macd_rows = mod.compute_indicators_for_symbol("A_SHARE", "000001", _make_bars(rebound), emit_last_n=10)
     assert any(r["macd_cross"] == 1 for r in macd_rows)
 
+    queries: list[tuple[str, dict[str, str]]] = []
+
     class FakeCH:
         def __init__(self, *a, **kw):
             pass
 
-        def query_json(self, sql, params):
-            return [{"symbol": "600519", **b} for b in _make_bars([10.0 + i for i in range(10)])]
+        def query_tsv(self, sql, params):
+            queries.append((sql, params))
+            if "SELECT DISTINCT symbol" in sql:
+                return [f"{i:06d}" for i in range(1, 252)]
+            return [
+                "\t".join(
+                    [
+                        "600519",
+                        b["date"],
+                        str(b["open"]),
+                        str(b["high"]),
+                        str(b["low"]),
+                        str(b["close"]),
+                        str(b["pct_chg"]),
+                        str(b["volume"]),
+                        str(b["amount"]),
+                    ]
+                )
+                for b in _make_bars([10.0 + i for i in range(10)])
+            ]
 
         def execute(self, sql, body=None, params=None):
             pass
 
     monkeypatch.setattr(mod, "CHClient", FakeCH)
-    monkeypatch.setattr(
-        sys, "argv", ["compute_daily_indicators.py", "--symbols", "600519,000001", "--days", "1", "--dry-run"]
-    )
+    monkeypatch.setattr(sys, "argv", ["compute_daily_indicators.py", "--days", "1", "--dry-run"])
     assert mod.main() == 0
     summary = json.loads(capsys.readouterr().out)
     assert "symbols_covered" in summary and "covered_symbols" not in summary
     assert "elapsed_ms" in summary and "duration_ms" not in summary
+    assert len(queries) == 3  # 1 DISTINCT symbol query + 2 chunks (250 + 1)
+    assert all("FORMAT TabSeparated" in sql for sql, _ in queries)
+
+
+def test_rollup_kline_to_daily_filters_begin_ts_and_dedups():
+    mod = _load("compute_daily_indicators", "scripts/daily/compute_daily_indicators.py")
+    captured: list[tuple[str, dict[str, str] | None]] = []
+
+    class FakeCH:
+        def execute(self, sql, body=None, params=None):
+            captured.append((sql, params))
+
+    mod.rollup_kline_to_daily(FakeCH(), "A_SHARE", "2026-10-10")
+    assert len(captured) == 1
+    sql, params = captured[0]
+    assert "begin_ts >= {since_ms:Int64}" in sql
+    assert "argMax(volume, ingest_version)" in sql
+    assert "argMax(amount, ingest_version)" in sql
+    assert "GROUP BY market, symbol, begin_ts" in sql
+    assert params is not None and params["d0"] == "2026-10-10"
+    expected_ms = mod._date_to_shanghai_ms("2026-09-20")
+    assert int(params["since_ms"]) == expected_ms
 
 
 def test_compute_daily_indicators_boundaries_consec_and_macd_gate():
@@ -101,7 +141,7 @@ def test_compute_daily_indicators_boundaries_consec_and_macd_gate():
     assert all(r["macd_cross"] == 0 for r in macd_rows[:25])
 
 
-def test_sync_symbol_meta_parses_yyyymmdd_and_rejects_bad_numbers():
+def test_sync_symbol_meta_batch_coalesce_fundflow_and_deactivate(monkeypatch):
     mod = _load("sync_symbol_meta", "scripts/backfill/sync_symbol_meta.py")
     assert mod.parse_list_date(20010827) == "2001-08-27"
     assert mod.parse_list_date("19991231") == "1999-12-31"
@@ -113,13 +153,86 @@ def test_sync_symbol_meta_parses_yyyymmdd_and_rejects_bad_numbers():
     assert mod.num_or_none(float("nan")) is None
     assert mod.num_or_none(float("inf")) is None
     assert mod.num_or_none(12.5) == 12.5
+    assert "COALESCE(EXCLUDED.turnover_rate, symbol_meta.turnover_rate)" in mod.UPSERT
+    assert "COALESCE(EXCLUDED.main_net_inflow, symbol_meta.main_net_inflow)" in mod.UPSERT
+    assert "symbol_fundflow_daily" in mod.UPSERT_FUNDFLOW
+
+    calls: list[tuple[str, str, int]] = []
+    connect_kwargs: dict[str, object] = {}
+
+    class FakeCur:
+        rowcount = 2
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def executemany(self, sql, rows):
+            calls.append(("executemany", sql, len(rows)))
+
+        def execute(self, sql, params=None):
+            calls.append(("execute", sql, len(params[1]) if params else 0))
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCur()
+
+        def commit(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mod, "pg_connect", lambda **kw: (connect_kwargs.update(kw), FakeConn())[1])
+    big_diff = [{"f12": f"{600000 + i:06d}", "f14": f"S{i}", "f62": 100.0} for i in range(4001)]
+    monkeypatch.setattr(mod, "fetch_page", lambda page, size: {"data": {"total": 4001, "diff": big_diff}})
+    monkeypatch.setattr(sys, "argv", ["sync_symbol_meta.py", "--page-size", "5000", "--gap", "0"])
+    mod.main()
+    assert connect_kwargs.get("require_password") is True
+    assert any(kind == "executemany" and "symbol_meta" in sql and n == 4001 for kind, sql, n in calls)
+    assert any(kind == "executemany" and "symbol_fundflow_daily" in sql and n == 4001 for kind, sql, n in calls)
+    assert any(kind == "execute" and "SET status = 0" in sql and n == 4001 for kind, sql, n in calls)
 
 
-def test_baostock_normalizes_iso_dates():
+def test_baostock_normalizes_iso_dates_and_atomic_save(tmp_path, monkeypatch):
     mod = _load("baostock_5m", "scripts/backfill/baostock_5m.py")
     assert mod.normalize_iso_date("20260905") == "2026-09-05"
     assert mod.normalize_iso_date("2026-09-05") == "2026-09-05"
     assert mod.normalize_iso_date("bad-date") is None
+
+    target = tmp_path / "progress.json"
+    monkeypatch.setattr(mod, "PROGRESS_FILE", target)
+    replaced: list[tuple[str, str]] = []
+    real_replace = mod.os.replace
+
+    def _track_replace(src, dst):
+        replaced.append((str(src), str(dst)))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(mod.os, "replace", _track_replace)
+    mod.save_progress({"sh.600000": {"done_until": "2026-12-28"}})
+    assert len(replaced) == 1
+    assert replaced[0][1] == str(target)
+    assert json.loads(target.read_text(encoding="utf-8")) == {"sh.600000": {"done_until": "2026-12-28"}}
+
+
+def test_eastmoney_1m_exits_nonzero_on_total_failure_and_uses_shanghai_tz(monkeypatch):
+    mod = _load("eastmoney_1m", "scripts/backfill/eastmoney_1m.py")
+    monkeypatch.setattr(
+        mod,
+        "external_get_json_multi",
+        lambda urls, hosts: {"data": {"klines": ["2026-01-01 09:31,10.0,10.5,10.6,9.9,100,105000"]}},
+    )
+    bars = mod.fetch_klines("600000", 1)
+    expected_close = int(
+        datetime.datetime(2026, 1, 1, 9, 31, tzinfo=datetime.timezone(datetime.timedelta(hours=8))).timestamp() * 1000
+    )
+    assert bars[0]["begin_ts"] == expected_close - 60_000
+
+    monkeypatch.setattr(mod, "fetch_klines", lambda sym, days: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert mod.main(["--symbols", "600000,000001", "--gap", "0"]) == 1
 
 
 def test_ck_lib_header_auth_and_cluster_guard(monkeypatch):

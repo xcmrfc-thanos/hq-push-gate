@@ -66,6 +66,19 @@ def _install_cli_stubs(bin_dir: Path, log_path: Path) -> None:
         header + "record('clickhouse-client', sys.argv[1:])\n",
     )
     _write_exec(
+        bin_dir / "pg_basebackup",
+        header
+        + (
+            "args = sys.argv[1:]\n"
+            "record('pg_basebackup', args)\n"
+            "if '-D' in args:\n"
+            "    out = pathlib.Path(args[args.index('-D') + 1])\n"
+            "    nested = out / 'base' / '1'\n"
+            "    nested.mkdir(parents=True, exist_ok=True)\n"
+            "    (nested / '1234').write_bytes(b'BASEBACKUP-DATA')\n"
+        ),
+    )
+    _write_exec(
         bin_dir / "aws",
         header + "record('aws', sys.argv[1:])\n",
     )
@@ -284,3 +297,87 @@ def test_restore_ck_rejects_backup_name_injection(tmp_path: Path):
             assert res.returncode == 2, f"expected exit 2 for {name!r}, got {res.returncode}"
             assert "invalid backup name" in res.stderr
         assert requests == []
+
+
+def test_backup_basebackup_hashes_nested_files_and_empty_password_keeps_user(tmp_path: Path):
+    bin_dir = tmp_path / "bin"
+    log_path = tmp_path / "cli.log"
+    backup_root = tmp_path / "backups"
+    _install_cli_stubs(bin_dir, log_path)
+
+    with _mock_ck_server() as (ck_url, requests):
+        res = subprocess.run(
+            ["bash", str(BACKUP_SH), "--mode", "basebackup", "--no-upload"],
+            env=_base_env(bin_dir, backup_root, ck_url, CH_USER="hqpush", CH_PASSWORD=""),
+            capture_output=True,
+            text=True,
+        )
+    assert res.returncode == 0, res.stderr
+    out_dir = backup_root / "20261229_120000"
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    file_paths = {item["path"] for item in manifest["files"]}
+    assert "pg_basebackup/base/1/1234" in file_paths
+    assert requests and all(r["auth"].startswith("Basic ") for r in requests)
+    script_text = BACKUP_SH.read_text(encoding="utf-8")
+    assert "json_escape" not in script_text
+    assert 'curl -fsS -m 30 -u ' not in script_text
+    assert "--config -" in script_text
+
+
+def test_restore_pg_s3_filters_pg_prefix_and_drops_dead_flags(tmp_path: Path):
+    import hashlib
+
+    bin_dir = tmp_path / "bin"
+    log_path = tmp_path / "cli.log"
+    backup_root = tmp_path / "backups"
+    _install_cli_stubs(bin_dir, log_path)
+    dump_bytes = b"PGDMP-S3"
+    dump_sha = hashlib.sha256(dump_bytes).hexdigest()
+
+    _write_exec(
+        bin_dir / "aws",
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        f"LOG = pathlib.Path({str(log_path)!r})\n"
+        "args = sys.argv[1:]\n"
+        "with LOG.open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'tool': 'aws', 'args': args}) + '\\n')\n"
+        "dst = pathlib.Path(args[-1])\n"
+        "(dst / 'pg_hqpush.dump').write_bytes(b'PGDMP-S3')\n"
+        "(dst / '_SUCCESS').write_text('2026-12-29T12:00:00Z\\n', encoding='utf-8')\n"
+        f"(dst / 'SHA256SUMS').write_text('{dump_sha}  pg_hqpush.dump\\n'"
+        " + '0'*64 + '  ck_shadow.tar.gz\\n', encoding='utf-8')\n",
+    )
+
+    with _mock_ck_server() as (ck_url, requests):
+        bad = subprocess.run(
+            ["bash", str(RESTORE_SH), "pg", "dummy.dump", "--no-owner"],
+            env=_base_env(bin_dir, backup_root, ck_url),
+            capture_output=True,
+            text=True,
+        )
+        assert bad.returncode == 2
+
+        ok = subprocess.run(
+            ["bash", str(RESTORE_SH), "pg", "s3://hq-bucket/backups/20261229_120000/pg_hqpush.dump"],
+            env=_base_env(bin_dir, backup_root, ck_url),
+            capture_output=True,
+            text=True,
+        )
+        assert ok.returncode == 0, ok.stderr
+
+        ck_res = subprocess.run(
+            ["bash", str(RESTORE_SH), "ck", "bk_20261229_120000"],
+            env=_base_env(bin_dir, backup_root, ck_url),
+            capture_output=True,
+            text=True,
+        )
+        assert ck_res.returncode == 0, ck_res.stderr
+        assert requests == []
+
+    aws_calls = [c for c in _read_calls(log_path) if c["tool"] == "aws"]
+    assert len(aws_calls) == 1
+    aws_args = aws_calls[0]["args"]
+    assert "--exclude" in aws_args and "*" in aws_args
+    assert "pg_hqpush.dump" in aws_args
+    assert "system.backup_log" not in RESTORE_SH.read_text(encoding="utf-8")

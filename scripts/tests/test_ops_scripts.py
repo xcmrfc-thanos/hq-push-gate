@@ -81,6 +81,7 @@ def test_kline_reconcile_canonical_periods_and_report_dir(tmp_path, monkeypatch)
         raise AssertionError("period alias 1h should be rejected")
 
     day_ms = 1767225600000
+    fqt1_calls: list[str] = []
     monkeypatch.setattr(mod.time, "sleep", lambda _: None)
     monkeypatch.setattr(
         mod,
@@ -90,7 +91,10 @@ def test_kline_reconcile_canonical_periods_and_report_dir(tmp_path, monkeypatch)
     monkeypatch.setattr(
         mod,
         "fetch_source_daily",
-        lambda sym, days, fqt: {day_ms: {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}},
+        lambda sym, days, fqt: (
+            fqt1_calls.append(sym),
+            {day_ms: {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}},
+        )[1],
     )
     monkeypatch.setattr(
         mod,
@@ -100,12 +104,23 @@ def test_kline_reconcile_canonical_periods_and_report_dir(tmp_path, monkeypatch)
         ),
     )
     rc = mod.main(["--symbols", "600000", "--days", "1", "--periods", "1m,1d", "--report-dir", str(tmp_path)])
-    assert rc == 0
+    assert rc == 1
+    assert fqt1_calls == []  # fqt=1 must not be fetched when CK already has 1d rows
+    assert "begin_ts >= {since_ms:Int64}" in mod.DAILY_SQL
+    assert "begin_ts >= {since_ms:Int64}" in mod.PERIOD_SQL
     reports = list(tmp_path.glob("report-*.json"))
     assert len(reports) == 1
     report = json.loads(reports[0].read_text(encoding="utf-8"))
     assert report["period_summaries"]["1d"]["issues"] == 1
     assert report["period_summaries"]["1m"]["missing_in_ck"] == 1
+
+    # Clean match returns 0
+    monkeypatch.setattr(
+        mod,
+        "ck_period",
+        lambda base, sym, days, period="1d", **kw: {day_ms: {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5}},
+    )
+    assert mod.main(["--symbols", "600000", "--days", "1", "--periods", "1d", "--report-dir", str(tmp_path)]) == 0
 
 
 def test_replay_execute_dry_run_and_apply_filter_limit_rate():
@@ -128,14 +143,57 @@ def test_replay_execute_dry_run_and_apply_filter_limit_rate():
     assert audit["scanned"] == 2 and audit["matched"] == 1 and audit["would_produce"] == 1
 
     produced: list[tuple[bytes, str]] = []
+    cfg_same_blocked = mod.ReplayConfig(topic="tick_raw", group="replay-audit", dry_run=False)
+    try:
+        cfg_same_blocked.validate()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("same-topic live replay should be rejected without allow_same_topic")
+
     cfg_apply = mod.ReplayConfig(
-        topic="tick_raw", group="replay-audit", from_ms=1500, to_ms=3000, limit=2, dry_run=False
+        topic="tick_raw", group="replay-audit", from_ms=1500, to_ms=3000, limit=2,
+        dry_run=False, allow_same_topic=True,
     )
     audit2 = mod.execute_replay(
         cfg_apply, messages=messages, sink=lambda m, target: produced.append((m.value, target)), sleep=lambda _: None
     )
     assert audit2["produced"] == 2 and audit2["status"] == "ok"
     assert produced == [(b"2", "tick_raw"), (b"3", "tick_raw")]
+
+
+def test_replay_resolve_start_and_watermarks_uses_offsets_for_times():
+    mod = _load("replay_kafka_ticks", "scripts/ops/replay_kafka_ticks.py")
+
+    class FakeTP:
+        def __init__(self, topic, partition, offset=-1):
+            self.topic = topic
+            self.partition = partition
+            self.offset = offset
+
+    class FakeMeta:
+        def __init__(self):
+            self.topics = {"tick_raw": type("T", (), {"partitions": {0: object(), 1: object()}})()}
+
+    class FakeConsumer:
+        def __init__(self):
+            self.offsets_called = False
+
+        def list_topics(self, topic, timeout=10.0):
+            return FakeMeta()
+
+        def get_watermark_offsets(self, tp, timeout=10.0):
+            return (0, 10) if tp.partition == 0 else (5, 20)
+
+        def offsets_for_times(self, tps, timeout=10.0):
+            self.offsets_called = True
+            return [FakeTP(tps[0].topic, 0, 4), FakeTP(tps[1].topic, 1, -1)]
+
+    consumer = FakeConsumer()
+    start_tps, watermarks = mod.resolve_start_and_watermarks(consumer, "tick_raw", 123456, FakeTP)
+    assert consumer.offsets_called is True
+    assert watermarks == {0: 10, 1: 20}
+    assert [(tp.partition, tp.offset) for tp in start_tps] == [(0, 4), (1, 20)]
 
 
 def test_kline_reconcile_compare_mismatch_and_missing():

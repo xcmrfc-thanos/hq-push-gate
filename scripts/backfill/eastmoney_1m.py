@@ -9,6 +9,7 @@ Env:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import sys
@@ -16,14 +17,20 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts._lib.ck import ClickHouseSecurityError, ck_insert_body  # noqa: E402
-from scripts._lib.eastmoney import SecurityError, eastmoney_secid, external_get_json_multi  # noqa: E402
+from scripts._lib.eastmoney import (  # noqa: E402
+    SecurityError,
+    eastmoney_secid,
+    external_get_json_multi,
+)
 
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 ALLOWED_HOSTS = {"push2his.eastmoney.com", "push2delay.eastmoney.com"}
 HOSTS = ["push2his.eastmoney.com", "push2delay.eastmoney.com"]
 FIELDS = "f51,f52,f53,f54,f55,f56,f57"
@@ -47,7 +54,8 @@ def fetch_klines(symbol: str, days: int) -> list[dict[str, Any]]:
     bars: list[dict[str, Any]] = []
     for row in data.get("klines") or []:
         p = row.split(",")
-        close_ts = int(time.mktime(time.strptime(p[0], "%Y-%m-%d %H:%M"))) * 1000
+        close_dt = dt.datetime.strptime(p[0], "%Y-%m-%d %H:%M").replace(tzinfo=SHANGHAI_TZ)
+        close_ts = int(close_dt.timestamp() * 1000)
         bars.append(
             {
                 "market": "A_SHARE",
@@ -83,26 +91,31 @@ def insert_ck(base_url: str, bars: list[dict[str, Any]], version: int) -> None:
     ck_insert_body(base_url, sql, "\n".join(rows) + "\n")
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Backfill recent 1m K-lines from Eastmoney to ClickHouse.")
     ap.add_argument("--symbols", required=True, help="Comma-separated A-share symbols")
     ap.add_argument("--days", type=int, default=5, help="Lookback trading days (max ~5)")
     ap.add_argument("--gap", type=float, default=0.8, help="Delay between requests in seconds")
     ap.add_argument("--ck", default=os.environ.get("HQ_CLICKHOUSE_URL", "http://localhost:23004"))
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     version = int(time.time() * 1_000_000)
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
+    succeeded = 0
     for i, sym in enumerate(symbols):
         try:
             bars = fetch_klines(sym, args.days)
             insert_ck(args.ck, bars, version)
             print(f"{sym}: {len(bars)} bars -> CK")
+            succeeded += 1
         except (SecurityError, ClickHouseSecurityError, Exception) as exc:  # noqa: BLE001
             print(f"{sym}: FAILED {exc}")
         if i < len(symbols) - 1:
             time.sleep(args.gap)
+    if symbols and succeeded == 0:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

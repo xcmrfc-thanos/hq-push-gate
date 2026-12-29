@@ -122,6 +122,7 @@ class ReplayConfig:
     rate: float | None = None
     limit: int = 1000
     dry_run: bool = True
+    allow_same_topic: bool = False
     brokers: str = DEFAULT_BROKERS
     idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
 
@@ -139,6 +140,8 @@ class ReplayConfig:
             raise ValueError("idle-timeout must be > 0")
         if self.from_ms is not None and self.to_ms is not None and self.from_ms > self.to_ms:
             raise ValueError("from-ts must be <= to-ts")
+        if not self.dry_run and self.effective_target() == self.topic.strip() and not self.allow_same_topic:
+            raise ValueError("refusing to replay into the same topic; pass --allow-same-topic or --target-topic")
         self.group = ensure_replay_group(self.group, self.topic)
 
 
@@ -187,10 +190,39 @@ def _normalize_message(msg: Any) -> ReplayMessage:
     )
 
 
+def resolve_start_and_watermarks(
+    consumer: Any,
+    topic: str,
+    from_ms: int | None,
+    topic_partition_cls: Any,
+) -> tuple[list[Any], dict[int, int]]:
+    """Resolve initial partition high-watermarks and seek positions via ``offsets_for_times``."""
+    meta = consumer.list_topics(topic, timeout=10.0)
+    topic_meta = meta.topics.get(topic)
+    if topic_meta is None or not topic_meta.partitions:
+        return [], {}
+    part_ids = sorted(topic_meta.partitions.keys())
+    watermarks: dict[int, int] = {}
+    start_tps: list[Any] = []
+    for pid in part_ids:
+        lo, hi = consumer.get_watermark_offsets(topic_partition_cls(topic, pid), timeout=10.0)
+        watermarks[pid] = int(hi)
+        start_tps.append(topic_partition_cls(topic, pid, int(lo)))
+    if from_ms is not None:
+        lookup = [topic_partition_cls(topic, pid, int(from_ms)) for pid in part_ids]
+        resolved = consumer.offsets_for_times(lookup, timeout=10.0)
+        start_tps = []
+        for tp in resolved:
+            hi = watermarks[int(tp.partition)]
+            offset = int(tp.offset)
+            start_tps.append(topic_partition_cls(topic, int(tp.partition), hi if offset < 0 else min(offset, hi)))
+    return start_tps, watermarks
+
+
 def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
-    """Consume messages until all assigned partitions hit EOF or ``idle_timeout_s`` elapses."""
+    """Seek via ``offsets_for_times`` and stop once all partitions reach initial high-watermarks."""
     try:
-        from confluent_kafka import Consumer, KafkaError  # type: ignore[import-not-found]
+        from confluent_kafka import Consumer, KafkaError, TopicPartition  # type: ignore[import-not-found]
     except Exception as exc:
         raise RuntimeError(
             "confluent-kafka is required for live replay; use --dry-run for safe audit"
@@ -205,11 +237,20 @@ def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
             "auto.offset.reset": "earliest",
         }
     )
-    consumer.subscribe([config.topic])
-    eof_partitions: set[int] = set()
-    last_msg_at = time.monotonic()
     try:
-        while True:
+        start_tps, high_watermarks = resolve_start_and_watermarks(
+            consumer, config.topic, config.from_ms, TopicPartition
+        )
+        if not start_tps:
+            return
+        done_partitions: set[int] = {
+            int(tp.partition) for tp in start_tps if int(tp.offset) >= high_watermarks[int(tp.partition)]
+        }
+        if len(done_partitions) >= len(high_watermarks):
+            return
+        consumer.assign([tp for tp in start_tps if int(tp.partition) not in done_partitions])
+        last_msg_at = time.monotonic()
+        while len(done_partitions) < len(high_watermarks):
             raw = consumer.poll(1.0)
             if raw is None:
                 if (time.monotonic() - last_msg_at) >= config.idle_timeout_s:
@@ -218,12 +259,15 @@ def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
             err = raw.error()
             if err is not None:
                 if getattr(err, "code", lambda: None)() == KafkaError._PARTITION_EOF:
-                    eof_partitions.add(int(raw.partition()))
-                    assigned = consumer.assignment()
-                    if assigned and len(eof_partitions) >= len(assigned):
-                        break
+                    done_partitions.add(int(raw.partition()))
                     continue
                 raise RuntimeError(f"kafka consume error: {err}")
+            pid = int(raw.partition())
+            offset = int(raw.offset())
+            hw = high_watermarks.get(pid, offset + 1)
+            if offset >= hw:
+                done_partitions.add(pid)
+                continue
             last_msg_at = time.monotonic()
             ts_type, ts_ms = raw.timestamp()
             if ts_type == 0:
@@ -233,9 +277,11 @@ def consume_kafka_messages(config: ReplayConfig) -> Iterator[ReplayMessage]:
                 value=raw.value(),
                 timestamp_ms=int(ts_ms) if ts_ms is not None else None,
                 headers=raw.headers(),
-                offset=raw.offset(),
-                partition=raw.partition(),
+                offset=offset,
+                partition=pid,
             )
+            if offset >= hw - 1:
+                done_partitions.add(pid)
     finally:
         consumer.close()
 
@@ -387,6 +433,11 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--limit", type=int, default=1000, help="Maximum messages to replay")
     ap.add_argument("--idle-timeout", type=float, default=DEFAULT_IDLE_TIMEOUT_S, help="Stop after idle seconds")
     ap.add_argument("--brokers", default=DEFAULT_BROKERS, help="Kafka bootstrap servers")
+    ap.add_argument(
+        "--allow-same-topic",
+        action="store_true",
+        help="Explicitly allow live replay when target_topic equals topic",
+    )
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true", help="Plan only (default)")
     mode.add_argument("--apply", dest="dry_run", action="store_false", help="Execute live replay")
@@ -408,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
             rate=args.rate,
             limit=args.limit,
             dry_run=bool(args.dry_run),
+            allow_same_topic=bool(args.allow_same_topic),
             brokers=args.brokers,
             idle_timeout_s=args.idle_timeout,
         )

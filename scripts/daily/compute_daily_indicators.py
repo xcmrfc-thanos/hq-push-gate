@@ -21,15 +21,19 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts._lib.ck import ck_insert_body, ck_post_query  # noqa: E402
+from scripts._lib.ck import ck_insert_body, ck_post_query, ck_post_text  # noqa: E402
 
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 DEFAULT_LOOKBACK_CALENDAR_DAYS = 200
 MIN_BARS_FOR_FULL_INDICATORS = 60
+SYMBOL_CHUNK_SIZE = 250
+ROLLUP_LOOKBACK_CALENDAR_DAYS = 20
 
 
 def _ema_series(values: list[float], period: int) -> list[float]:
@@ -193,6 +197,17 @@ class CHClient:
         rows = data.get("data", [])
         return list(rows) if isinstance(rows, list) else []
 
+    def query_tsv(self, sql: str, params: dict[str, str]) -> list[str]:
+        raw = ck_post_text(
+            self.url,
+            sql,
+            params,
+            user=self.user,
+            password=self.password,
+            allow_cluster=self.allow_cluster,
+        )
+        return [line for line in raw.splitlines() if line]
+
     def execute(self, sql: str, body: bytes | None = None, params: dict[str, str] | None = None) -> None:
         ck_insert_body(
             self.url,
@@ -205,9 +220,18 @@ class CHClient:
         )
 
 
+def _date_to_shanghai_ms(iso_date: str) -> int:
+    day = datetime.date.fromisoformat(iso_date)
+    return int(datetime.datetime(day.year, day.month, day.day, tzinfo=SHANGHAI_TZ).timestamp() * 1000)
+
+
 def rollup_kline_to_daily(ch: CHClient, market: str, since_date: str) -> None:
-    """Roll up 1m bars into ``stock_daily`` using the prior trading day's close as ``pre_close``."""
+    """Roll up deduplicated 1m bars into ``stock_daily`` with a 20-day ``begin_ts`` lookback."""
     ver = str(int(time.time() * 1000))
+    lookback_date = (
+        datetime.date.fromisoformat(since_date) - datetime.timedelta(days=ROLLUP_LOOKBACK_CALENDAR_DAYS)
+    ).isoformat()
+    since_ms = str(_date_to_shanghai_ms(lookback_date))
     sql = """
 INSERT INTO stock_daily (
   market, symbol, date, open, high, low, close, pre_close, pct_chg, volume, amount, ingest_version
@@ -250,15 +274,28 @@ FROM (
       argMax(close, begin_ts) AS close,
       sum(volume) AS volume,
       sum(amount) AS amount
-    FROM kline_local
-    WHERE market = {mkt:String} AND period_min = 1
-      AND toDate(toDateTime(intDiv(begin_ts, 1000), 'Asia/Shanghai')) >= {d0:Date} - 7
+    FROM (
+      SELECT
+        market,
+        symbol,
+        begin_ts,
+        argMax(open, ingest_version) AS open,
+        argMax(high, ingest_version) AS high,
+        argMax(low, ingest_version) AS low,
+        argMax(close, ingest_version) AS close,
+        argMax(volume, ingest_version) AS volume,
+        argMax(amount, ingest_version) AS amount
+      FROM kline_local
+      WHERE market = {mkt:String} AND period_min = 1
+        AND begin_ts >= {since_ms:Int64}
+      GROUP BY market, symbol, begin_ts
+    )
     GROUP BY market, symbol, date
   )
 )
 WHERE date >= {d0:Date}
 """
-    ch.execute(sql, params={"mkt": market, "d0": since_date, "ver": ver})
+    ch.execute(sql, params={"mkt": market, "d0": since_date, "since_ms": since_ms, "ver": ver})
 
 
 def detect_missing(
@@ -362,6 +399,28 @@ def build_indicator_summary(
     return summary
 
 
+def _parse_daily_tsv(lines: list[str]) -> dict[str, list[dict[str, Any]]]:
+    by_sym: dict[str, list[dict[str, Any]]] = {}
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) < 9:
+            continue
+        by_sym.setdefault(parts[0], []).append(
+            {
+                "symbol": parts[0],
+                "date": parts[1],
+                "open": float(parts[2]),
+                "high": float(parts[3]),
+                "low": float(parts[4]),
+                "close": float(parts[5]),
+                "pct_chg": float(parts[6]),
+                "volume": float(parts[7]),
+                "amount": float(parts[8]),
+            }
+        )
+    return by_sym
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Compute daily technical indicators into stock_daily_indicator.")
     ap.add_argument("--market", default="A_SHARE")
@@ -371,6 +430,7 @@ def main() -> int:
     ap.add_argument("--rollup-kline", action="store_true", help="Roll up 1m kline_local into stock_daily first")
     ap.add_argument("--allow-cluster", action="store_true", help="Allow non-loopback ClickHouse host")
     ap.add_argument("--batch-size", type=int, default=1000)
+    ap.add_argument("--chunk-size", type=int, default=SYMBOL_CHUNK_SIZE, help="Symbols per fetch/compute chunk")
     ap.add_argument("--dry-run", action="store_true", help="Compute and print samples without writing")
     args = ap.parse_args()
 
@@ -382,69 +442,100 @@ def main() -> int:
         password=os.environ.get("HQ_CLICKHOUSE_PASSWORD", ""),
         allow_cluster=True if args.allow_cluster else None,
     )
-    d1 = datetime.date.today().isoformat()
-    d0 = (datetime.date.today() - datetime.timedelta(days=max(args.lookback, 90))).isoformat()
+    today = datetime.datetime.now(SHANGHAI_TZ).date()
+    d1 = today.isoformat()
+    d0 = (today - datetime.timedelta(days=max(args.lookback, 90))).isoformat()
 
     if args.rollup_kline and not args.dry_run:
-        rollup_since = (datetime.date.today() - datetime.timedelta(days=max(args.days * 2, 7))).isoformat()
+        rollup_since = (today - datetime.timedelta(days=max(args.days * 2, 7))).isoformat()
         rollup_kline_to_daily(ch, args.market, rollup_since)
 
-    params: dict[str, str] = {"mkt": args.market, "d0": d0, "d1": d1}
-    sym_filter = ""
+    base_params: dict[str, str] = {"mkt": args.market, "d0": d0, "d1": d1}
     requested_symbols: list[str] = []
     if args.symbols.strip():
         syms = [s.strip() for s in args.symbols.split(",") if s.strip()]
         requested_symbols = [s for s in syms if s.replace(".", "").replace("-", "").isalnum()]
-        params["syms"] = "[" + ",".join(f"'{s}'" for s in requested_symbols) + "]"
-        sym_filter = " AND symbol IN {syms:Array(String)}"
-
-    sql = (
-        "SELECT symbol, toString(date) AS date, "
-        "argMax(open, ingest_version) AS open, argMax(high, ingest_version) AS high, "
-        "argMax(low, ingest_version) AS low, argMax(close, ingest_version) AS close, "
-        "argMax(pct_chg, ingest_version) AS pct_chg, argMax(volume, ingest_version) AS volume, "
-        "argMax(amount, ingest_version) AS amount "
-        f"FROM stock_daily WHERE market = {{mkt:String}} AND date >= {{d0:Date}} AND date <= {{d1:Date}}{sym_filter} "
-        "GROUP BY symbol, date ORDER BY symbol, date FORMAT JSON"
-    )
-    raw_rows = ch.query_json(sql, params)
-    by_sym: dict[str, list[dict[str, Any]]] = {}
-    for r in raw_rows:
-        by_sym.setdefault(str(r["symbol"]), []).append(r)
-
-    compute_started = time.monotonic()
-    ver = int(time.time() * 1000)
-    out_rows: list[dict[str, Any]] = []
-    for sym, bars in by_sym.items():
-        out_rows.extend(
-            compute_indicators_for_symbol(args.market, sym, bars, emit_last_n=args.days, ingest_version=ver)
+        target_symbols = list(requested_symbols)
+    else:
+        sym_sql = (
+            "SELECT DISTINCT symbol FROM stock_daily "
+            "WHERE market = {mkt:String} AND date >= {d0:Date} AND date <= {d1:Date} "
+            "ORDER BY symbol FORMAT TabSeparated"
         )
+        target_symbols = [s.strip() for s in ch.query_tsv(sym_sql, base_params) if s.strip()]
 
+    chunk_step = max(1, args.chunk_size)
+    write_step = max(args.batch_size, 100)
+    ver = int(time.time() * 1000)
+    compute_elapsed_ms = 0
+    symbols_covered = 0
+    rows_computed = 0
     rows_written = 0
-    if not args.dry_run:
-        step = max(args.batch_size, 100)
-        for i in range(0, len(out_rows), step):
-            batch = out_rows[i : i + step]
-            payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in batch) + "\n").encode("utf-8")
-            ch.execute("INSERT INTO stock_daily_indicator FORMAT JSONEachRow", body=payload)
-            rows_written += len(batch)
+    samples: list[dict[str, Any]] = []
+    missing_symbols: list[str] = []
+    insufficient_history: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
 
-    compute_elapsed_ms = int(round((time.monotonic() - compute_started) * 1000))
-    elapsed_ms = int(round((time.monotonic() - started) * 1000))
-    missing = detect_missing(requested_symbols, by_sym)
+    chunk_sql = (
+        "SELECT symbol, toString(date), "
+        "argMax(open, ingest_version), argMax(high, ingest_version), "
+        "argMax(low, ingest_version), argMax(close, ingest_version), "
+        "argMax(pct_chg, ingest_version), argMax(volume, ingest_version), "
+        "argMax(amount, ingest_version) "
+        "FROM stock_daily WHERE market = {mkt:String} AND date >= {d0:Date} AND date <= {d1:Date} "
+        "AND symbol IN {syms:Array(String)} "
+        "GROUP BY symbol, date ORDER BY symbol, date FORMAT TabSeparated"
+    )
+
+    for i in range(0, len(target_symbols), chunk_step):
+        chunk_syms = target_symbols[i : i + chunk_step]
+        params = {**base_params, "syms": "[" + ",".join(f"'{s}'" for s in chunk_syms) + "]"}
+        by_sym = _parse_daily_tsv(ch.query_tsv(chunk_sql, params))
+        symbols_covered += len(by_sym)
+
+        compute_started = time.monotonic()
+        chunk_rows: list[dict[str, Any]] = []
+        for sym, bars in by_sym.items():
+            chunk_rows.extend(
+                compute_indicators_for_symbol(args.market, sym, bars, emit_last_n=args.days, ingest_version=ver)
+            )
+        rows_computed += len(chunk_rows)
+        if args.dry_run and len(samples) < 5:
+            samples.extend(chunk_rows[: 5 - len(samples)])
+        if not args.dry_run:
+            for j in range(0, len(chunk_rows), write_step):
+                batch = chunk_rows[j : j + write_step]
+                payload = ("\n".join(json.dumps(r, ensure_ascii=False) for r in batch) + "\n").encode("utf-8")
+                ch.execute("INSERT INTO stock_daily_indicator FORMAT JSONEachRow", body=payload)
+                rows_written += len(batch)
+        compute_elapsed_ms += round((time.monotonic() - compute_started) * 1000)
+
+        chunk_missing = detect_missing(chunk_syms if requested_symbols else [], by_sym)
+        missing_symbols.extend(chunk_missing["missing_symbols"])
+        insufficient_history.extend(chunk_missing["insufficient_history"])
+        warnings.extend(chunk_missing["warnings"])
+
+    if symbols_covered == 0 and not any(w.get("type") == "no_data" for w in warnings):
+        warnings.append({"type": "no_data", "message": "no symbols covered in requested window"})
+    elapsed_ms = round((time.monotonic() - started) * 1000)
+    missing = {
+        "missing_symbols": missing_symbols,
+        "insufficient_history": insufficient_history,
+        "warnings": warnings,
+    }
     summary = build_indicator_summary(
         market=args.market,
         days=args.days,
         dry_run=args.dry_run,
         symbols_requested=requested_symbols,
-        symbols_covered=len(by_sym),
-        rows_computed=len(out_rows),
+        symbols_covered=symbols_covered,
+        rows_computed=rows_computed,
         rows_written=rows_written,
         elapsed_ms=elapsed_ms,
         compute_elapsed_ms=compute_elapsed_ms,
         missing=missing,
         rollup_since=rollup_since,
-        samples=out_rows[:5] if args.dry_run else None,
+        samples=samples if args.dry_run else None,
     )
     print(json.dumps(summary, ensure_ascii=False))
     return 0

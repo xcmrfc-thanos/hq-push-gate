@@ -41,10 +41,6 @@ require_value() {
   fi
 }
 
-json_escape() {
-  python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$1"
-}
-
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode) require_value "$@"; MODE="$2"; shift 2 ;;
@@ -168,11 +164,14 @@ else
       return 1
     fi
     local sql="ALTER TABLE ${t} FREEZE WITH NAME 'bk_${STAMP}'"
-    if [ -n "$CH_PASSWORD" ]; then
-      curl -fsS -m 30 -u "$CH_USER:$CH_PASSWORD" "$CH_URL/" --data-urlencode "query=${sql}"
-    else
-      curl -fsS -m 30 "$CH_URL/" --data-urlencode "query=${sql}"
-    fi
+    CH_USER="$CH_USER" CH_PASSWORD="$CH_PASSWORD" python3 -c '
+import os
+def esc(s): return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "")
+u = os.environ.get("CH_USER", "")
+p = os.environ.get("CH_PASSWORD", "")
+if u or p:
+    print(f"user = \"{esc(u)}:{esc(p)}\"")
+' | curl -fsS -m 30 --config - "$CH_URL/" --data-urlencode "query=${sql}"
   }
 
   echo "[2/3] ClickHouse FREEZE: $CH_TABLES (backup_name=bk_$STAMP)"
@@ -198,7 +197,7 @@ echo "[3/3] write manifest & SHA256SUMS -> $OUT_DIR"
   : > SHA256SUMS
   while IFS= read -r rel; do
     printf '%s  %s\n' "$(sha256_file "$rel")" "$rel" >> SHA256SUMS
-  done < <(find . -maxdepth 2 -type f ! -name manifest.json ! -name SHA256SUMS ! -name _SUCCESS -print | sed 's|^\./||' | sort)
+  done < <(find . -type f ! -name manifest.json ! -name SHA256SUMS ! -name _SUCCESS -print | sed 's|^\./||' | sort)
 )
 
 python3 - "$OUT_DIR" "$STAMP" "$MODE" "$SKIP_PG" "${PGDATABASE:-}" "$SKIP_CK" "${S3_BUCKET:+s3://${S3_BUCKET}/${S3_PREFIX}/${STAMP}}" <<'PY'

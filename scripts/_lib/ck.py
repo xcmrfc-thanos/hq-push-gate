@@ -73,6 +73,29 @@ def _multipart_form(fields: dict[str, str]) -> tuple[bytes, str]:
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
+def ck_post_text(
+    base_url: str,
+    sql: str,
+    params: dict[str, str] | None = None,
+    *,
+    user: str | None = None,
+    password: str | None = None,
+    timeout: int = 30,
+    allow_cluster: bool | None = None,
+) -> str:
+    """Execute a parameterized ClickHouse query via POST multipart/form-data and return raw text."""
+    target = validate_ck_url(base_url, allow_cluster=allow_cluster)
+    fields: dict[str, str] = {"query": sql}
+    if params:
+        for k, v in params.items():
+            fields[f"param_{k}"] = v
+    body, content_type = _multipart_form(fields)
+    headers = {**basic_auth_header(user, password), "Content-Type": content_type}
+    req = urllib.request.Request(f"{target}/", data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8")
+
+
 def ck_post_query(
     base_url: str,
     sql: str,
@@ -84,17 +107,16 @@ def ck_post_query(
     allow_cluster: bool | None = None,
 ) -> dict[str, Any]:
     """Execute a parameterized ClickHouse query via POST multipart/form-data."""
-    target = validate_ck_url(base_url, allow_cluster=allow_cluster)
-    fields: dict[str, str] = {"query": sql}
-    if params:
-        for k, v in params.items():
-            fields[f"param_{k}"] = v
-    body, content_type = _multipart_form(fields)
-    headers = {**basic_auth_header(user, password), "Content-Type": content_type}
-    req = urllib.request.Request(f"{target}/", data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw.strip() else {}
+    raw = ck_post_text(
+        base_url,
+        sql,
+        params,
+        user=user,
+        password=password,
+        timeout=timeout,
+        allow_cluster=allow_cluster,
+    )
+    return json.loads(raw) if raw.strip() else {}
 
 
 def ck_insert_body(

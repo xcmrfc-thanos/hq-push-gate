@@ -16,6 +16,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -24,6 +25,8 @@ if str(_REPO_ROOT) not in sys.path:
 from scripts._lib.eastmoney import external_get_json_multi  # noqa: E402
 from scripts._lib.pg import pg_connect  # noqa: E402
 
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
+MIN_FULL_FETCH_SYMBOLS = 4000
 ALLOWED_HOSTS = {"push2.eastmoney.com", "push2delay.eastmoney.com"}
 HOSTS = ["push2.eastmoney.com", "push2delay.eastmoney.com"]
 FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
@@ -38,22 +41,40 @@ INSERT INTO symbol_meta (
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (market, symbol) DO UPDATE SET
   name = EXCLUDED.name,
-  board = EXCLUDED.board,
-  list_date = EXCLUDED.list_date,
+  board = COALESCE(EXCLUDED.board, symbol_meta.board),
+  list_date = COALESCE(EXCLUDED.list_date, symbol_meta.list_date),
   status = EXCLUDED.status,
   is_st = EXCLUDED.is_st,
   market_board = EXCLUDED.market_board,
-  industry = EXCLUDED.industry,
-  market_cap = EXCLUDED.market_cap,
-  float_cap = EXCLUDED.float_cap,
-  pe_ttm = EXCLUDED.pe_ttm,
-  pb = EXCLUDED.pb,
-  turnover_rate = EXCLUDED.turnover_rate,
-  volume_ratio = EXCLUDED.volume_ratio,
-  concepts = EXCLUDED.concepts,
-  main_net_inflow = EXCLUDED.main_net_inflow,
-  main_inflow_pct = EXCLUDED.main_inflow_pct,
-  roe = EXCLUDED.roe
+  industry = COALESCE(EXCLUDED.industry, symbol_meta.industry),
+  market_cap = COALESCE(EXCLUDED.market_cap, symbol_meta.market_cap),
+  float_cap = COALESCE(EXCLUDED.float_cap, symbol_meta.float_cap),
+  pe_ttm = COALESCE(EXCLUDED.pe_ttm, symbol_meta.pe_ttm),
+  pb = COALESCE(EXCLUDED.pb, symbol_meta.pb),
+  turnover_rate = COALESCE(EXCLUDED.turnover_rate, symbol_meta.turnover_rate),
+  volume_ratio = COALESCE(EXCLUDED.volume_ratio, symbol_meta.volume_ratio),
+  concepts = COALESCE(EXCLUDED.concepts, symbol_meta.concepts),
+  main_net_inflow = COALESCE(EXCLUDED.main_net_inflow, symbol_meta.main_net_inflow),
+  main_inflow_pct = COALESCE(EXCLUDED.main_inflow_pct, symbol_meta.main_inflow_pct),
+  roe = COALESCE(EXCLUDED.roe, symbol_meta.roe)
+"""
+
+UPSERT_FUNDFLOW = """
+INSERT INTO symbol_fundflow_daily (
+  market, symbol, trade_date, main_net_inflow, main_inflow_pct, turnover_rate, volume_ratio
+)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (market, symbol, trade_date) DO UPDATE SET
+  main_net_inflow = COALESCE(EXCLUDED.main_net_inflow, symbol_fundflow_daily.main_net_inflow),
+  main_inflow_pct = COALESCE(EXCLUDED.main_inflow_pct, symbol_fundflow_daily.main_inflow_pct),
+  turnover_rate = COALESCE(EXCLUDED.turnover_rate, symbol_fundflow_daily.turnover_rate),
+  volume_ratio = COALESCE(EXCLUDED.volume_ratio, symbol_fundflow_daily.volume_ratio)
+"""
+
+DEACTIVATE_UNSEEN = """
+UPDATE symbol_meta
+SET status = 0
+WHERE market = %s AND status = 1 AND NOT (symbol = ANY(%s))
 """
 
 
@@ -114,66 +135,99 @@ def fetch_page(page: int, size: int) -> dict[str, Any]:
     return external_get_json_multi(urls, ALLOWED_HOSTS)
 
 
+def build_page_rows(
+    diff: list[dict[str, Any]],
+    trade_date: str,
+) -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[str]]:
+    """Build batched ``symbol_meta`` and ``symbol_fundflow_daily`` rows from one Eastmoney page."""
+    meta_rows: list[tuple[Any, ...]] = []
+    ff_rows: list[tuple[Any, ...]] = []
+    codes: list[str] = []
+    for d in diff:
+        code = str(d.get("f12", ""))
+        if len(code) != 6:
+            continue
+        name = str(d.get("f14", ""))
+        industry = d.get("f100") or None
+        concepts_raw = d.get("f103")
+        concepts = (
+            str(concepts_raw).strip()
+            if isinstance(concepts_raw, str) and concepts_raw.strip()
+            else None
+        )
+        list_date = parse_list_date(d.get("f26"))
+        turnover_rate = num_or_none(d.get("f8"))
+        volume_ratio = num_or_none(d.get("f10"))
+        main_net_inflow = num_or_none(d.get("f62"))
+        main_inflow_pct = num_or_none(d.get("f184"))
+        meta_rows.append(
+            (
+                "A_SHARE",
+                code,
+                name,
+                industry,
+                list_date,
+                1,
+                derive_is_st(name),
+                derive_market_board(code),
+                industry,
+                num_or_none(d.get("f20")),
+                num_or_none(d.get("f21")),
+                num_or_none(d.get("f9")),
+                num_or_none(d.get("f23")),
+                turnover_rate,
+                volume_ratio,
+                concepts,
+                main_net_inflow,
+                main_inflow_pct,
+                num_or_none(d.get("f37")),
+            )
+        )
+        ff_rows.append(
+            ("A_SHARE", code, trade_date, main_net_inflow, main_inflow_pct, turnover_rate, volume_ratio)
+        )
+        codes.append(code)
+    return meta_rows, ff_rows, codes
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Sync A-share metadata into PostgreSQL symbol_meta.")
     ap.add_argument("--page-size", type=int, default=200)
     ap.add_argument("--gap", type=float, default=0.5)
     args = ap.parse_args()
 
-    conn = pg_connect()
-    total, page = 0, 1
+    trade_date = dt.datetime.now(SHANGHAI_TZ).date().isoformat()
+    conn = pg_connect(require_password=True)
+    total, page, deactivated = 0, 1, 0
+    seen: set[str] = set()
+    full_fetch_ok = False
     try:
         with conn.cursor() as cur:
             while True:
                 data = fetch_page(page, args.page_size).get("data") or {}
                 diff = data.get("diff") or []
                 if not diff:
+                    if page > 1:
+                        full_fetch_ok = True
                     break
-                for d in diff:
-                    code = str(d.get("f12", ""))
-                    if len(code) != 6:
-                        continue
-                    name = str(d.get("f14", ""))
-                    industry = d.get("f100") or None
-                    concepts_raw = d.get("f103")
-                    concepts = (
-                        str(concepts_raw).strip()
-                        if isinstance(concepts_raw, str) and concepts_raw.strip()
-                        else None
-                    )
-                    list_date = parse_list_date(d.get("f26"))
-                    cur.execute(
-                        UPSERT,
-                        (
-                            "A_SHARE",
-                            code,
-                            name,
-                            industry,
-                            list_date,
-                            1,
-                            derive_is_st(name),
-                            derive_market_board(code),
-                            industry,
-                            num_or_none(d.get("f20")),
-                            num_or_none(d.get("f21")),
-                            num_or_none(d.get("f9")),
-                            num_or_none(d.get("f23")),
-                            num_or_none(d.get("f8")),
-                            num_or_none(d.get("f10")),
-                            concepts,
-                            num_or_none(d.get("f62")),
-                            num_or_none(d.get("f184")),
-                            num_or_none(d.get("f37")),
-                        ),
-                    )
+                meta_rows, ff_rows, codes = build_page_rows(diff, trade_date)
+                if meta_rows:
+                    cur.executemany(UPSERT, meta_rows)
+                    cur.executemany(UPSERT_FUNDFLOW, ff_rows)
+                    seen.update(codes)
                 conn.commit()
-                total += len(diff)
-                got = data.get("total") or 0
-                if page * args.page_size >= got:
+                total += len(meta_rows)
+                got = int(data.get("total") or 0)
+                if got > 0 and page * args.page_size >= got:
+                    full_fetch_ok = True
                     break
                 page += 1
                 time.sleep(args.gap)
-        print(f"symbol_meta upserted: {total}")
+            if full_fetch_ok and len(seen) > MIN_FULL_FETCH_SYMBOLS:
+                cur.execute(DEACTIVATE_UNSEEN, ("A_SHARE", sorted(seen)))
+                deactivated = int(getattr(cur, "rowcount", 0) or 0)
+                conn.commit()
+        print(f"symbol_meta upserted: {total} (fundflow_date={trade_date}, deactivated={deactivated})")
     finally:
         conn.close()
 

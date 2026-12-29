@@ -16,10 +16,12 @@ import datetime as dt
 import json
 import os
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -27,6 +29,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts._lib.ck import ck_insert_body  # noqa: E402
 
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 PROGRESS_FILE = _REPO_ROOT / "data" / "backfill-progress" / "baostock_5m.json"
 FIELDS = "date,time,open,high,low,close,volume,amount"
 SQL = (
@@ -45,9 +48,30 @@ def load_progress() -> dict[str, dict[str, str]]:
 
 
 def save_progress(p: dict[str, dict[str, str]]) -> None:
+    """Persist progress atomically via a same-directory temp file and ``os.replace``."""
     PROGRESS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with PROGRESS_FILE.open("w", encoding="utf-8") as f:
-        json.dump(p, f, ensure_ascii=False, indent=1)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=PROGRESS_FILE.parent,
+            prefix=f".{PROGRESS_FILE.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as f:
+            tmp_path = f.name
+            json.dump(p, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, PROGRESS_FILE)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def normalize_iso_date(raw: str | None) -> str | None:
@@ -89,7 +113,8 @@ def fetch_segment(bs_mod: Any, code: str, start: str, end: str) -> tuple[list[di
         row = rs.get_row_data()
         t = row[1]
         day, hm = t[:8], t[8:12]
-        close_ts = int(time.mktime(time.strptime(f"{day} {hm}", "%Y%m%d %H%M"))) * 1000
+        close_dt = dt.datetime.strptime(f"{day} {hm}", "%Y%m%d %H%M").replace(tzinfo=SHANGHAI_TZ)
+        close_ts = int(close_dt.timestamp() * 1000)
         o, c, h, l_val = (float(x) if x else 0.0 for x in (row[2], row[5], row[3], row[4]))
         if o <= 0:
             continue

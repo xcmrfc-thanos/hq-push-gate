@@ -4,7 +4,7 @@
 # Subcommands:
 #   verify <backup-dir>                     Verify _SUCCESS marker and SHA256SUMS
 #   pg <dump-file|backup-dir|s3-uri>        Restore logical dump with pg_restore
-#   ck <backup-name> [--shadow-dir DIR]     Inspect system.backup_log and print attach steps
+#   ck <backup-name> [--shadow-dir DIR]     Inspect local shadow dir and print attach steps
 #   pitr --target-time <RFC3339>            Emit CloudNativePG PITR recovery Cluster manifest
 #
 # Credentials are read solely from environment variables.
@@ -18,10 +18,10 @@ Usage: scripts/restore/restore.sh <command> [options]
 Commands:
   verify <backup-dir>
       Verify backup bundle integrity (_SUCCESS marker + SHA256SUMS).
-  pg <dump-file|backup-dir|s3-uri> [--clean] [--single-transaction] [--no-owner]
-      Restore a pg_dump -Fc artifact into PGDATABASE using pg_restore.
+  pg <dump-file|backup-dir|s3-uri> [--clean] [--single-transaction]
+      Restore a pg_dump -Fc artifact into PGDATABASE using pg_restore (--no-owner --no-privileges).
   ck <backup-name> [--shadow-dir DIR]
-      Query ClickHouse system.backup_log and print partition restore steps.
+      Inspect a ClickHouse FREEZE shadow dir and print partition restore steps.
   pitr --target-time <RFC3339> [--name <recovery-cluster>] [--namespace ns-infra]
       Print a CloudNativePG recovery Cluster manifest for PITR.
   -h, --help
@@ -66,12 +66,11 @@ cmd_pg() {
   local src="${1:-}"
   shift || true
   [ -n "$src" ] || { echo "pg: missing <dump-file|backup-dir|s3-uri>" >&2; usage >&2; exit 2; }
-  local clean=0 single_tx=0 no_owner=1
+  local clean=0 single_tx=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --clean) clean=1; shift ;;
       --single-transaction) single_tx=1; shift ;;
-      --no-owner) no_owner=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) echo "pg: unknown option $1" >&2; exit 2 ;;
     esac
@@ -93,20 +92,63 @@ cmd_pg() {
   if [[ "$src" == s3://* ]]; then
     command -v aws >/dev/null 2>&1 || { echo "pg: aws CLI missing for s3 URI" >&2; exit 127; }
     RESTORE_TMPDIR="$(mktemp -d)"
-    local s3dir aws_region
-    s3dir="$(dirname "$src")"
+    local s3dir target_name aws_region
+    local -a s3_filters=(--exclude "*" --include "_SUCCESS" --include "SHA256SUMS" --include "manifest.json")
+    if [[ "$src" == */ ]]; then
+      s3dir="${src%/}"
+      target_name=""
+      s3_filters+=(--include "pg_*.dump")
+    else
+      s3dir="$(dirname "$src")"
+      target_name="$(basename "$src")"
+      if [[ "$target_name" == pg_*.dump || "$target_name" == *.dump ]]; then
+        s3_filters+=(--include "$target_name")
+      else
+        s3dir="${src%/}"
+        target_name=""
+        s3_filters+=(--include "pg_*.dump")
+      fi
+    fi
     aws_region="${S3_REGION:-${AWS_DEFAULT_REGION:-}}"
     if [ -n "${S3_ENDPOINT_URL:-}" ] && [ -n "$aws_region" ]; then
-      aws --endpoint-url "$S3_ENDPOINT_URL" --region "$aws_region" s3 cp --recursive "$s3dir" "$RESTORE_TMPDIR/"
+      aws --endpoint-url "$S3_ENDPOINT_URL" --region "$aws_region" s3 cp --recursive "${s3_filters[@]}" "$s3dir/" "$RESTORE_TMPDIR/"
     elif [ -n "${S3_ENDPOINT_URL:-}" ]; then
-      aws --endpoint-url "$S3_ENDPOINT_URL" s3 cp --recursive "$s3dir" "$RESTORE_TMPDIR/"
+      aws --endpoint-url "$S3_ENDPOINT_URL" s3 cp --recursive "${s3_filters[@]}" "$s3dir/" "$RESTORE_TMPDIR/"
     elif [ -n "$aws_region" ]; then
-      aws --region "$aws_region" s3 cp --recursive "$s3dir" "$RESTORE_TMPDIR/"
+      aws --region "$aws_region" s3 cp --recursive "${s3_filters[@]}" "$s3dir/" "$RESTORE_TMPDIR/"
     else
-      aws s3 cp --recursive "$s3dir" "$RESTORE_TMPDIR/"
+      aws s3 cp --recursive "${s3_filters[@]}" "$s3dir/" "$RESTORE_TMPDIR/"
     fi
-    cmd_verify "$RESTORE_TMPDIR"
-    src="$RESTORE_TMPDIR/$(basename "$src")"
+    [ -f "$RESTORE_TMPDIR/_SUCCESS" ] || { echo "verify: missing _SUCCESS marker in $RESTORE_TMPDIR" >&2; exit 1; }
+    [ -f "$RESTORE_TMPDIR/SHA256SUMS" ] || { echo "verify: missing SHA256SUMS in $RESTORE_TMPDIR" >&2; exit 1; }
+    if [ -z "$target_name" ]; then
+      local cand
+      cand="$(find "$RESTORE_TMPDIR" -maxdepth 1 -type f -name 'pg_*.dump' | sort | head -1)"
+      [ -n "$cand" ] || { echo "pg: no pg_*.dump downloaded from $s3dir" >&2; exit 1; }
+      target_name="$(basename "$cand")"
+    fi
+    python3 - "$RESTORE_TMPDIR" "$target_name" <<'PY'
+import hashlib, pathlib, sys
+root, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+expected = None
+for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+    if not line.strip():
+        continue
+    digest, rel = line.split("  ", 1)
+    if rel == name:
+        expected = digest
+        break
+if expected is None:
+    sys.exit(f"verify: {name} missing from SHA256SUMS")
+target = root / name
+if not target.is_file():
+    sys.exit(f"verify: downloaded dump not found: {target}")
+actual = hashlib.sha256(target.read_bytes()).hexdigest()
+if actual != expected:
+    sys.exit(f"verify: sha256 mismatch for {name}: expected {expected} got {actual}")
+PY
+    echo "[verify] OK: $RESTORE_TMPDIR/$target_name (completed $(cat "$RESTORE_TMPDIR/_SUCCESS"))"
+    src="$RESTORE_TMPDIR/$target_name"
   elif [ -d "$src" ]; then
     if [ -f "$src/_SUCCESS" ] && [ -f "$src/SHA256SUMS" ]; then
       cmd_verify "$src"
@@ -118,10 +160,7 @@ cmd_pg() {
   fi
   [ -f "$src" ] || { echo "pg: dump file not found: $src" >&2; exit 1; }
 
-  local args=(-v --exit-on-error)
-  if [ "$no_owner" = "1" ]; then
-    args+=(--no-owner --no-privileges)
-  fi
+  local args=(-v --exit-on-error --no-owner --no-privileges)
   if [ "$clean" = "1" ]; then
     args+=(--clean --if-exists)
   fi
@@ -151,23 +190,6 @@ cmd_ck() {
       *) echo "ck: unknown option $1" >&2; exit 2 ;;
     esac
   done
-  CH_URL="${CH_URL:-${HQ_CLICKHOUSE_URL:-http://127.0.0.1:23004}}"
-  CH_URL="${CH_URL%/}"
-  CH_USER="${CH_USER:-${HQ_CLICKHOUSE_USER:-hqpush}}"
-  CH_PASSWORD="${CH_PASSWORD:-${HQ_CLICKHOUSE_PASSWORD:-}}"
-
-  local escaped_name="${backup_name//\'/\'\'}"
-  ck_query() {
-    local sql="$1"
-    if [ -n "$CH_PASSWORD" ]; then
-      curl -fsS -m 30 -u "$CH_USER:$CH_PASSWORD" "$CH_URL/" --data-binary "$sql"
-    else
-      curl -fsS -m 30 "$CH_URL/" --data-binary "$sql"
-    fi
-  }
-
-  echo "[restore] query ClickHouse backup_log for $backup_name"
-  ck_query "SELECT name, status, num_files, size, event_time FROM system.backup_log WHERE name = '${escaped_name}' ORDER BY event_time DESC LIMIT 1 FORMAT TSV" || true
 
   if [ -n "$shadow_dir" ] && [ -d "$shadow_dir/$backup_name" ]; then
     echo "[restore] shadow dir present: $shadow_dir/$backup_name"

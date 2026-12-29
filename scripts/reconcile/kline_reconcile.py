@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -26,6 +28,7 @@ if str(_REPO_ROOT) not in sys.path:
 from scripts._lib.ck import ck_post_query  # noqa: E402
 from scripts._lib.eastmoney import eastmoney_secid, external_get_json_multi  # noqa: E402
 
+SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 ALLOWED_HOSTS = {"push2his.eastmoney.com", "push2delay.eastmoney.com"}
 HOSTS = ["push2his.eastmoney.com", "push2delay.eastmoney.com"]
 REPORT_DIR = Path(os.environ.get("HQ_RECONCILE_REPORT_DIR", "/tmp/reconcile"))
@@ -36,7 +39,8 @@ DAILY_SQL = (
     " argMin(open, begin_ts) AS open, max(high) AS high, min(low) AS low,"
     " argMax(close, begin_ts) AS close"
     " FROM kline_local WHERE market='A_SHARE' AND symbol={sym:String}"
-    " AND period_min=1 GROUP BY d ORDER BY d DESC LIMIT {lim:UInt32} FORMAT JSON"
+    " AND period_min=1 AND begin_ts >= {since_ms:Int64}"
+    " GROUP BY d ORDER BY d DESC LIMIT {lim:UInt32} FORMAT JSON"
 )
 
 PERIOD_SQL = (
@@ -44,8 +48,8 @@ PERIOD_SQL = (
     " argMin(open, begin_ts) AS open, max(high) AS high, min(low) AS low,"
     " argMax(close, begin_ts) AS close"
     " FROM kline_local WHERE market='A_SHARE' AND symbol={sym:String}"
-    " AND period_min={pmin:UInt16} GROUP BY t ORDER BY t DESC"
-    " LIMIT {lim:UInt32} FORMAT JSON"
+    " AND period_min={pmin:UInt16} AND begin_ts >= {since_ms:Int64}"
+    " GROUP BY t ORDER BY t DESC LIMIT {lim:UInt32} FORMAT JSON"
 )
 
 PERIOD_SPECS: dict[str, dict[str, int]] = {
@@ -93,7 +97,14 @@ def _parse_time_ms(label: str, period: str) -> int:
         fmt = "%Y-%m-%d %H:%M:%S"
     else:
         fmt = "%Y-%m-%d %H:%M"
-    return int(time.mktime(time.strptime(text, fmt))) * 1000
+    parsed = dt.datetime.strptime(text, fmt).replace(tzinfo=SHANGHAI_TZ)
+    return int(parsed.timestamp() * 1000)
+
+
+def _lookback_since_ms(days: int) -> int:
+    today = dt.datetime.now(SHANGHAI_TZ).date()
+    start_day = today - dt.timedelta(days=max(days * 2, 20))
+    return int(dt.datetime(start_day.year, start_day.month, start_day.day, tzinfo=SHANGHAI_TZ).timestamp() * 1000)
 
 
 def fetch_source_period(symbol: str, days: int, period: str = "1d", fqt: int = 0) -> dict[int, dict[str, float]]:
@@ -143,9 +154,10 @@ def ck_period(
     """Query ClickHouse K-lines for ``period`` via POST multipart/form-data."""
     if period not in PERIOD_SPECS:
         raise ValueError(f"unsupported period: {period}")
+    since_ms = str(_lookback_since_ms(days))
     if period == "1d":
         sql = DAILY_SQL
-        params = {"sym": symbol, "lim": str(days)}
+        params = {"sym": symbol, "lim": str(days), "since_ms": since_ms}
         col = "d"
     else:
         spec = PERIOD_SPECS[period]
@@ -154,6 +166,7 @@ def ck_period(
             "sym": symbol,
             "pmin": str(spec["period_min"]),
             "lim": str(_source_limit(days, period)),
+            "since_ms": since_ms,
         }
         col = "t"
     resp = ck_post_query(base_url, sql, params, allow_cluster=allow_cluster)
@@ -172,7 +185,7 @@ def ck_period(
 
 def _format_bar_key(key_ms: int, period: str) -> str:
     fmt = "%Y-%m-%d" if period == "1d" else "%Y-%m-%d %H:%M:%S"
-    return time.strftime(fmt, time.localtime(key_ms / 1000))
+    return dt.datetime.fromtimestamp(key_ms / 1000, tz=SHANGHAI_TZ).strftime(fmt)
 
 
 def compare(
@@ -267,17 +280,18 @@ def main(argv: list[str] | None = None) -> int:
             period_issues_map[period].extend(found)
             issues.extend(found)
 
-            if period == "1d":
+            if period == "1d" and not dst_raw:
                 src_fq = fetch_source_daily(sym, args.days, fqt=1)
-                if src_fq and not dst_raw:
+                if src_fq:
                     advisory.append({"symbol": sym, "basis": "fq1", "note": "no ck coverage"})
             if si < len(symbols) - 1 or pi < len(periods) - 1:
                 time.sleep(0.8)
 
     refill = sorted({str(x["symbol"]) for x in issues if x["type"] == "missing_in_ck"})
     period_summaries = {p: _period_summary(p, symbols, checked_map[p], period_issues_map[p]) for p in periods}
+    now_sh = dt.datetime.now(SHANGHAI_TZ)
     report = {
-        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "generated_at": now_sh.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "lookback_days": args.days,
         "periods": periods,
         "symbols": symbols,
@@ -294,12 +308,12 @@ def main(argv: list[str] | None = None) -> int:
     }
     report_dir: Path = args.report_dir
     report_dir.mkdir(parents=True, exist_ok=True)
-    out = report_dir / f"report-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    out = report_dir / f"report-{now_sh.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"issues={len(issues)} advisory={len(advisory)} refill={len(refill)}")
     print(f"report: {out}")
     print("summary: " + json.dumps(report["summary"], ensure_ascii=False))
-    return 0
+    return 1 if issues else 0
 
 
 if __name__ == "__main__":
